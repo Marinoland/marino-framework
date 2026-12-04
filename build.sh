@@ -203,6 +203,10 @@ case "$platform" in
       --platform json \
       --project-dir "apps/${project}" \
       --output "${web_dir}/payload.json"
+    python3 tools/make_icon.py \
+      --platform web \
+      --project-dir "apps/${project}" \
+      --output "${web_dir}"
     echo "Built ${web_dir}"
     echo "Serving http://127.0.0.1:${PORT:-8080}/"
     exec node platform/web/server.js "$web_dir"

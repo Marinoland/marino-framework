@@ -17,6 +17,7 @@ internal static class Program
         try
         {
             JsonObject config = ConfigurationLoader.Load(configPath);
+            UiDefinition.NormalizeControlTree(config);
             using JsonDocument document = JsonDocument.Parse(config.ToJsonString());
             JsonElement ui = UiDefinition.GetObject(document.RootElement, "ui");
             JsonElement window = UiDefinition.GetObject(ui, "window");
@@ -28,6 +29,7 @@ internal static class Program
             int width = UiDefinition.GetPositiveInt(window, "width");
             int height = UiDefinition.GetPositiveInt(window, "height");
             bool fullscreen = UiDefinition.OptionalBoolean(window, "fullscreen");
+            bool showStatus = UiDefinition.OptionalBoolean(window, "status", true);
             bool fullscreenCenter = fullscreen && layoutType == "center";
             JsonElement menus = UiDefinition.GetArray(ui, "menus");
             bool hasMenus = menus.GetArrayLength() > 0;
@@ -46,9 +48,19 @@ internal static class Program
                 FormBorderStyle = fullscreen ? FormBorderStyle.None : FormBorderStyle.Sizable,
                 WindowState = fullscreen ? FormWindowState.Maximized : FormWindowState.Normal
             };
-            var status = new ToolStripStatusLabel("Ready");
-            var statusStrip = new StatusStrip();
-            statusStrip.Items.Add(status);
+            Icon? windowIcon = LoadWindowIcon();
+            if (windowIcon != null)
+            {
+                form.Icon = windowIcon;
+            }
+            ToolStripStatusLabel? status = null;
+            StatusStrip? statusStrip = null;
+            if (showStatus)
+            {
+                status = new ToolStripStatusLabel("Ready");
+                statusStrip = new StatusStrip();
+                statusStrip.Items.Add(status);
+            }
             var dom = new UiDom(controls, status);
             JsonElement? scripts = document.RootElement.TryGetProperty("scripts", out JsonElement scriptsElement)
                 ? scriptsElement
@@ -82,27 +94,39 @@ internal static class Program
                 }
                 dom.AttachMount(centeredControls, controlRenderer.Render);
                 centeredLayout.Controls.Add(centeredControls, 0, 0);
+                bool layingOutCentered = false;
                 void RelayoutCentered()
                 {
-                    controlRenderer.ApplyWidth(
-                        centeredControls,
-                        Math.Max(1, centeredLayout.ClientSize.Width),
-                        form.ClientSize.Width,
-                        centeredLayout.ClientSize.Height);
+                    if (layingOutCentered) return;
+                    layingOutCentered = true;
+                    try
+                    {
+                        controlRenderer.ApplyWidth(
+                            centeredControls,
+                            Math.Max(1, centeredLayout.ClientSize.Width),
+                            form.ClientSize.Width,
+                            centeredLayout.ClientSize.Height);
+                    }
+                    finally
+                    {
+                        layingOutCentered = false;
+                    }
                 }
                 centeredLayout.SizeChanged += (_, _) => RelayoutCentered();
                 RelayoutCentered();
+                centeredControls.ControlAdded += (_, _) => RelayoutCentered();
                 if (fullscreenCenter)
                 {
                     form.Controls.Add(centeredLayout);
                 }
                 else
                 {
+                    int chromeRows = (hasMenus ? 1 : 0) + (showStatus ? 1 : 0);
                     var applicationLayout = new TableLayoutPanel
                     {
                         Dock = DockStyle.Fill,
                         ColumnCount = 1,
-                        RowCount = hasMenus ? 3 : 2
+                        RowCount = 1 + chromeRows
                     };
                     applicationLayout.ColumnStyles.Add(
                         new ColumnStyle(SizeType.Percent, 100));
@@ -111,7 +135,10 @@ internal static class Program
                         applicationLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                     }
                     applicationLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-                    applicationLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                    if (showStatus)
+                    {
+                        applicationLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                    }
                     if (hasMenus)
                     {
                         var header = new FlowLayoutPanel
@@ -127,7 +154,10 @@ internal static class Program
                     }
                     int controlsRow = hasMenus ? 1 : 0;
                     applicationLayout.Controls.Add(centeredLayout, 0, controlsRow);
-                    applicationLayout.Controls.Add(statusStrip, 0, controlsRow + 1);
+                    if (statusStrip != null)
+                    {
+                        applicationLayout.Controls.Add(statusStrip, 0, controlsRow + 1);
+                    }
                     form.Controls.Add(applicationLayout);
                 }
             }
@@ -156,26 +186,55 @@ internal static class Program
                 controlList.Controls.Add(body);
                 dom.AttachMount(controlList, controlRenderer.Render);
                 form.Controls.Add(controlList);
-                form.Controls.Add(statusStrip);
+                if (statusStrip != null)
+                {
+                    form.Controls.Add(statusStrip);
+                }
                 if (hasMenus)
                 {
                     form.MainMenuStrip = MenuRenderer.Create(menus, status);
                     form.Controls.Add(form.MainMenuStrip);
                 }
+                bool layingOut = false;
                 void Relayout()
                 {
+                    if (layingOut) return;
+                    layingOut = true;
                     controlList.SuspendLayout();
-                    controlRenderer.ApplyWidth(
-                        controlList,
-                        Math.Max(1, controlList.ClientSize.Width),
-                        form.ClientSize.Width,
-                        Math.Max(1, controlList.ClientSize.Height));
-                    controlList.ResumeLayout(true);
+                    try
+                    {
+                        controlRenderer.ApplyWidth(
+                            controlList,
+                            Math.Max(1, controlList.ClientSize.Width),
+                            form.ClientSize.Width,
+                            Math.Max(1, controlList.ClientSize.Height));
+                    }
+                    finally
+                    {
+                        controlList.ResumeLayout(true);
+                        layingOut = false;
+                    }
                 }
                 form.ClientSizeChanged += (_, _) => Relayout();
                 Relayout();
+                controlList.ControlAdded += (_, _) => Relayout();
             }
+            form.KeyPreview = true;
+            form.KeyDown += (_, args) =>
+            {
+                if (form.ActiveControl is TextBox or ComboBox) return;
+                if (args.Control || args.Alt) return;
+                string? name = KeyName(args.KeyCode);
+                if (name == null) return;
+                if (actionRuntime.DeliverKey(name))
+                {
+                    args.SuppressKeyPress = true;
+                    args.Handled = true;
+                }
+            };
+            actionRuntime.NotifyReady();
             PaintChrome(form, statusStrip, status, chrome);
+            ShowSplash(form, ui, chrome);
             Application.Run(form);
         }
         catch (Exception exception) when (
@@ -186,15 +245,145 @@ internal static class Program
         }
     }
 
+    private static string? KeyName(Keys key)
+    {
+        if (key >= Keys.D0 && key <= Keys.D9)
+        {
+            return ((char)('0' + ((int)key - (int)Keys.D0))).ToString();
+        }
+        if (key >= Keys.NumPad0 && key <= Keys.NumPad9)
+        {
+            return ((char)('0' + ((int)key - (int)Keys.NumPad0))).ToString();
+        }
+        if (key >= Keys.A && key <= Keys.Z)
+        {
+            return ((char)('a' + ((int)key - (int)Keys.A))).ToString();
+        }
+        return key switch
+        {
+            Keys.Left => "ArrowLeft",
+            Keys.Right => "ArrowRight",
+            Keys.Up => "ArrowUp",
+            Keys.Down => "ArrowDown",
+            Keys.Back => "Backspace",
+            Keys.Delete => "Delete",
+            Keys.Escape => "Escape",
+            _ => null
+        };
+    }
+
+    private static void ShowSplash(Form form, JsonElement ui, UiDefinition.ThemeColors chrome)
+    {
+        UiDefinition.SplashScreen? splash = UiDefinition.GetSplash(ui);
+        if (splash == null)
+        {
+            return;
+        }
+
+        byte[] bytes = EmbeddedResources.ReadBytes(splash.Image);
+        Color background = splash.Background ?? chrome.Background ?? Color.Black;
+        var stream = new MemoryStream(bytes);
+        Image image;
+        try
+        {
+            image = Image.FromStream(stream);
+        }
+        catch (ArgumentException exception)
+        {
+            stream.Dispose();
+            throw new InvalidDataException("splash.image could not be decoded.", exception);
+        }
+        var cover = new Panel
+        {
+            Tag = "allwhither-splash",
+            Dock = DockStyle.Fill,
+            BackColor = background,
+            Padding = new Padding(24)
+        };
+        var picture = new PictureBox
+        {
+            Dock = DockStyle.Fill,
+            SizeMode = PictureBoxSizeMode.Zoom,
+            BackColor = background,
+            Image = image
+        };
+        cover.Controls.Add(picture);
+        var covered = form.Controls.Cast<Control>().ToList();
+        foreach (Control control in covered)
+        {
+            if (Equals(control.Tag, "allwhither-server-busy")) continue;
+            control.Enabled = false;
+        }
+        form.Controls.Add(cover);
+        cover.BringToFront();
+        var timer = new System.Windows.Forms.Timer { Interval = splash.Duration };
+        bool dismissed = false;
+        void Dismiss()
+        {
+            if (dismissed)
+            {
+                return;
+            }
+            dismissed = true;
+            timer.Stop();
+            timer.Dispose();
+            if (!form.IsDisposed)
+            {
+                form.Controls.Remove(cover);
+                bool serverBusy = form.Controls.Cast<Control>().Any(control =>
+                    Equals(control.Tag, "allwhither-server-busy") && control.Visible);
+                if (!serverBusy)
+                {
+                    foreach (Control control in covered)
+                    {
+                        if (!control.IsDisposed)
+                        {
+                            control.Enabled = true;
+                        }
+                    }
+                }
+            }
+            picture.Image = null;
+            image.Dispose();
+            cover.Dispose();
+            stream.Dispose();
+        }
+        timer.Tick += (_, _) => Dismiss();
+        form.FormClosed += (_, _) => Dismiss();
+        timer.Start();
+    }
+
+    private static MemoryStream? windowIconStream;
+
+    private static Icon? LoadWindowIcon()
+    {
+        if (EmbeddedIcon.Bytes.Length == 0)
+        {
+            return null;
+        }
+        try
+        {
+            windowIconStream = new MemoryStream(EmbeddedIcon.Bytes, writable: false);
+            return new Icon(windowIconStream);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new InvalidDataException("The application icon could not be loaded.", exception);
+        }
+    }
+
     private static void PaintChrome(
-        Form form, StatusStrip statusStrip, ToolStripStatusLabel status,
+        Form form, StatusStrip? statusStrip, ToolStripStatusLabel? status,
         UiDefinition.ThemeColors chrome)
     {
         if (chrome.Background is Color background)
         {
             form.BackColor = background;
-            statusStrip.RenderMode = ToolStripRenderMode.Professional;
-            statusStrip.BackColor = background;
+            if (statusStrip != null)
+            {
+                statusStrip.RenderMode = ToolStripRenderMode.Professional;
+                statusStrip.BackColor = background;
+            }
             if (form.MainMenuStrip != null)
             {
                 form.MainMenuStrip.RenderMode = ToolStripRenderMode.Professional;
@@ -204,8 +393,14 @@ internal static class Program
         if (chrome.Foreground is Color foreground)
         {
             form.ForeColor = foreground;
-            status.ForeColor = foreground;
-            statusStrip.ForeColor = foreground;
+            if (status != null)
+            {
+                status.ForeColor = foreground;
+            }
+            if (statusStrip != null)
+            {
+                statusStrip.ForeColor = foreground;
+            }
             if (form.MainMenuStrip != null)
             {
                 form.MainMenuStrip.ForeColor = foreground;

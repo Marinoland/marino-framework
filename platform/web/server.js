@@ -6,8 +6,10 @@ const contentRoot = process.argv[2] ? path.resolve(process.argv[2]) : "";
 const contentTypes = {
   ".css": "text/css; charset=utf-8",
   ".html": "text/html; charset=utf-8",
+  ".ico": "image/x-icon",
   ".js": "text/javascript; charset=utf-8",
-  ".json": "application/json; charset=utf-8"
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png"
 };
 const host = process.env.HOST || "127.0.0.1";
 const port = Number(process.env.PORT || 8080);
@@ -31,15 +33,12 @@ try {
 }
 
 function resolveRequestPath(pathname) {
-  if (pathname === "/" || pathname === "/web" || pathname === "/web/") {
-    return path.join(contentRoot, "index.html");
-  }
-
-  if (!pathname.startsWith("/web/")) {
+  const relative = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+  if (relative === "" || relative.includes("\0")) {
     return null;
   }
 
-  const filePath = path.resolve(contentRoot, pathname.slice("/web/".length));
+  const filePath = path.resolve(contentRoot, relative);
   const relativePath = path.relative(contentRoot, filePath);
   if (
     relativePath === ".." ||

@@ -2,11 +2,10 @@ package org.allwhither.starter
 
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import org.mozilla.javascript.Context
-import org.mozilla.javascript.Function
 import org.mozilla.javascript.Scriptable
 import org.mozilla.javascript.ScriptableObject
+import org.mozilla.javascript.Undefined
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ExecutorService
@@ -49,13 +48,12 @@ class FileApi(private val activity: MainActivity) {
     fun open(): Any = open(null)
 
     fun open(options: Any?): Any {
-        val pending = FileThenable()
+        val pending = newThenable()
         var title: String? = null
         var mimeTypes: Array<String>? = null
 
         if (options is Scriptable) {
-            val titleVal = options.get("title", options)
-            if (titleVal is String) title = titleVal
+            title = textOption(options, "title")
 
             val filtersVal = options.get("filters", options)
             if (filtersVal is Scriptable) {
@@ -66,17 +64,9 @@ class FileApi(private val activity: MainActivity) {
                     val exts = item.get("extensions", item) as? Scriptable ?: continue
                     val extLen = (exts.get("length", exts) as? Number)?.toInt() ?: 0
                     for (j in 0 until extLen) {
-                        val ext = (exts.get(j, exts) as? String)?.lowercase()?.removePrefix(".")
-                        if (ext != null) {
-                            when (ext) {
-                                "txt" -> mimes.add("text/plain")
-                                "json" -> mimes.add("application/json")
-                                "html", "htm" -> mimes.add("text/html")
-                                "xml" -> mimes.add("application/xml")
-                                "png" -> mimes.add("image/png")
-                                "jpg", "jpeg" -> mimes.add("image/jpeg")
-                                else -> mimes.add("*/*")
-                            }
+                        val ext = jsString(exts.get(j, exts))?.lowercase()?.removePrefix(".")
+                        if (!ext.isNullOrEmpty()) {
+                            mimes.add(openMimeFor(ext))
                         }
                     }
                 }
@@ -88,6 +78,7 @@ class FileApi(private val activity: MainActivity) {
             if (uri == null) {
                 pending.resolve(FileOpenResult(ok = false, canceled = true, name = null, content = null, path = null))
             } else {
+                activity.keepFileAccess(uri)
                 executor.execute {
                     try {
                         val (fileName, content) = activity.readUriText(uri)
@@ -118,26 +109,30 @@ class FileApi(private val activity: MainActivity) {
     fun saveAs(options: Any?): Any = saveInternal(options, forceSaveAs = true)
 
     private fun saveInternal(options: Any?, forceSaveAs: Boolean): Any {
-        val pending = FileThenable()
+        val pending = newThenable()
         var content = ""
         var targetPath: String? = null
         var suggestedName = "untitled.txt"
 
         if (options is Scriptable) {
-            val contentVal = options.get("content", options)
-            if (contentVal is String) content = contentVal
-
-            val pathVal = options.get("path", options)
-            if (pathVal is String && pathVal.isNotEmpty()) targetPath = pathVal
-
-            val nameVal = options.get("name", options)
-            if (nameVal is String && nameVal.isNotEmpty()) suggestedName = nameVal
+            val contentValue = options.get("content", options)
+            if (contentValue != null && contentValue !== Scriptable.NOT_FOUND && contentValue !is Undefined) {
+                val text = jsString(contentValue)
+                if (text == null) {
+                    pending.reject("File content must be a string.")
+                    return pending
+                }
+                content = text
+            }
+            targetPath = textOption(options, "path")
+            suggestedName = textOption(options, "name") ?: suggestedName
         }
 
         if (!forceSaveAs && targetPath != null && targetPath.startsWith("content://")) {
+            val uri = android.net.Uri.parse(targetPath)
+            activity.keepFileAccess(uri)
             executor.execute {
                 try {
-                    val uri = android.net.Uri.parse(targetPath)
                     val name = activity.writeUriText(uri, content)
                     pending.resolve(FileSaveResult(ok = true, canceled = false, name = name, path = targetPath))
                 } catch (e: Exception) {
@@ -147,10 +142,14 @@ class FileApi(private val activity: MainActivity) {
             return pending
         }
 
-        activity.pickSaveFile(suggestedName, "text/plain") { uri ->
+        // DocumentsUI appends ".txt" when CREATE_DOCUMENT is text/plain and the
+        // suggested name does not already end in .txt. A custom extension such
+        // as .keyviper needs a type with no mapped extension.
+        activity.pickSaveFile(suggestedName, mimeForFileName(suggestedName)) { uri ->
             if (uri == null) {
                 pending.resolve(FileSaveResult(ok = false, canceled = true, name = null, path = null))
             } else {
+                activity.keepFileAccess(uri)
                 executor.execute {
                     try {
                         val name = activity.writeUriText(uri, content)
@@ -162,6 +161,73 @@ class FileApi(private val activity: MainActivity) {
             }
         }
         return pending
+    }
+
+    private fun textOption(options: Scriptable, name: String): String? =
+        jsString(options.get(name, options))?.takeIf { it.isNotEmpty() }
+
+    private fun openMimeFor(ext: String): String = when (ext) {
+        "txt" -> "text/plain"
+        "json" -> "application/json"
+        "html", "htm" -> "text/html"
+        "xml" -> "application/xml"
+        "png" -> "image/png"
+        "jpg", "jpeg" -> "image/jpeg"
+        else -> "*/*"
+    }
+
+    private fun mimeForFileName(name: String): String {
+        val slash = name.lastIndexOf('/')
+        val base = if (slash >= 0) name.substring(slash + 1) else name
+        val dot = base.lastIndexOf('.')
+        if (dot <= 0 || dot == base.lastIndex) return "text/plain"
+        return when (base.substring(dot + 1).lowercase()) {
+            "txt", "text", "md", "csv", "log" -> "text/plain"
+            "json" -> "application/json"
+            "html", "htm" -> "text/html"
+            "xml" -> "application/xml"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            else -> "application/octet-stream"
+        }
+    }
+
+    private fun newThenable(): JsThenable =
+        JsThenable(scope, { runnable -> mainHandler.post(runnable) }) { context, result ->
+            presentFile(context, result)
+        }
+
+    private fun presentFile(context: Context, result: Any?): Any? = when (result) {
+        is FileOpenResult -> {
+            val obj = context.newObject(scope)
+            ScriptableObject.putProperty(obj, "ok", result.ok)
+            ScriptableObject.putProperty(obj, "canceled", result.canceled)
+            ScriptableObject.putProperty(obj, "name", result.name)
+            ScriptableObject.putProperty(obj, "content", result.content)
+            ScriptableObject.putProperty(obj, "path", result.path)
+            obj
+        }
+        is FileSaveResult -> {
+            val obj = context.newObject(scope)
+            ScriptableObject.putProperty(obj, "ok", result.ok)
+            ScriptableObject.putProperty(obj, "canceled", result.canceled)
+            ScriptableObject.putProperty(obj, "name", result.name)
+            ScriptableObject.putProperty(obj, "path", result.path)
+            obj
+        }
+        is FileStorageWriteResult -> {
+            val obj = context.newObject(scope)
+            ScriptableObject.putProperty(obj, "ok", result.ok)
+            ScriptableObject.putProperty(obj, "path", result.path)
+            obj
+        }
+        is FileStorageDeleteResult -> {
+            val obj = context.newObject(scope)
+            ScriptableObject.putProperty(obj, "ok", result.ok)
+            obj
+        }
+        is List<*> -> context.newArray(scope, result.map { it?.toString() ?: "" }.toTypedArray())
+        else -> Context.javaToJS(result, scope)
     }
 
     fun read(path: Any?): Any = storage.read(path)
@@ -192,7 +258,7 @@ class FileApi(private val activity: MainActivity) {
         }
 
         fun read(path: Any?): Any {
-            val pending = FileThenable()
+            val pending = newThenable()
             executor.execute {
                 try {
                     val pathStr = path as? String ?: throw IllegalArgumentException("A file path string is required.")
@@ -211,7 +277,7 @@ class FileApi(private val activity: MainActivity) {
         }
 
         fun write(path: Any?, content: Any?): Any {
-            val pending = FileThenable()
+            val pending = newThenable()
             executor.execute {
                 try {
                     val pathStr = path as? String ?: throw IllegalArgumentException("A file path string is required.")
@@ -232,7 +298,7 @@ class FileApi(private val activity: MainActivity) {
         }
 
         fun delete(path: Any?): Any {
-            val pending = FileThenable()
+            val pending = newThenable()
             executor.execute {
                 try {
                     val pathStr = path as? String ?: throw IllegalArgumentException("A file path string is required.")
@@ -249,7 +315,7 @@ class FileApi(private val activity: MainActivity) {
         }
 
         fun exists(path: Any?): Any {
-            val pending = FileThenable()
+            val pending = newThenable()
             executor.execute {
                 try {
                     val pathStr = path as? String ?: ""
@@ -265,7 +331,7 @@ class FileApi(private val activity: MainActivity) {
         fun list(): Any = list(null)
 
         fun list(path: Any?): Any {
-            val pending = FileThenable()
+            val pending = newThenable()
             executor.execute {
                 try {
                     val pathStr = path as? String
@@ -281,116 +347,6 @@ class FileApi(private val activity: MainActivity) {
                 }
             }
             return pending
-        }
-    }
-
-    inner class FileThenable {
-        private val lock = Any()
-        private var settled = false
-        private var success: Any? = null
-        private var failure: String? = null
-        private val waiters = mutableListOf<Pair<Function?, Function?>>()
-
-        fun resolve(value: Any?) {
-            settle(value, null)
-        }
-
-        fun reject(message: String) {
-            settle(null, message)
-        }
-
-        fun then(onFulfilled: Any?) {
-            arm(onFulfilled, null)
-        }
-
-        fun then(onFulfilled: Any?, onRejected: Any?) {
-            arm(onFulfilled, onRejected)
-        }
-
-        private fun settle(result: Any?, message: String?) {
-            val pending = synchronized(lock) {
-                if (settled) return
-                settled = true
-                success = result
-                failure = message
-                val copy = waiters.toList()
-                waiters.clear()
-                copy
-            }
-            if (pending.isEmpty()) return
-            mainHandler.post {
-                for (waiter in pending) {
-                    deliver(waiter.first, waiter.second)
-                }
-            }
-        }
-
-        private fun arm(onFulfilled: Any?, onRejected: Any?) {
-            val fulfilled = onFulfilled as? Function
-            val rejected = onRejected as? Function
-            val deliverNow = synchronized(lock) {
-                if (!settled) {
-                    waiters.add(fulfilled to rejected)
-                    false
-                } else {
-                    true
-                }
-            }
-            if (deliverNow) {
-                mainHandler.post { deliver(fulfilled, rejected) }
-            }
-        }
-
-        private fun deliver(onFulfilled: Function?, onRejected: Function?) {
-            val context = Context.enter()
-            try {
-                context.optimizationLevel = -1
-                val message = failure
-                if (message != null) {
-                    onRejected?.call(context, scope, scope, arrayOf(message))
-                    return
-                }
-                val result = success
-                val jsArg = when (result) {
-                    is FileOpenResult -> {
-                        val obj = context.newObject(scope)
-                        ScriptableObject.putProperty(obj, "ok", result.ok)
-                        ScriptableObject.putProperty(obj, "canceled", result.canceled)
-                        ScriptableObject.putProperty(obj, "name", result.name)
-                        ScriptableObject.putProperty(obj, "content", result.content)
-                        ScriptableObject.putProperty(obj, "path", result.path)
-                        obj
-                    }
-                    is FileSaveResult -> {
-                        val obj = context.newObject(scope)
-                        ScriptableObject.putProperty(obj, "ok", result.ok)
-                        ScriptableObject.putProperty(obj, "canceled", result.canceled)
-                        ScriptableObject.putProperty(obj, "name", result.name)
-                        ScriptableObject.putProperty(obj, "path", result.path)
-                        obj
-                    }
-                    is FileStorageWriteResult -> {
-                        val obj = context.newObject(scope)
-                        ScriptableObject.putProperty(obj, "ok", result.ok)
-                        ScriptableObject.putProperty(obj, "path", result.path)
-                        obj
-                    }
-                    is FileStorageDeleteResult -> {
-                        val obj = context.newObject(scope)
-                        ScriptableObject.putProperty(obj, "ok", result.ok)
-                        obj
-                    }
-                    is List<*> -> {
-                        context.newArray(scope, result.map { it?.toString() ?: "" }.toTypedArray())
-                    }
-                    else -> Context.javaToJS(result, scope)
-                }
-                onFulfilled?.call(context, scope, scope, arrayOf(jsArg))
-            } catch (exception: Exception) {
-                Log.w("allwhither", "JavaScript File callback failed", exception)
-            } finally {
-                Context.exit()
-            }
         }
     }
 

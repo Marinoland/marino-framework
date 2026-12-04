@@ -7,6 +7,13 @@ function requireString(value, name) {
   return value;
 }
 
+function requireButtonText(value, name) {
+  if (typeof value !== "string" || value.length === 0) {
+    throw new Error(`${name} must be a non-empty string.`);
+  }
+  return value;
+}
+
 function isInt32(value) {
   return Number.isInteger(value) && value >= -2147483648 && value <= 2147483647;
 }
@@ -53,6 +60,17 @@ function validateOptionalBorder(control) {
   }
 }
 
+const fontSizePattern = /^(\d+(?:\.\d+)?)(px|pt)$/;
+
+function validateFontSize(value) {
+  if (isInt32(value) && value > 0) return;
+  if (typeof value === "string") {
+    const match = fontSizePattern.exec(value);
+    if (match && Number(match[1]) > 0) return;
+  }
+  throw new Error("control.fontSize must be a positive pixel count or a px or pt size.");
+}
+
 function validateDimension(value, name) {
   if (isInt32(value) && value > 0) return;
   if (typeof value === "string" && /^\d+(?:\.\d+)?%$/.test(value)) {
@@ -69,9 +87,8 @@ function validateControl(control) {
   validateOptionalMargin(control);
   validateOptionalPadding(control);
   validateOptionalBorder(control);
-  if (control.fontSize !== undefined &&
-      (!isInt32(control.fontSize) || control.fontSize <= 0)) {
-    throw new Error("control.fontSize must be a positive integer.");
+  if (control.fontSize !== undefined) {
+    validateFontSize(control.fontSize);
   }
   if (control.center !== undefined && typeof control.center !== "boolean") {
     throw new Error("control.center must be a boolean.");
@@ -85,6 +102,11 @@ function validateControl(control) {
       (!isInt32(control.maxWidth) || control.maxWidth <= 0)) {
     throw new Error("control.maxWidth must be a positive integer.");
   }
+  if (control.aspectRatio !== undefined &&
+      (typeof control.aspectRatio !== "number" || !Number.isFinite(control.aspectRatio) ||
+       control.aspectRatio <= 0)) {
+    throw new Error("control.aspectRatio must be a positive number.");
+  }
   if (control.media !== undefined) {
     validateControlMedia(control.media);
   }
@@ -95,8 +117,8 @@ function validateControl(control) {
       requireString(control.text, "label.text");
       break;
     case "button":
-      requireString(control.text, "button.text");
-      requireString(control.clickedText, "button.clickedText");
+      requireButtonText(control.text, "button.text");
+      requireButtonText(control.clickedText, "button.clickedText");
       break;
     case "comboBox":
     case "radioGroup":
@@ -185,6 +207,9 @@ export function validateLayout(layout, types, name) {
   if (layout === null || typeof layout !== "object" || Array.isArray(layout) ||
       !types.includes(layout.type)) {
     throw new Error(`${name}.type must be one of: ${types.join(", ")}.`);
+  }
+  if (layout.spread !== undefined && typeof layout.spread !== "boolean") {
+    throw new Error(`${name}.spread must be a boolean.`);
   }
   if (layout.media === undefined) return;
   if (layout.type === "center") {
@@ -295,11 +320,67 @@ function validateActions(control) {
     ) {
       throw new Error("Action files must be relative .js paths without parent segments.");
     }
-    const functionName = requireString(action.function, `${eventType}.action.function`);
-    if (!/^[A-Za-z_$][\w$]*$/.test(functionName)) {
-      throw new Error("Action function must be a JavaScript identifier.");
-    }
+    requireString(action.function, `${eventType}.action.function`);
   }
+}
+
+function registerControl(flat, id, spec) {
+  requireString(id, "control.id");
+  if (spec === null || typeof spec !== "object" || Array.isArray(spec)) {
+    throw new Error(`Control '${id}' must be an object.`);
+  }
+  if (Object.hasOwn(spec, "id") && spec.id !== id) {
+    throw new Error(`Control '${id}' has a mismatched id.`);
+  }
+  const stored = { ...spec };
+  delete stored.id;
+  if (spec.children !== undefined) {
+    if (!Array.isArray(spec.children)) {
+      throw new Error(`Control '${id}' children must be an array.`);
+    }
+    stored.children = spec.children.map((child, index) => {
+      if (typeof child === "string") {
+        return requireString(child, `${id}.children[${index}]`);
+      }
+      if (child === null || typeof child !== "object" || Array.isArray(child)) {
+        throw new Error(`${id}.children[${index}] must be a control object.`);
+      }
+      const childId = requireString(child.id, `${id}.children[${index}].id`);
+      registerControl(flat, childId, child);
+      return childId;
+    });
+  }
+  if (Object.hasOwn(flat, id)) {
+    throw new Error(`Control id is declared more than once: ${id}`);
+  }
+  flat[id] = stored;
+}
+
+function normalizeControlTree(ui) {
+  if (ui.controls === undefined) {
+    ui.controls = {};
+  }
+  if (ui.controls === null || typeof ui.controls !== "object" || Array.isArray(ui.controls)) {
+    throw new Error("controls must be an object.");
+  }
+  const flat = {};
+  for (const [id, spec] of Object.entries(ui.controls)) {
+    registerControl(flat, id, spec);
+  }
+  ui.window.layout.children = ui.window.layout.children.map((child, index) => {
+    if (typeof child === "string") {
+      return requireString(child, `window.layout.children[${index}]`);
+    }
+    if (child === null || typeof child !== "object" || Array.isArray(child)) {
+      throw new Error(
+        `window.layout.children[${index}] must be a control id or a control object.`,
+      );
+    }
+    const id = requireString(child.id, `window.layout.children[${index}].id`);
+    registerControl(flat, id, child);
+    return id;
+  });
+  ui.controls = flat;
 }
 
 function validateControlTree(order, controls) {
@@ -355,6 +436,29 @@ function validateMenus(menus) {
   });
 }
 
+const splashImageExtensions = new Set(["jpg", "jpeg", "png", "gif"]);
+
+function validateSplash(ui) {
+  if (ui.splash === undefined) return;
+  if (ui.splash === null || typeof ui.splash !== "object" || Array.isArray(ui.splash)) {
+    throw new Error("splash must be an object.");
+  }
+  if (typeof ui.splash.image !== "string") {
+    throw new Error("splash.image must be a non-empty path inside the project.");
+  }
+  ui.splash.image = normalizeResourcePath(ui.splash.image.trim());
+  const extension = ui.splash.image.split(".").pop().toLowerCase();
+  if (!splashImageExtensions.has(extension)) {
+    throw new Error("splash.image must be a JPEG, PNG, or GIF file.");
+  }
+  if (ui.splash.duration === undefined) {
+    ui.splash.duration = 2000;
+  } else if (!isInt32(ui.splash.duration) || ui.splash.duration <= 0) {
+    throw new Error("splash.duration must be a positive integer.");
+  }
+  validateOptionalColor(ui.splash.backgroundColor, "splash.backgroundColor");
+}
+
 export function validateUi(ui) {
   const layout = ui?.window?.layout;
   if (
@@ -368,15 +472,16 @@ export function validateUi(ui) {
     !isInt32(ui.window.width) ||
     ui.window.width <= 0 ||
     !isInt32(ui.window.height) ||
-    ui.window.height <= 0 ||
-    ui.controls === null ||
-    typeof ui.controls !== "object" ||
-    Array.isArray(ui.controls)
+    ui.window.height <= 0
   ) {
     throw new Error("The UI definition has missing or invalid values.");
   }
+  normalizeControlTree(ui);
   if (ui.window.fullscreen !== undefined && typeof ui.window.fullscreen !== "boolean") {
     throw new Error("window.fullscreen must be a boolean.");
+  }
+  if (ui.window.status !== undefined && typeof ui.window.status !== "boolean") {
+    throw new Error("window.status must be a boolean.");
   }
   validateOptionalColor(ui.window.backgroundColor, "window.backgroundColor");
   validateOptionalColor(ui.window.foregroundColor, "window.foregroundColor");
@@ -388,6 +493,7 @@ export function validateUi(ui) {
     validateOptionalColor(ui.theme.foregroundColor, "theme.foregroundColor");
   }
   validateLayout(layout, ["vertical", "horizontal", "center"], "window.layout");
+  validateSplash(ui);
   validateControlTree(layout.children, ui.controls);
   validateMenus(ui.menus);
   return ui;

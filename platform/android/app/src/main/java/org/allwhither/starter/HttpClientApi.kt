@@ -2,7 +2,6 @@ package org.allwhither.starter
 
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import org.mozilla.javascript.Context
 import org.mozilla.javascript.Function
 import org.mozilla.javascript.NativeArray
@@ -78,28 +77,42 @@ class HttpClientApi {
             }
             val parsed = parseHttpUrl(url)
             val options = readOptions(optionsValue)
-            val pending = HttpThenable()
-            pending.start(method, parsed, options.timeoutMs, options.headers, options.body)
+            val pending = newThenable()
+            val timeoutMs = options.timeoutMs
+            val headers = options.headers
+            val body = options.body
+            executor.execute {
+                try {
+                    pending.resolve(execute(method, parsed, timeoutMs, headers, body))
+                } catch (exception: Exception) {
+                    pending.reject(errorText(exception))
+                }
+            }
             pending
         } catch (exception: IllegalArgumentException) {
             rejected(exception.message ?: "Request failed.")
         }
     }
 
-    private fun execute(method: String, url: URL, options: RequestOptions): HttpResult {
+    private fun execute(
+        method: String,
+        url: URL,
+        timeoutMs: Int,
+        headers: Map<String, String>,
+        body: String?
+    ): HttpResult {
         val connection = url.openConnection() as HttpURLConnection
         try {
             setMethod(connection, method)
             connection.instanceFollowRedirects = true
-            connection.connectTimeout = options.timeoutMs
-            connection.readTimeout = options.timeoutMs
+            connection.connectTimeout = timeoutMs
+            connection.readTimeout = timeoutMs
             connection.useCaches = false
-            for ((name, value) in options.headers) {
+            for ((name, value) in headers) {
                 connection.setRequestProperty(name, value)
             }
-            val body = options.body
             if (body != null && method != "GET" && method != "HEAD") {
-                if (!hasHeader(options.headers, "Content-Type")) {
+                if (!hasHeader(headers, "Content-Type")) {
                     connection.setRequestProperty("Content-Type", "text/plain;charset=UTF-8")
                 }
                 val bytes = body.toByteArray(StandardCharsets.UTF_8)
@@ -109,10 +122,10 @@ class HttpClientApi {
             }
             val status = connection.responseCode
             val statusText = connection.responseMessage ?: ""
-            val headers = readResponseHeaders(connection)
+            val responseHeaders = readResponseHeaders(connection)
             val responseBody = readBody(connection, status)
             val finalUrl = connection.url?.toString() ?: url.toString()
-            return HttpResult(status in 200..299, status, statusText, headers, responseBody, finalUrl)
+            return HttpResult(status in 200..299, status, statusText, responseHeaders, responseBody, finalUrl)
         } finally {
             connection.disconnect()
         }
@@ -238,8 +251,8 @@ class HttpClientApi {
         }
     }
 
-    private fun rejected(message: String): HttpThenable {
-        val pending = HttpThenable()
+    private fun rejected(message: String): JsThenable {
+        val pending = newThenable()
         pending.reject(message)
         return pending
     }
@@ -252,11 +265,7 @@ class HttpClientApi {
         return if (message.isNullOrEmpty()) "Request failed." else message
     }
 
-    private fun asString(value: Any?): String? = when (value) {
-        is String -> value
-        is CharSequence -> value.toString()
-        else -> null
-    }
+    private fun asString(value: Any?): String? = jsString(value)
 
     private fun isMethod(method: String): Boolean {
         if (method.isEmpty() || !isAsciiLetter(method[0])) {
@@ -299,115 +308,24 @@ class HttpClientApi {
         val url: String
     )
 
-    inner class HttpThenable {
-        private val lock = Any()
-        private var settled = false
-        private var success: HttpResult? = null
-        private var failure: String? = null
-        private val waiters = mutableListOf<Pair<Function?, Function?>>()
-
-        fun start(
-            method: String,
-            url: URL,
-            timeoutMs: Int,
-            headers: Map<String, String>,
-            body: String?
-        ) {
-            val options = RequestOptions()
-            options.timeoutMs = timeoutMs
-            options.headers.putAll(headers)
-            options.body = body
-            executor.execute {
-                try {
-                    settle(execute(method, url, options), null)
-                } catch (exception: Exception) {
-                    settle(null, errorText(exception))
-                }
-            }
+    private fun newThenable(): JsThenable =
+        JsThenable(scope, { runnable -> mainHandler.post(runnable) }) { context, raw ->
+            toResponse(context, raw as HttpResult)
         }
 
-        fun reject(message: String) {
-            settle(null, message)
+    private fun toResponse(context: Context, result: HttpResult): Scriptable {
+        val response = context.newObject(scope)
+        ScriptableObject.putProperty(response, "ok", result.ok)
+        ScriptableObject.putProperty(response, "status", result.status)
+        ScriptableObject.putProperty(response, "statusText", result.statusText)
+        ScriptableObject.putProperty(response, "body", result.body)
+        ScriptableObject.putProperty(response, "url", result.url)
+        val headers = context.newObject(scope)
+        for ((name, value) in result.headers) {
+            ScriptableObject.putProperty(headers, name, value)
         }
-
-        fun then(onFulfilled: Any?) {
-            arm(onFulfilled, null)
-        }
-
-        fun then(onFulfilled: Any?, onRejected: Any?) {
-            arm(onFulfilled, onRejected)
-        }
-
-        private fun settle(result: HttpResult?, message: String?) {
-            val pending = synchronized(lock) {
-                if (settled) {
-                    return
-                }
-                settled = true
-                success = result
-                failure = message
-                val copy = waiters.toList()
-                waiters.clear()
-                copy
-            }
-            if (pending.isEmpty()) {
-                return
-            }
-            mainHandler.post {
-                for (waiter in pending) {
-                    deliver(waiter.first, waiter.second)
-                }
-            }
-        }
-
-        private fun arm(onFulfilled: Any?, onRejected: Any?) {
-            val fulfilled = onFulfilled as? Function
-            val rejected = onRejected as? Function
-            val deliverNow = synchronized(lock) {
-                if (!settled) {
-                    waiters.add(fulfilled to rejected)
-                    false
-                } else {
-                    true
-                }
-            }
-            if (deliverNow) {
-                mainHandler.post { deliver(fulfilled, rejected) }
-            }
-        }
-
-        private fun deliver(onFulfilled: Function?, onRejected: Function?) {
-            val context = Context.enter()
-            try {
-                context.optimizationLevel = -1
-                val message = failure
-                if (message != null) {
-                    onRejected?.call(context, scope, scope, arrayOf(message))
-                    return
-                }
-                val result = success ?: return
-                onFulfilled?.call(context, scope, scope, arrayOf(toResponse(context, result)))
-            } catch (exception: Exception) {
-                Log.w("allwhither", "JavaScript HTTP callback failed", exception)
-            } finally {
-                Context.exit()
-            }
-        }
-
-        private fun toResponse(context: Context, result: HttpResult): Scriptable {
-            val response = context.newObject(scope)
-            ScriptableObject.putProperty(response, "ok", result.ok)
-            ScriptableObject.putProperty(response, "status", result.status)
-            ScriptableObject.putProperty(response, "statusText", result.statusText)
-            ScriptableObject.putProperty(response, "body", result.body)
-            ScriptableObject.putProperty(response, "url", result.url)
-            val headers = context.newObject(scope)
-            for ((name, value) in result.headers) {
-                ScriptableObject.putProperty(headers, name, value)
-            }
-            ScriptableObject.putProperty(response, "headers", headers)
-            return response
-        }
+        ScriptableObject.putProperty(response, "headers", headers)
+        return response
     }
 
     companion object {

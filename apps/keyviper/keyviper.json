@@ -1,23 +1,42 @@
 {
   "application": {
-    "id": "org.allwhither.keyviper",
-    "name": "Key Viper"
+    "domain": "marinoland.com",
+    "name": "Key Viper",
+    "description": "Key Viper is a secure password manager that allows you to store and manage your passwords safely with Google Drive.",
+    "icon": "resources/images/keyviper_icon.jpg"
   },
   "includes": [
-    "ui/file-panel/file-panel.json",
     "ui/auth-panel/auth-panel.json",
-    "ui/entries-panel/entries-panel.json"
+    "ui/entries-panel/entries-panel.json",
+    "ui/change-panel/change-panel.json",
+    "ui/gdrive-panel/gdrive-panel.json"
   ],
-  "scripts": ["keyviper.js"],
+  "scripts": [
+    "ui/abstract-panel.js",
+    "ui/auth-panel/auth-panel.js",
+    "ui/entries-panel/entries-panel.js",
+    "ui/change-panel/change-panel.js",
+    "ui/gdrive-panel/gdrive-panel.js",
+    "script/vault.js",
+    "script/oauth-client.js",
+    "script/gdrive.js",
+    "mainWindow.js"
+  ],
   "ui": {
+    "splash": {
+      "image": "resources/images/keyviper_logo.jpg",
+      "duration": 2500,
+      "backgroundColor": "#0c121e"
+    },
     "window": {
       "title": "Key Viper",
       "width": 900,
       "height": 700,
-      "backgroundColor": "#102010",
+      "status": false,
+      "backgroundColor": "#0c121e",
       "layout": {
         "type": "vertical",
-        "children": ["file-panel"]
+        "children": ["gdrive-panel"]
       }
     },
     "menus": []

@@ -21,11 +21,11 @@ internal class JavaScriptActionRuntime(
     private var invoking = false
 
     init {
-        val context = Context.enter()
+        val context = enterJavaScript()
         try {
-            context.optimizationLevel = -1
             scope = context.initStandardObjects()
             api.attach(scope)
+            activity.attachOauth(api.oauth)
             val apiObject = Context.javaToJS(api, scope)
             ScriptableObject.putProperty(scope, "dom", Context.javaToJS(dom, scope))
             ScriptableObject.putProperty(scope, "api", apiObject)
@@ -51,14 +51,20 @@ internal class JavaScriptActionRuntime(
         }
     }
 
+    fun notifyReady() {
+        api.notifyReady()
+    }
+
     fun invoke(controlId: String, eventType: String) {
         if (invoking || !dom.isRegistered(controlId)) return
         val control = controls.getJSONObject(controlId)
         val action = control.optJSONObject("actions")?.optJSONObject(eventType) ?: return
         val file = action.getString("file")
-        val functionName = action.getString("function")
-        val function = actions[file to functionName] ?: return
-        val context = Context.enter()
+        val source = action.getString("function")
+        val function = actions[file to source] ?: return
+        val context = enterJavaScript()
+        var succeeded = false
+        dom.beginAction()
         invoking = true
         try {
             val event = context.newObject(scope)
@@ -79,23 +85,62 @@ internal class JavaScriptActionRuntime(
                     scope
                 )
             )
-            function.call(context, scope, scope, arrayOf(dom, event))
+            function.call(context, scope, scope, arrayOf(event))
+            if (eventType == "click") dom.finishClick(controlId) else dom.endAction()
+            succeeded = true
         } catch (exception: RhinoException) {
-            dom.setStatus("JavaScript action failed: ${exception.message}")
+            val message = "JavaScript action failed: ${exception.message}"
+            if (dom.hasStatus()) {
+                dom.setStatus(message)
+            } else {
+                api.messageBox("Script", message)
+            }
         } finally {
             invoking = false
+            if (!succeeded) dom.endAction()
             Context.exit()
         }
     }
 
-    private fun load(context: Context, file: String, functionName: String) {
-        if (actions.containsKey(file to functionName)) return
+    fun deliverKey(key: String): Boolean {
+        val handlers = api.registeredKeys()
+        if (handlers.isEmpty()) return false
+        var consumed = false
+        val context = enterJavaScript()
+        try {
+            for (callback in handlers) {
+                try {
+                    val event = context.newObject(scope)
+                    ScriptableObject.putProperty(event, "type", "key")
+                    ScriptableObject.putProperty(event, "key", key)
+                    val result = callback.call(context, scope, scope, arrayOf(event))
+                    if (result == true) consumed = true
+                } catch (exception: RhinoException) {
+                    val message = "JavaScript action failed: ${exception.message}"
+                    if (dom.hasStatus()) dom.setStatus(message)
+                    else api.messageBox("Script", message)
+                }
+            }
+        } finally {
+            Context.exit()
+        }
+        return consumed
+    }
+
+    private fun load(context: Context, file: String, source: String) {
+        if (actions.containsKey(file to source)) return
         evaluate(context, file)
-        val function = scope.get(functionName, scope) as? Function
-            ?: throw IllegalArgumentException(
-                "Action function '$functionName' was not defined by $file."
+        val wrapper = "(function(event) {\n$source\n})"
+        val function = try {
+            context.evaluateString(scope, wrapper, file, 1, null) as? Function
+        } catch (exception: RhinoException) {
+            throw IllegalArgumentException(
+                "Action script in $file is not valid JavaScript: ${exception.message}"
             )
-        actions[file to functionName] = function
+        } ?: throw IllegalArgumentException(
+            "Action script in $file is not valid JavaScript."
+        )
+        actions[file to source] = function
     }
 
     private fun evaluate(context: Context, file: String) {
@@ -103,4 +148,13 @@ internal class JavaScriptActionRuntime(
         val source = EmbeddedResources.readText(file)
         context.evaluateString(scope, source, file, 1, null)
     }
+}
+
+internal fun enterJavaScript(): Context {
+    val context = Context.enter()
+    context.optimizationLevel = -1
+    // Rhino's default wrap turns a returned java.lang.String into a
+    // NativeJavaObject. App code then fails `value === "Medium"`.
+    context.wrapFactory.isJavaPrimitiveWrap = false
+    return context
 }

@@ -10,150 +10,180 @@
                 "borderColor": "#D3D3D3",
                 "borderWidth": 1,
                 "children": [
-                    "entries-panel-title",
-                    "vault-caption",
-                    "lock-vault",
-                    "entries-content"
+                    {
+                        "id": "entries-panel-title",
+                        "type": "label",
+                        "fontSize": "22.5pt",
+                        "text": "Entries"
+                    },
+                    {
+                        "id": "vault-actions",
+                        "type": "group",
+                        "maxWidth": 480,
+                        "layout": { "type": "horizontal", "spread": false },
+                        "children": [
+                            {
+                                "id": "lock-vault",
+                                "type": "button",
+                                "margin": 10,
+                                "width": 100,
+                                "backgroundColor": "#0c121e",
+                                "borderStyle": "solid",
+                                "borderColor": "#D3D3D3",
+                                "borderWidth": 1,
+                                "text": "Lock Vault",
+                                "clickedText": "Lock Vault",
+                                "actions": {
+                                    "click": { "file": "ui/entries-panel/entries-panel.js", "function": "mainWindow.back()" }
+                                }
+                            },
+                            {
+                                "id": "change-password",
+                                "type": "button",
+                                "margin": 10,
+                                "width": 100,
+                                "backgroundColor": "#0c121e",
+                                "borderStyle": "solid",
+                                "borderColor": "#D3D3D3",
+                                "borderWidth": 1,
+                                "text": "Change Pwd",
+                                "clickedText": "Change Pwd",
+                                "actions": {
+                                    "click": { "file": "ui/change-panel/change-panel.js", "function": "changePanel.beginChangePassword()" }
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "id": "entries-content",
+                        "type": "group",
+                        "layout": {
+                            "type": "vertical",
+                            "media": [
+                                { "minWidth": 720, "type": "horizontal" }
+                            ]
+                        },
+                        "children": [
+                            {
+                                "id": "entry-navigation-compact",
+                                "type": "group",
+                                "media": [
+                                    { "minWidth": 720, "visible": false }
+                                ],
+                                "children": [
+                                    {
+                                        "id": "entry-list-compact",
+                                        "type": "comboBox",
+                                        "label": "Saved passwords",
+                                        "options": ["Add New"],
+                                        "selectedIndex": 0,
+                                        "actions": {
+                                            "change": { "file": "ui/entries-panel/entries-panel.js", "function": "entriesPanel.onEntrySelectedCompact()" }
+                                        }
+                                    }
+                                ]
+                            },
+                            {
+                                "id": "entry-navigation-wide",
+                                "type": "group",
+                                "maxWidth": 300,
+                                "media": [
+                                    { "maxWidth": 719, "visible": false }
+                                ],
+                                "children": [
+                                    {
+                                        "id": "entry-list-wide",
+                                        "type": "list",
+                                        "label": "Saved passwords",
+                                        "maxWidth": 300,
+                                        "height": "100%",
+                                        "options": ["Add New"],
+                                        "selectedIndex": 0,
+                                        "actions": {
+                                            "change": { "file": "ui/entries-panel/entries-panel.js", "function": "entriesPanel.onEntrySelectedWide()" }
+                                        }
+                                    }
+                                ]
+                            },
+                            {
+                                "id": "entry-editor",
+                                "type": "group",
+                                "children": [
+                                    {
+                                        "id": "entry-title",
+                                        "type": "textField",
+                                        "label": "Title",
+                                        "value": "",
+                                        "placeholder": "Example: Mail"
+                                    },
+                                    {
+                                        "id": "entry-username",
+                                        "type": "textField",
+                                        "label": "Username",
+                                        "value": "",
+                                        "placeholder": "Name or email",
+                                        "autocomplete": "off"
+                                    },
+                                    {
+                                        "id": "entry-password",
+                                        "type": "textField",
+                                        "label": "Password",
+                                        "value": "",
+                                        "password": true,
+                                        "autocomplete": "new-password"
+                                    },
+                                    {
+                                        "id": "entry-notes",
+                                        "type": "textArea",
+                                        "label": "Notes",
+                                        "value": ""
+                                    },
+                                    {
+                                        "id": "entry-list-actions",
+                                        "type": "group",
+                                        "center": true,
+                                        "padding": 20,
+                                        "layout": { "type": "horizontal" },
+                                        "children": [
+                                            {
+                                                "id": "save-entry",
+                                                "type": "button",
+                                                "width": 100,
+                                                "margin": 10,
+                                                "center": true,
+                                                "backgroundColor": "#0c121e",
+                                                "borderStyle": "solid",
+                                                "borderColor": "#D3D3D3",
+                                                "borderWidth": 1,
+                                                "text": "Save",
+                                                "clickedText": "Save",
+                                                "actions": {
+                                                    "click": { "file": "ui/entries-panel/entries-panel.js", "function": "entriesPanel.saveEntry()" }
+                                                }
+                                            },
+                                            {
+                                                "id": "delete-entry",
+                                                "type": "button",
+                                                "width": 100,
+                                                "margin": 10,
+                                                "center": true,
+                                                "backgroundColor": "#0c121e",
+                                                "borderStyle": "solid",
+                                                "borderColor": "#D3D3D3",
+                                                "borderWidth": 1,
+                                                "text": "Delete",
+                                                "clickedText": "Delete",
+                                                "actions": {
+                                                    "click": { "file": "ui/entries-panel/entries-panel.js", "function": "entriesPanel.deleteEntry()" }
+                                                }
+                                            }
+                                        ]
+                                    }
+                                ]
+                            }
+                        ]
+                    }
                 ]
-            },
-            "entries-panel-title": {
-                "type": "label",
-                "fontSize": 30,
-                "text": "Entries"
-            },
-            "vault-caption": {
-                "type": "label",
-                "text": "No vault"
-            },
-            "entries-content": {
-                "type": "group",
-                "layout": {
-                    "type": "vertical",
-                    "media": [
-                        { "minWidth": 720, "type": "horizontal" }
-                    ]
-                },
-                "children": [
-                    "entry-navigation-compact",
-                    "entry-navigation-wide",
-                    "entry-editor"
-                ]
-            },
-            "entry-navigation-compact": {
-                "type": "group",
-                "media": [
-                    { "minWidth": 720, "visible": false }
-                ],
-                "children": ["entry-list-compact"]
-            },
-            "entry-navigation-wide": {
-                "type": "group",
-                "maxWidth": 300,
-                "media": [
-                    { "maxWidth": 719, "visible": false }
-                ],
-                "children": ["entry-list-wide"]
-            },
-            "entry-list-compact": {
-                "type": "comboBox",
-                "label": "Saved passwords",
-                "options": ["Add New"],
-                "selectedIndex": 0,
-                "actions": {
-                    "change": { "file": "ui/entries-panel/entries-panel.js", "function": "onEntrySelectedCompact" }
-                }
-            },
-            "entry-list-wide": {
-                "type": "list",
-                "label": "Saved passwords",
-                "options": ["Add New"],
-                "selectedIndex": 0,
-                "actions": {
-                    "change": { "file": "ui/entries-panel/entries-panel.js", "function": "onEntrySelectedWide" }
-                }
-            },
-            "entry-editor": {
-                "type": "group",
-                "children": [
-                    "entry-title",
-                    "entry-username",
-                    "entry-password",
-                    "entry-notes",
-                    "entry-list-actions"
-                ]
-            },
-            "entry-title": {
-                "type": "textField",
-                "label": "Title",
-                "value": "",
-                "placeholder": "Example: Mail"
-            },
-            "entry-username": {
-                "type": "textField",
-                "label": "Username",
-                "value": "",
-                "placeholder": "Name or email",
-                "autocomplete": "off"
-            },
-            "entry-password": {
-                "type": "textField",
-                "label": "Password",
-                "value": "",
-                "password": true,
-                "autocomplete": "new-password"
-            },
-            "entry-notes": {
-                "type": "textArea",
-                "label": "Notes",
-                "value": ""
-            },
-            "entry-list-actions": {
-                "type": "group",
-                "center": true,
-                "padding": 20,
-                "maxWidth": 500,
-                "layout": { "type": "horizontal" },
-                "children": [
-                    "save-entry",
-                    "delete-entry"
-                ]
-            },
-            "save-entry": {
-                "type": "button",
-                "backgroundColor": "#102010",
-                "borderStyle": "solid",
-                "borderColor": "#D3D3D3",
-                "borderWidth": 1,
-                "text": "Save entry",
-                "clickedText": "Save entry",
-                "actions": {
-                    "click": { "file": "ui/entries-panel/entries-panel.js", "function": "saveEntry" }
-                }
-            },
-            "delete-entry": {
-                "type": "button",
-                "backgroundColor": "#102010",
-                "borderStyle": "solid",
-                "borderColor": "#D3D3D3",
-                "borderWidth": 1,
-                "text": "Delete",
-                "clickedText": "Delete",
-                "actions": {
-                    "click": { "file": "ui/entries-panel/entries-panel.js", "function": "deleteEntry" }
-                }
-            },
-            "lock-vault": {
-                "type": "button",
-                "backgroundColor": "#102010",
-                "borderStyle": "solid",
-                "borderColor": "#D3D3D3",
-                "borderWidth": 1,
-                "maxWidth": 150,
-                "text": "Lock Vault",
-                "clickedText": "Lock Vault",
-                "actions": {
-                    "click": { "file": "ui/entries-panel/entries-panel.js", "function": "lockVault" }
-                }
             }
         }
     }

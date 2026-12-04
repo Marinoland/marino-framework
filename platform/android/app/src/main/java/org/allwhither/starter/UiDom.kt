@@ -1,10 +1,12 @@
 package org.allwhither.starter
 
+import android.graphics.Color
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.RadioButton
@@ -17,9 +19,11 @@ import org.mozilla.javascript.Scriptable
 
 class UiDom(
     private val controls: JSONObject,
-    private val status: TextView
+    private val status: TextView?
 ) {
     private val elements = mutableMapOf<String, View>()
+    private val mutatedText = mutableSetOf<String>()
+    private var actionOpen = false
     private var mountParent: LinearLayout? = null
     private var renderer: ControlRenderer? = null
 
@@ -47,8 +51,55 @@ class UiDom(
             ?: control.optString("label", "")
     }
 
+    fun beginAction() {
+        mutatedText.clear()
+        actionOpen = true
+    }
+
+    fun endAction() {
+        actionOpen = false
+    }
+
+    fun finishClick(id: String) {
+        actionOpen = false
+        val control = controls.optJSONObject(id) ?: return
+        if (control.optString("type") != "button") return
+        if (control.optString("icon").isNotEmpty()) return
+        if (mutatedText.contains(id)) return
+        findView<Button>(id)?.text = control.optString("clickedText")
+    }
+
+    fun setBackground(id: String, color: Any?) = paintChannel(id, color, background = true)
+
+    fun setForeground(id: String, color: Any?) = paintChannel(id, color, background = false)
+
+    private fun paintChannel(id: String, color: Any?, background: Boolean) {
+        val usage = if (background) {
+            "setBackground requires a control id and a #RRGGBB color."
+        } else {
+            "setForeground requires a control id and a #RRGGBB color."
+        }
+        if (color !is String) throw IllegalArgumentException(usage)
+        val parsed = when {
+            color.isEmpty() -> null
+            color.matches(Regex("#[0-9A-Fa-f]{6}")) -> Color.parseColor(color)
+            else -> throw IllegalArgumentException("Color must be #RRGGBB.")
+        }
+        val view = element(id)
+        val controlRenderer = renderer
+            ?: throw IllegalArgumentException("The window is not ready.")
+        if (background) {
+            controlRenderer.overlayColor(view, updateBackground = true, background = parsed,
+                updateForeground = false, foreground = null)
+        } else {
+            controlRenderer.overlayColor(view, updateBackground = false, background = null,
+                updateForeground = true, foreground = parsed)
+        }
+    }
+
     fun setText(id: String, text: String) {
         val type = definition(id).getString("type")
+        if (actionOpen) mutatedText.add(id)
         if (type == "label" || type == "button") {
             val target = if (type == "button") findView<Button>(id) else findView<TextView>(id)
             (target ?: throw IllegalArgumentException("Control '$id' has no text.")).text = text
@@ -118,7 +169,14 @@ class UiDom(
     }
 
     fun setVisible(id: String, visible: Boolean) {
-        element(id).visibility = if (visible) View.VISIBLE else View.GONE
+        val view = element(id)
+        val target = if (visible) View.VISIBLE else View.GONE
+        if (view.visibility != target) {
+            view.visibility = target
+            (view.parent as? LinearLayout)?.let { parent ->
+                parent.post { renderer?.refreshCenteredChildren(parent) }
+            }
+        }
     }
 
     fun getChecked(id: String): Boolean {
@@ -142,7 +200,8 @@ class UiDom(
     fun setSecure(id: String, secure: Boolean) {
         val editText = findViews<EditText>(element(id)).firstOrNull()
             ?: throw IllegalArgumentException("Control '$id' does not expose a secure state.")
-        editText.transformationMethod = if (secure) android.text.method.PasswordTransformationMethod.getInstance() else null
+        val toggle = findViews<ImageButton>(element(id)).firstOrNull { it.tag == PasswordToggle.TAG }
+        PasswordToggle.setHidden(editText, toggle, secure)
     }
 
     fun getSecure(id: String): Boolean {
@@ -150,8 +209,10 @@ class UiDom(
         return editText.transformationMethod is android.text.method.PasswordTransformationMethod
     }
 
+    fun hasStatus(): Boolean = status != null
+
     fun setStatus(text: String) {
-        status.text = text
+        status?.text = text
     }
 
     fun addPanel(id: String) {

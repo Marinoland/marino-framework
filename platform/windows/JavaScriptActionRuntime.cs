@@ -1,5 +1,7 @@
 using System.Text.Json;
+using System.Windows.Forms;
 using Jint;
+using Jint.Native;
 using Jint.Runtime;
 
 namespace Allwhither.Windows;
@@ -23,6 +25,7 @@ internal sealed class JavaScriptActionRuntime
     private readonly JsonElement controls;
     private readonly UiDom dom;
     private readonly Engine engine;
+    private readonly NativeApi api;
     private readonly JsonElement? scripts;
     private readonly HashSet<string> loadedFiles = new(StringComparer.Ordinal);
     private bool invoking;
@@ -33,8 +36,11 @@ internal sealed class JavaScriptActionRuntime
         this.dom = dom;
         this.scripts = scripts;
         engine = new Engine();
-        engine.SetValue("dom", dom).SetValue("api", new NativeApi(engine));
+        api = new NativeApi(engine);
+        engine.SetValue("dom", dom).SetValue("api", api);
     }
+
+    internal void NotifyReady() => api.NotifyReady();
 
     internal void Prepare()
     {
@@ -91,28 +97,100 @@ internal sealed class JavaScriptActionRuntime
             UiDefinition.GetString(definition, "type") == "checkbox"
                 ? dom.GetChecked(controlId)
                 : null);
+        bool succeeded = false;
+        dom.BeginAction();
         try
         {
             invoking = true;
-            engine.Invoke(function, dom, eventData);
+            engine.Invoke(CompileAction(function, file), eventData);
+            if (eventType == "click") dom.FinishClick(controlId);
+            else dom.EndAction();
+            succeeded = true;
         }
         catch (JavaScriptException exception)
         {
-            dom.SetStatus($"JavaScript action failed: {exception.Message}");
+            string message = $"JavaScript action failed: {exception.Message}";
+            if (dom.HasStatus)
+            {
+                dom.SetStatus(message);
+            }
+            else
+            {
+                Form? owner = Form.ActiveForm;
+                if (owner == null)
+                {
+                    MessageBox.Show(message, "Script",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                else
+                {
+                    MessageBox.Show(owner, message, "Script",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+            }
         }
         finally
         {
             invoking = false;
+            if (!succeeded) dom.EndAction();
         }
     }
 
-    private void LoadAction(string file, string function)
+    internal bool DeliverKey(string key)
+    {
+        if (api.KeyHandlers.Count == 0) return false;
+        bool consumed = false;
+        foreach (JsValue handler in api.KeyHandlers.ToArray())
+        {
+            try
+            {
+                JsValue result = engine.Invoke(handler, new KeyEventData(key));
+                if (result.IsBoolean() && result.AsBoolean()) consumed = true;
+            }
+            catch (JavaScriptException exception)
+            {
+                string message = $"JavaScript action failed: {exception.Message}";
+                if (dom.HasStatus) dom.SetStatus(message);
+                else api.messageBox(new JsString("Script"), new JsString(message));
+            }
+        }
+        return consumed;
+    }
+
+    private sealed class KeyEventData
+    {
+        internal KeyEventData(string key)
+        {
+            this.key = key;
+        }
+
+        public string type => "key";
+        public string key { get; }
+    }
+
+    private void LoadAction(string file, string source)
     {
         LoadScript(file, action: true);
-        if (!engine.Evaluate($"typeof {function} === 'function'").AsBoolean())
+        CompileAction(source, file);
+    }
+
+    private JsValue CompileAction(string source, string file)
+    {
+        try
+        {
+            return engine.Evaluate("(function(event) {\n" + source + "\n})");
+        }
+        catch (JavaScriptException exception)
         {
             throw new InvalidDataException(
-                $"Action function '{function}' was not defined by {file}.");
+                $"Action script in {file} is not valid JavaScript: {exception.Message}",
+                exception);
+        }
+        catch (Exception exception) when (exception.GetType().Name == "ParserException")
+        {
+            throw new InvalidDataException(
+                $"Action script in {file} is not valid JavaScript: {exception.Message}",
+                exception);
         }
     }
 

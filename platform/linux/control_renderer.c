@@ -2,6 +2,7 @@
 
 #include "ui_config.h"
 
+#include <math.h>
 #include <string.h>
 
 typedef struct {
@@ -17,6 +18,7 @@ typedef struct {
     char *clicked_text;
     ActionRuntime *runtime;
     char *control_id;
+    gboolean keep_icon;
 } ButtonBinding;
 
 typedef struct {
@@ -69,9 +71,12 @@ max_width_container_measure(GtkWidget *widget,
     gtk_widget_measure(container->child, orientation, child_for_size,
                        minimum, natural, minimum_baseline, natural_baseline);
     if (orientation == GTK_ORIENTATION_HORIZONTAL) {
+        /* The cap is the width the column asks for. A horizontal parent then
+         * keeps a non-expanding column at that width instead of the text's
+         * narrower natural size, and still cannot give it more than the cap. */
         int limit = max_width_container_total_width(container);
         if (minimum != NULL) *minimum = MIN(*minimum, limit);
-        if (natural != NULL) *natural = MIN(*natural, limit);
+        if (natural != NULL) *natural = limit;
     }
 }
 
@@ -154,6 +159,292 @@ max_width_container_set_max_width(GtkWidget *widget, int max_width)
     }
 }
 
+/* A percentage width cannot be a size request. The request is a minimum, and
+ * the window copies that minimum while its horizontal scrollbar policy is
+ * NEVER, so a width taken from the current parent could never shrink. */
+typedef struct {
+    GtkWidget parent_instance;
+    GtkWidget *child;
+    double percent;
+    gboolean centered;
+} PercentWidth;
+
+typedef struct {
+    GtkWidgetClass parent_class;
+} PercentWidthClass;
+
+G_DEFINE_TYPE(PercentWidth, percent_width, GTK_TYPE_WIDGET)
+
+static void
+percent_width_measure(GtkWidget *widget,
+                      GtkOrientation orientation,
+                      int for_size,
+                      int *minimum,
+                      int *natural,
+                      int *minimum_baseline,
+                      int *natural_baseline)
+{
+    PercentWidth *self = (PercentWidth *) widget;
+    int child_for_size = for_size;
+    if (orientation == GTK_ORIENTATION_VERTICAL && for_size >= 0) {
+        child_for_size = MAX(1, (int) (for_size * self->percent / 100.0 + 0.5));
+    }
+    gtk_widget_measure(self->child, orientation, child_for_size,
+                       minimum, natural, minimum_baseline, natural_baseline);
+    if (orientation == GTK_ORIENTATION_HORIZONTAL) {
+        int extra = gtk_widget_get_margin_start(self->child) +
+            gtk_widget_get_margin_end(self->child);
+        if (minimum != NULL) *minimum += extra;
+        if (natural != NULL) *natural += extra;
+    } else {
+        int extra = gtk_widget_get_margin_top(self->child) +
+            gtk_widget_get_margin_bottom(self->child);
+        if (minimum != NULL) *minimum += extra;
+        if (natural != NULL) *natural += extra;
+    }
+}
+
+static GtkSizeRequestMode
+percent_width_get_request_mode(GtkWidget *widget)
+{
+    return gtk_widget_get_request_mode(((PercentWidth *) widget)->child);
+}
+
+static void
+percent_width_compute_expand(GtkWidget *widget,
+                             gboolean *hexpand,
+                             gboolean *vexpand)
+{
+    PercentWidth *self = (PercentWidth *) widget;
+    *hexpand = FALSE;
+    *vexpand = gtk_widget_compute_expand(self->child, GTK_ORIENTATION_VERTICAL);
+}
+
+static void
+percent_width_size_allocate(GtkWidget *widget,
+                            int width,
+                            int height,
+                            int baseline)
+{
+    PercentWidth *self = (PercentWidth *) widget;
+    int start = gtk_widget_get_margin_start(self->child);
+    int end = gtk_widget_get_margin_end(self->child);
+    int top = gtk_widget_get_margin_top(self->child);
+    int bottom = gtk_widget_get_margin_bottom(self->child);
+    int inner_width = MAX(1, width - start - end);
+    int child_width = self->percent >= 100.0
+        ? inner_width
+        : MAX(1, (int) (inner_width * self->percent / 100.0 + 0.5));
+    child_width = MIN(child_width, inner_width);
+    int x = start;
+    if (self->centered) {
+        x += (inner_width - child_width) / 2;
+    }
+    graphene_point_t point = GRAPHENE_POINT_INIT((float) x, (float) top);
+    GskTransform *transform = gsk_transform_translate(NULL, &point);
+    gtk_widget_allocate(self->child, child_width,
+                        MAX(1, height - top - bottom), baseline, transform);
+}
+
+static void
+percent_width_snapshot(GtkWidget *widget, GtkSnapshot *snapshot)
+{
+    gtk_widget_snapshot_child(widget, ((PercentWidth *) widget)->child, snapshot);
+}
+
+static void
+percent_width_dispose(GObject *object)
+{
+    PercentWidth *self = (PercentWidth *) object;
+    if (self->child != NULL) {
+        gtk_widget_unparent(self->child);
+        self->child = NULL;
+    }
+    G_OBJECT_CLASS(percent_width_parent_class)->dispose(object);
+}
+
+static void
+percent_width_class_init(PercentWidthClass *class)
+{
+    GtkWidgetClass *widget_class = GTK_WIDGET_CLASS(class);
+    G_OBJECT_CLASS(class)->dispose = percent_width_dispose;
+    widget_class->get_request_mode = percent_width_get_request_mode;
+    widget_class->compute_expand = percent_width_compute_expand;
+    widget_class->measure = percent_width_measure;
+    widget_class->size_allocate = percent_width_size_allocate;
+    widget_class->snapshot = percent_width_snapshot;
+    gtk_widget_class_set_css_name(widget_class, "percentwidth");
+}
+
+static void
+percent_width_init(PercentWidth *self)
+{
+    (void) self;
+}
+
+/* gtk_widget_allocate() shrinks a child to its natural size unless the
+ * child fills. These containers pass an explicit rectangle, and the
+ * child's own start or center alignment must not undo it. */
+static void
+fill_explicit_child(GtkWidget *child)
+{
+    gtk_widget_set_halign(child, GTK_ALIGN_FILL);
+    gtk_widget_set_valign(child, GTK_ALIGN_FILL);
+}
+
+static GtkWidget *
+percent_width_new(GtkWidget *child, double percent, gboolean centered)
+{
+    PercentWidth *self = g_object_new(percent_width_get_type(), NULL);
+    self->child = child;
+    self->percent = percent;
+    self->centered = centered;
+    fill_explicit_child(child);
+    gtk_widget_set_parent(child, GTK_WIDGET(self));
+    return GTK_WIDGET(self);
+}
+
+/* The fitted rectangle is the natural size. Its width minimum stays small so
+ * the window can shrink after it has been stretched. */
+typedef struct {
+    GtkWidget parent_instance;
+    GtkWidget *child;
+    double ratio;
+    int content_width;
+    int content_height;
+} AspectFitContainer;
+
+typedef struct {
+    GtkWidgetClass parent_class;
+} AspectFitContainerClass;
+
+G_DEFINE_TYPE(AspectFitContainer, aspect_fit_container, GTK_TYPE_WIDGET)
+
+static void
+aspect_fit_container_measure(GtkWidget *widget,
+                             GtkOrientation orientation,
+                             int for_size,
+                             int *minimum,
+                             int *natural,
+                             int *minimum_baseline,
+                             int *natural_baseline)
+{
+    AspectFitContainer *self = (AspectFitContainer *) widget;
+    (void) for_size;
+    int width = MAX(1, self->content_width);
+    int height = MAX(1, self->content_height);
+    if (orientation == GTK_ORIENTATION_HORIZONTAL) {
+        if (minimum != NULL) *minimum = 1;
+        if (natural != NULL) *natural = width;
+    } else {
+        if (minimum != NULL) *minimum = height;
+        if (natural != NULL) *natural = height;
+    }
+    if (minimum_baseline != NULL) *minimum_baseline = -1;
+    if (natural_baseline != NULL) *natural_baseline = -1;
+}
+
+static void
+aspect_fit_container_size_allocate(GtkWidget *widget,
+                                   int width,
+                                   int height,
+                                   int baseline)
+{
+    AspectFitContainer *self = (AspectFitContainer *) widget;
+    /* No square is known yet. Allocating the grid at 1px makes GTK measure
+     * boxes below their minimum and warn. */
+    if (self->content_width <= 0 || self->content_height <= 0 ||
+        !gtk_widget_get_child_visible(self->child)) {
+        return;
+    }
+    int fit_width = width;
+    int fit_height = height;
+    if (self->content_width > 0) {
+        fit_width = MIN(fit_width, self->content_width);
+    }
+    if (self->content_height > 0) {
+        fit_height = MIN(fit_height, self->content_height);
+    }
+    fit_width = MAX(1, fit_width);
+    fit_height = MAX(1, fit_height);
+    double by_width = fit_width / self->ratio;
+    if (by_width <= fit_height) {
+        fit_height = MAX(1, (int) (by_width + 0.5));
+    } else {
+        fit_width = MAX(1, (int) (fit_height * self->ratio + 0.5));
+    }
+    int x = MAX(0, (width - fit_width) / 2);
+    graphene_point_t point = GRAPHENE_POINT_INIT((float) x, 0);
+    GskTransform *transform = gsk_transform_translate(NULL, &point);
+    gtk_widget_allocate(self->child, fit_width, fit_height, baseline, transform);
+}
+
+static void
+aspect_fit_container_snapshot(GtkWidget *widget, GtkSnapshot *snapshot)
+{
+    gtk_widget_snapshot_child(
+        widget, ((AspectFitContainer *) widget)->child, snapshot);
+}
+
+static void
+aspect_fit_container_dispose(GObject *object)
+{
+    AspectFitContainer *self = (AspectFitContainer *) object;
+    if (self->child != NULL) {
+        gtk_widget_unparent(self->child);
+        self->child = NULL;
+    }
+    G_OBJECT_CLASS(aspect_fit_container_parent_class)->dispose(object);
+}
+
+static void
+aspect_fit_container_class_init(AspectFitContainerClass *class)
+{
+    GtkWidgetClass *widget_class = GTK_WIDGET_CLASS(class);
+    G_OBJECT_CLASS(class)->dispose = aspect_fit_container_dispose;
+    widget_class->measure = aspect_fit_container_measure;
+    widget_class->size_allocate = aspect_fit_container_size_allocate;
+    widget_class->snapshot = aspect_fit_container_snapshot;
+    gtk_widget_class_set_css_name(widget_class, "aspectfit");
+}
+
+static void
+aspect_fit_container_init(AspectFitContainer *self)
+{
+    (void) self;
+}
+
+static GtkWidget *
+aspect_fit_container_new(GtkWidget *child, double ratio)
+{
+    AspectFitContainer *self = g_object_new(aspect_fit_container_get_type(), NULL);
+    self->child = child;
+    self->ratio = ratio;
+    fill_explicit_child(child);
+    gtk_widget_set_child_visible(child, FALSE);
+    gtk_widget_set_parent(child, GTK_WIDGET(self));
+    return GTK_WIDGET(self);
+}
+
+static void
+aspect_fit_container_set_content_size(GtkWidget *widget, int width, int height)
+{
+    if (!G_TYPE_CHECK_INSTANCE_TYPE(widget, aspect_fit_container_get_type())) {
+        return;
+    }
+    AspectFitContainer *self = (AspectFitContainer *) widget;
+    if (ABS(self->content_width - width) <= 1 &&
+        ABS(self->content_height - height) <= 1) {
+        return;
+    }
+    self->content_width = MAX(1, width);
+    self->content_height = MAX(1, height);
+    if (!gtk_widget_get_child_visible(self->child)) {
+        gtk_widget_set_child_visible(self->child, TRUE);
+    }
+    gtk_widget_queue_resize(widget);
+}
+
 static void
 free_status_binding(gpointer user_data, GClosure *closure)
 {
@@ -181,21 +472,25 @@ static void defer_action(ActionRuntime *runtime,
 static void
 set_status(StatusBinding *binding, const char *value)
 {
-    char *message = g_strdup_printf("%s: %s", binding->label, value);
-    gtk_label_set_text(GTK_LABEL(binding->status), message);
+    if (binding->status != NULL) {
+        char *message = g_strdup_printf("%s: %s", binding->label, value);
+        gtk_label_set_text(GTK_LABEL(binding->status), message);
+        g_free(message);
+    }
     if (binding->event_type != NULL) {
         action_runtime_invoke(binding->runtime, binding->control_id,
                               binding->event_type);
     }
-    g_free(message);
 }
 
 static void
 on_button_clicked(GtkButton *button, gpointer user_data)
 {
     ButtonBinding *binding = user_data;
-    gtk_button_set_label(button, binding->clicked_text);
-    gtk_label_set_text(GTK_LABEL(binding->status), binding->clicked_text);
+    (void) button;
+    if (binding->status != NULL) {
+        gtk_label_set_text(GTK_LABEL(binding->status), binding->clicked_text);
+    }
     defer_action(binding->runtime, binding->control_id, "click");
 }
 
@@ -204,6 +499,9 @@ on_combo_changed(GObject *object, GParamSpec *property, gpointer user_data)
 {
     (void) property;
     StatusBinding *binding = user_data;
+    if (action_runtime_is_updating(binding->runtime)) {
+        return;
+    }
     GtkStringObject *selected =
         GTK_STRING_OBJECT(gtk_drop_down_get_selected_item(GTK_DROP_DOWN(object)));
     if (selected != NULL) {
@@ -216,9 +514,11 @@ on_entry_changed(GtkEditable *editable, gpointer user_data)
 {
     if (GTK_IS_ENTRY(editable) && !gtk_entry_get_visibility(GTK_ENTRY(editable))) {
         StatusBinding *binding = user_data;
-        char *message = g_strdup_printf("%s: hidden", binding->label);
-        gtk_label_set_text(GTK_LABEL(binding->status), message);
-        g_free(message);
+        if (binding->status != NULL) {
+            char *message = g_strdup_printf("%s: hidden", binding->label);
+            gtk_label_set_text(GTK_LABEL(binding->status), message);
+            g_free(message);
+        }
         if (binding->event_type != NULL) {
             action_runtime_invoke(binding->runtime, binding->control_id,
                                   binding->event_type);
@@ -314,10 +614,10 @@ static void
 on_list_selected(GtkListBox *list_box, GtkListBoxRow *row, gpointer user_data)
 {
     (void) list_box;
-    if (row == NULL) {
+    StatusBinding *binding = user_data;
+    if (row == NULL || action_runtime_is_updating(binding->runtime)) {
         return;
     }
-    StatusBinding *binding = user_data;
     GtkWidget *label = gtk_list_box_row_get_child(row);
     set_status(binding, gtk_label_get_text(GTK_LABEL(label)));
 }
@@ -347,6 +647,132 @@ labeled_control(const char *label, GtkWidget *control)
     gtk_box_append(GTK_BOX(box), caption);
     gtk_box_append(GTK_BOX(box), control);
     return box;
+}
+
+static gboolean
+in_window_chrome(GtkWidget *widget)
+{
+    for (GtkWidget *ancestor = widget;
+         ancestor != NULL;
+         ancestor = gtk_widget_get_parent(ancestor)) {
+        if (GTK_IS_HEADER_BAR(ancestor) || GTK_IS_WINDOW_CONTROLS(ancestor)) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* "pointer" is the pointing-hand cursor. Title-bar buttons keep the arrow. */
+void
+control_renderer_use_pointing_hand(GtkWidget *widget)
+{
+    if (widget == NULL) {
+        return;
+    }
+    if (GTK_IS_BUTTON(widget) && !in_window_chrome(widget)) {
+        gtk_widget_set_cursor_from_name(widget, "pointer");
+    }
+    for (GtkWidget *child = gtk_widget_get_first_child(widget);
+         child != NULL;
+         child = gtk_widget_get_next_sibling(child)) {
+        control_renderer_use_pointing_hand(child);
+    }
+}
+
+void
+control_renderer_use_pointing_hand_on_windows(void)
+{
+    GListModel *toplevels = gtk_window_get_toplevels();
+    guint count = g_list_model_get_n_items(toplevels);
+    for (guint index = 0; index < count; index++) {
+        GtkWidget *window = g_list_model_get_item(toplevels, index);
+        control_renderer_use_pointing_hand(window);
+        g_object_unref(window);
+    }
+}
+
+/* 1 = eye icon, 2 = Show/Hide text when the icon theme has no eye. */
+static GtkWidget *
+password_toggle_button(GtkWidget *entry)
+{
+    GtkWidget *parent = gtk_widget_get_parent(entry);
+    if (parent == NULL) {
+        return NULL;
+    }
+    for (GtkWidget *child = gtk_widget_get_first_child(parent);
+         child != NULL;
+         child = gtk_widget_get_next_sibling(child)) {
+        if (GTK_IS_BUTTON(child) &&
+            g_object_get_data(G_OBJECT(child), "allwhither-password-toggle") != NULL) {
+            return child;
+        }
+    }
+    return NULL;
+}
+
+static void
+sync_password_toggle(GtkEntry *entry)
+{
+    GtkWidget *button = password_toggle_button(GTK_WIDGET(entry));
+    if (button == NULL) {
+        return;
+    }
+    gboolean shown = gtk_entry_get_visibility(entry);
+    gboolean eye = GPOINTER_TO_INT(
+        g_object_get_data(G_OBJECT(button), "allwhither-password-toggle")) == 1;
+    if (eye) {
+        gtk_button_set_icon_name(
+            GTK_BUTTON(button),
+            shown ? "view-conceal-symbolic" : "view-reveal-symbolic");
+    } else {
+        gtk_button_set_label(GTK_BUTTON(button), shown ? "Hide" : "Show");
+    }
+    const char *name = shown ? "Hide password" : "Show password";
+    gtk_widget_set_tooltip_text(button, name);
+    gtk_accessible_update_property(
+        GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_PROPERTY_LABEL, name, -1);
+}
+
+static void
+on_password_toggle_clicked(GtkButton *button, gpointer user_data)
+{
+    (void) button;
+    GtkEntry *entry = GTK_ENTRY(user_data);
+    gtk_entry_set_visibility(entry, !gtk_entry_get_visibility(entry));
+}
+
+static void
+on_password_visibility_changed(GObject *object, GParamSpec *pspec, gpointer user_data)
+{
+    (void) pspec;
+    (void) user_data;
+    sync_password_toggle(GTK_ENTRY(object));
+}
+
+static GtkWidget *
+password_entry_row(GtkWidget *entry)
+{
+    GtkIconTheme *theme =
+        gtk_icon_theme_get_for_display(gtk_widget_get_display(entry));
+    gboolean eye = gtk_icon_theme_has_icon(theme, "view-reveal-symbolic") &&
+        gtk_icon_theme_has_icon(theme, "view-conceal-symbolic");
+    GtkWidget *button = eye
+        ? gtk_button_new_from_icon_name("view-reveal-symbolic")
+        : gtk_button_new_with_label("Show");
+    g_object_set_data(
+        G_OBJECT(button), "allwhither-password-toggle", GINT_TO_POINTER(eye ? 1 : 2));
+    control_renderer_use_pointing_hand(button);
+    gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
+    gtk_widget_set_hexpand(entry, TRUE);
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_set_hexpand(row, TRUE);
+    gtk_box_append(GTK_BOX(row), entry);
+    gtk_box_append(GTK_BOX(row), button);
+    g_signal_connect(button, "clicked", G_CALLBACK(on_password_toggle_clicked), entry);
+    g_signal_connect(entry, "notify::visibility",
+                     G_CALLBACK(on_password_visibility_changed), NULL);
+    sync_password_toggle(GTK_ENTRY(entry));
+    return row;
 }
 
 static char *theme_background = NULL;
@@ -481,11 +907,14 @@ style_border(GtkWidget *widget, const char *style, int width, const char *color)
 }
 
 static void
-style_font(GtkWidget *widget, int font_size)
+style_font(GtkWidget *widget, double font_size, gboolean points)
 {
     static guint font_id;
     char *class_name = g_strdup_printf("allwhither-font-%u", ++font_id);
-    char *css = g_strdup_printf(".%s { font-size: %dpx; }", class_name, font_size);
+    char number[G_ASCII_DTOSTR_BUF_SIZE];
+    g_ascii_formatd(number, G_ASCII_DTOSTR_BUF_SIZE, "%.6g", font_size);
+    char *css = g_strdup_printf(".%s { font-size: %s%s; }",
+                                class_name, number, points ? "pt" : "px");
     GtkCssProvider *provider = gtk_css_provider_new();
     gtk_css_provider_load_from_string(provider, css);
     gtk_style_context_add_provider_for_display(
@@ -499,17 +928,17 @@ style_font(GtkWidget *widget, int font_size)
 }
 
 static void
-style_font_tree(GtkWidget *widget, int font_size, gboolean is_root)
+style_font_tree(GtkWidget *widget, double font_size, gboolean points, gboolean is_root)
 {
     if (!is_root &&
         g_object_get_data(G_OBJECT(widget), "allwhither-control-root") != NULL) {
         return;
     }
-    style_font(widget, font_size);
+    style_font(widget, font_size, points);
     for (GtkWidget *child = gtk_widget_get_first_child(widget);
          child != NULL;
          child = gtk_widget_get_next_sibling(child)) {
-        style_font_tree(child, font_size, FALSE);
+        style_font_tree(child, font_size, points, FALSE);
     }
 }
 
@@ -552,6 +981,105 @@ style_control_tree(GtkWidget *widget,
          child = gtk_widget_get_next_sibling(child)) {
         style_control_tree(child, background, foreground, FALSE);
     }
+}
+
+static void
+remove_overlay_class(GtkWidget *widget, const char *class_name, gboolean is_root)
+{
+    if (class_name == NULL) return;
+    if (!is_root &&
+        g_object_get_data(G_OBJECT(widget), "allwhither-control-root") != NULL) {
+        return;
+    }
+    gtk_widget_remove_css_class(widget, class_name);
+    for (GtkWidget *child = gtk_widget_get_first_child(widget);
+         child != NULL;
+         child = gtk_widget_get_next_sibling(child)) {
+        remove_overlay_class(child, class_name, FALSE);
+    }
+}
+
+static void
+add_overlay_class(GtkWidget *widget, const char *class_name, gboolean is_root)
+{
+    if (!is_root &&
+        g_object_get_data(G_OBJECT(widget), "allwhither-control-root") != NULL) {
+        return;
+    }
+    gtk_widget_add_css_class(widget, class_name);
+    for (GtkWidget *child = gtk_widget_get_first_child(widget);
+         child != NULL;
+         child = gtk_widget_get_next_sibling(child)) {
+        add_overlay_class(child, class_name, FALSE);
+    }
+}
+
+void
+control_renderer_overlay_color(GtkWidget *widget,
+                               gboolean set_background,
+                               const char *background,
+                               gboolean set_foreground,
+                               const char *foreground)
+{
+    const char *previous_background;
+    const char *previous_foreground;
+    char *next_background;
+    char *next_foreground;
+    const char *previous_class;
+    GtkCssProvider *previous_provider;
+    if (widget == NULL) return;
+    previous_background = g_object_get_data(G_OBJECT(widget), "allwhither-overlay-bg");
+    previous_foreground = g_object_get_data(G_OBJECT(widget), "allwhither-overlay-fg");
+    next_background = set_background
+        ? (background != NULL ? g_strdup(background) : NULL)
+        : g_strdup(previous_background);
+    next_foreground = set_foreground
+        ? (foreground != NULL ? g_strdup(foreground) : NULL)
+        : g_strdup(previous_foreground);
+    previous_class = g_object_get_data(G_OBJECT(widget), "allwhither-overlay-class");
+    previous_provider = g_object_get_data(G_OBJECT(widget), "allwhither-overlay-provider");
+    if (previous_class != NULL) {
+        char *class_copy = g_strdup(previous_class);
+        remove_overlay_class(widget, class_copy, TRUE);
+        g_free(class_copy);
+    }
+    if (previous_provider != NULL) {
+        gtk_style_context_remove_provider_for_display(
+            gtk_widget_get_display(widget),
+            GTK_STYLE_PROVIDER(previous_provider));
+    }
+    g_object_set_data_full(G_OBJECT(widget), "allwhither-overlay-bg",
+                           next_background, g_free);
+    g_object_set_data_full(G_OBJECT(widget), "allwhither-overlay-fg",
+                           next_foreground, g_free);
+    g_object_set_data_full(G_OBJECT(widget), "allwhither-overlay-class", NULL, g_free);
+    g_object_set_data_full(G_OBJECT(widget), "allwhither-overlay-provider", NULL, g_object_unref);
+    if (next_background == NULL && next_foreground == NULL) return;
+    static guint overlay_id;
+    char *class_name = g_strdup_printf("allwhither-overlay-%u", ++overlay_id);
+    GString *css = g_string_new("");
+    g_string_append_printf(css, ".%s {", class_name);
+    if (next_background != NULL) {
+        g_string_append_printf(css, " background-color: %s; background-image: none;",
+                               next_background);
+    }
+    if (next_foreground != NULL) {
+        g_string_append_printf(css, " color: %s; caret-color: %s;",
+                               next_foreground, next_foreground);
+    }
+    g_string_append(css, " }");
+    GtkCssProvider *provider = gtk_css_provider_new();
+    gtk_css_provider_load_from_string(provider, css->str);
+    gtk_style_context_add_provider_for_display(
+        gtk_widget_get_display(widget),
+        GTK_STYLE_PROVIDER(provider),
+        GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+    add_overlay_class(widget, class_name, TRUE);
+    g_object_set_data_full(G_OBJECT(widget), "allwhither-overlay-class",
+                           class_name, g_free);
+    g_object_set_data_full(G_OBJECT(widget), "allwhither-overlay-provider",
+                           provider, g_object_unref);
+    g_string_free(css, TRUE);
 }
 
 void
@@ -633,13 +1161,49 @@ free_responsive_size(gpointer data)
     g_free(entry);
 }
 
+/* gtk_widget_compute_expand() is false while a widget is hidden, even when
+ * vexpand is set. Layout runs in that window during a width change, so the
+ * height decision has to read the flag itself. */
+static gboolean
+widget_fills_height(GtkWidget *widget)
+{
+    if (gtk_widget_get_vexpand(widget)) {
+        return TRUE;
+    }
+    for (GtkWidget *child = gtk_widget_get_first_child(widget);
+         child != NULL; child = gtk_widget_get_next_sibling(child)) {
+        if (gtk_widget_get_visible(child) && widget_fills_height(child)) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 static void
 apply_layout(ResponsiveBox *entry)
 {
     gboolean horizontal =
         g_str_equal(ui_layout_resolve(entry->layout, responsive_width), "horizontal");
+    gboolean spread = TRUE;
+    if (json_object_has_member(entry->layout, "spread")) {
+        ui_read_boolean(entry->layout, "spread", &spread);
+    }
+    /* A packed row keeps each child at its own width instead of equal columns. */
+    gboolean pack = horizontal && !spread;
     gtk_orientable_set_orientation(GTK_ORIENTABLE(entry->box),
         horizontal ? GTK_ORIENTATION_HORIZONTAL : GTK_ORIENTATION_VERTICAL);
+    if (g_object_get_data(G_OBJECT(entry->box), "allwhither-aspect-tree") != NULL) {
+        gtk_box_set_spacing(GTK_BOX(entry->box), 0);
+        gtk_box_set_homogeneous(GTK_BOX(entry->box), TRUE);
+        for (GtkWidget *child = gtk_widget_get_first_child(entry->box);
+             child != NULL; child = gtk_widget_get_next_sibling(child)) {
+            gtk_widget_set_hexpand(child, TRUE);
+            gtk_widget_set_vexpand(child, TRUE);
+            gtk_widget_set_halign(child, GTK_ALIGN_FILL);
+            gtk_widget_set_valign(child, GTK_ALIGN_FILL);
+        }
+        return;
+    }
     gboolean has_fixed_width_child = FALSE;
     for (GtkWidget *child = gtk_widget_get_first_child(entry->box);
          child != NULL; child = gtk_widget_get_next_sibling(child)) {
@@ -647,14 +1211,22 @@ apply_layout(ResponsiveBox *entry)
             g_object_get_data(G_OBJECT(child), "allwhither-fixed-width") != NULL;
     }
     gtk_box_set_homogeneous(GTK_BOX(entry->box),
-                            horizontal && !has_fixed_width_child);
+                            horizontal && spread && !has_fixed_width_child);
     for (GtkWidget *child = gtk_widget_get_first_child(entry->box);
          child != NULL; child = gtk_widget_get_next_sibling(child)) {
         gboolean automatic =
             g_object_get_data(G_OBJECT(child), "allwhither-auto-hexpand") != NULL;
         gboolean fixed_width =
             g_object_get_data(G_OBJECT(child), "allwhither-fixed-width") != NULL;
-        if (horizontal && !fixed_width && !gtk_widget_get_hexpand(child)) {
+        if (pack) {
+            gtk_widget_set_hexpand(child, FALSE);
+            g_object_set_data(G_OBJECT(child), "allwhither-auto-hexpand", NULL);
+            if (gtk_widget_get_halign(child) != GTK_ALIGN_CENTER) {
+                gtk_widget_set_halign(child, GTK_ALIGN_START);
+            }
+        } else if (fixed_width) {
+            gtk_widget_set_hexpand(child, !horizontal);
+        } else if (horizontal && !gtk_widget_get_hexpand(child)) {
             gtk_widget_set_hexpand(child, TRUE);
             g_object_set_data(G_OBJECT(child), "allwhither-auto-hexpand", GINT_TO_POINTER(1));
         } else if (!horizontal && automatic) {
@@ -662,7 +1234,11 @@ apply_layout(ResponsiveBox *entry)
             g_object_set_data(G_OBJECT(child), "allwhither-auto-hexpand", NULL);
         }
         if (horizontal || automatic) {
-            gtk_widget_set_valign(child, horizontal ? GTK_ALIGN_START : GTK_ALIGN_FILL);
+            /* A child that expands vertically keeps the row's full height.
+             * Start alignment would leave a percent-height list at its minimum. */
+            gboolean fill_height = widget_fills_height(child);
+            gtk_widget_set_valign(child,
+                horizontal && !fill_height ? GTK_ALIGN_CENTER : GTK_ALIGN_FILL);
         }
     }
 }
@@ -699,6 +1275,252 @@ track_responsive_visibility(GtkWidget *control, JsonArray *media)
         ui_control_media_visible(media, responsive_width));
 }
 
+typedef struct {
+    GWeakRef widget;
+    double ratio;
+    int width_pixels;
+    double width_percent;
+    int height_pixels;
+    double height_percent;
+    int margin;
+} AspectFit;
+
+static GPtrArray *aspect_fits = NULL;
+
+static void
+free_aspect_fit(gpointer data)
+{
+    AspectFit *entry = data;
+    g_weak_ref_clear(&entry->widget);
+    g_free(entry);
+}
+
+static gboolean
+read_aspect_ratio(JsonObject *spec, double *ratio)
+{
+    JsonNode *node = json_object_get_member(spec, "aspectRatio");
+    if (node == NULL || !JSON_NODE_HOLDS_VALUE(node)) {
+        return FALSE;
+    }
+    GType number_type = json_node_get_value_type(node);
+    if (number_type == G_TYPE_INT64) {
+        *ratio = (double) json_node_get_int(node);
+    } else if (number_type == G_TYPE_DOUBLE) {
+        *ratio = json_node_get_double(node);
+    } else {
+        return FALSE;
+    }
+    return isfinite(*ratio) && *ratio > 0.0;
+}
+
+static void
+track_aspect_fit(GtkWidget *widget, JsonObject *spec, double ratio)
+{
+    if (aspect_fits == NULL) {
+        aspect_fits = g_ptr_array_new_with_free_func(free_aspect_fit);
+    }
+    AspectFit *entry = g_new0(AspectFit, 1);
+    g_weak_ref_init(&entry->widget, G_OBJECT(widget));
+    entry->ratio = ratio;
+    if (json_object_has_member(spec, "width")) {
+        gboolean percent = FALSE;
+        double value = 0;
+        if (ui_read_dimension(spec, "width", &percent, &value)) {
+            if (percent) {
+                entry->width_percent = value;
+            } else {
+                entry->width_pixels = (int) value;
+            }
+        }
+    }
+    if (json_object_has_member(spec, "height")) {
+        gboolean percent = FALSE;
+        double value = 0;
+        if (ui_read_dimension(spec, "height", &percent, &value)) {
+            if (percent) {
+                entry->height_percent = value;
+            } else {
+                entry->height_pixels = (int) value;
+            }
+        }
+    }
+    if (json_object_has_member(spec, "margin")) {
+        int margin = 0;
+        if (ui_read_integer(spec, "margin", &margin) && margin > 0) {
+            entry->margin = margin;
+        }
+    }
+    g_object_set_data(G_OBJECT(widget), "allwhither-aspect-fit", GINT_TO_POINTER(1));
+    g_ptr_array_add(aspect_fits, entry);
+}
+
+static void
+ensure_flex_button_css(GtkWidget *widget)
+{
+    static gboolean loaded = FALSE;
+    if (loaded || widget == NULL) {
+        return;
+    }
+    GdkDisplay *display = gtk_widget_get_display(widget);
+    if (display == NULL) {
+        return;
+    }
+    loaded = TRUE;
+    GtkCssProvider *provider = gtk_css_provider_new();
+    gtk_css_provider_load_from_string(
+        provider,
+        "button.allwhither-flex-button, button.allwhither-flex-button label {"
+        " min-width: 0; min-height: 0; padding: 0; }");
+    gtk_style_context_add_provider_for_display(
+        gtk_widget_get_display(widget),
+        GTK_STYLE_PROVIDER(provider),
+        GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    g_object_unref(provider);
+}
+
+static int
+widget_outer_height(GtkWidget *widget)
+{
+    int height = gtk_widget_get_height(widget);
+    if (height <= 0) {
+        int minimum = 0;
+        int natural = 0;
+        int width = gtk_widget_get_width(widget);
+        gtk_widget_measure(widget, GTK_ORIENTATION_VERTICAL,
+                           width > 0 ? width : -1,
+                           &minimum, &natural, NULL, NULL);
+        height = natural > 0 ? natural : minimum;
+    }
+    return height + gtk_widget_get_margin_top(widget) +
+        gtk_widget_get_margin_bottom(widget);
+}
+
+static GtkWidget *
+aspect_viewport(GtkWidget *widget)
+{
+    for (GtkWidget *node = widget; node != NULL; node = gtk_widget_get_parent(node)) {
+        if (GTK_IS_SCROLLED_WINDOW(node)) {
+            return node;
+        }
+    }
+    GtkRoot *root = gtk_widget_get_root(widget);
+    if (root != NULL && GTK_IS_WINDOW(root)) {
+        return GTK_WIDGET(root);
+    }
+    return NULL;
+}
+
+/* Viewport height left after the other controls in this vertical stack. */
+static int
+aspect_used_height(GtkWidget *widget, GtkWidget *viewport, int own_margin)
+{
+    int used = own_margin * 2;
+    for (GtkWidget *node = widget; node != NULL && node != viewport; ) {
+        GtkWidget *parent = gtk_widget_get_parent(node);
+        if (node != widget) {
+            used += gtk_widget_get_margin_top(node) + gtk_widget_get_margin_bottom(node);
+        }
+        if (parent == NULL || parent == viewport) {
+            break;
+        }
+        if (GTK_IS_BOX(parent) &&
+            gtk_orientable_get_orientation(GTK_ORIENTABLE(parent)) ==
+                GTK_ORIENTATION_VERTICAL) {
+            int visible = 0;
+            for (GtkWidget *child = gtk_widget_get_first_child(parent);
+                 child != NULL; child = gtk_widget_get_next_sibling(child)) {
+                if (!gtk_widget_get_visible(child)) {
+                    continue;
+                }
+                visible++;
+                if (child != node) {
+                    used += widget_outer_height(child);
+                }
+            }
+            if (visible > 1) {
+                used += gtk_box_get_spacing(GTK_BOX(parent)) * (visible - 1);
+            }
+        }
+        node = parent;
+    }
+    return used;
+}
+
+static void
+fit_aspect_ratios(void)
+{
+    for (guint index = 0; aspect_fits != NULL && index < aspect_fits->len; ) {
+        AspectFit *entry = g_ptr_array_index(aspect_fits, index);
+        GtkWidget *widget = g_weak_ref_get(&entry->widget);
+        if (widget == NULL) {
+            g_ptr_array_remove_index_fast(aspect_fits, index);
+            continue;
+        }
+        GtkWidget *viewport = aspect_viewport(widget);
+        GtkWidget *parent = gtk_widget_get_parent(widget);
+        int parent_width = parent == NULL ? 0 : gtk_widget_get_width(parent);
+        int viewport_height = viewport == NULL ? 0 : gtk_widget_get_height(viewport);
+        if (parent == NULL || viewport == NULL ||
+            parent_width <= 0 || viewport_height <= 0) {
+            g_object_unref(widget);
+            index++;
+            continue;
+        }
+        int available_width = parent_width - entry->margin * 2;
+        if (entry->width_percent > 0.0) {
+            int percent_width = (int) (parent_width * entry->width_percent / 100.0 + 0.5);
+            available_width = MIN(available_width, percent_width);
+        }
+        if (entry->width_pixels > 0) {
+            available_width = MIN(available_width, entry->width_pixels);
+        }
+        int available_height = viewport_height -
+            aspect_used_height(widget, viewport, entry->margin);
+        if (entry->height_percent > 0.0) {
+            int percent_height =
+                (int) (viewport_height * entry->height_percent / 100.0 + 0.5);
+            available_height = MIN(available_height, percent_height);
+        }
+        if (entry->height_pixels > 0) {
+            available_height = MIN(available_height, entry->height_pixels);
+        }
+        /* A 1px overrun shows the scrollbar and then the next pass shrinks. */
+        if (available_height > 4) {
+            available_height -= 4;
+        }
+        available_width = MAX(1, available_width);
+        available_height = MAX(1, available_height);
+        double by_width = available_width / entry->ratio;
+        int width;
+        int height;
+        if (by_width <= available_height) {
+            width = available_width;
+            height = MAX(1, (int) (by_width + 0.5));
+        } else {
+            height = available_height;
+            width = MAX(1, (int) (height * entry->ratio + 0.5));
+        }
+        /* Natural size only. A size request is a minimum, and horizontal
+         * policy NEVER copies it onto the window, so the fitted width would
+         * stick after the window is stretched. */
+        aspect_fit_container_set_content_size(widget, width, height);
+        if (gtk_widget_get_halign(widget) != GTK_ALIGN_CENTER) {
+            gtk_widget_set_halign(widget, GTK_ALIGN_CENTER);
+        }
+        if (gtk_widget_get_valign(widget) != GTK_ALIGN_START) {
+            gtk_widget_set_valign(widget, GTK_ALIGN_START);
+        }
+        if (gtk_widget_get_hexpand(widget)) {
+            gtk_widget_set_hexpand(widget, FALSE);
+        }
+        if (gtk_widget_get_vexpand(widget)) {
+            gtk_widget_set_vexpand(widget, FALSE);
+        }
+        g_object_unref(widget);
+        index++;
+    }
+}
+
 static void
 on_responsive_box_destroyed(gpointer data, GObject *where_the_object_was)
 {
@@ -728,13 +1550,12 @@ control_renderer_track_layout(GtkWidget *box, JsonObject *layout)
 void
 control_renderer_update_layouts(int width)
 {
-    if (responsive_width != width) {
+    gboolean width_changed = responsive_width != width;
+    if (width_changed) {
         responsive_width = width;
-        for (guint index = 0;
-             responsive_boxes != NULL && index < responsive_boxes->len; index++) {
-            apply_layout(g_ptr_array_index(responsive_boxes, index));
-        }
     }
+    /* Visibility before layout. A maxWidth column hidden at the previous
+     * width would otherwise be ignored, and the row would stay homogeneous. */
     for (guint index = 0;
          responsive_visibilities != NULL && index < responsive_visibilities->len;) {
         ResponsiveVisibility *entry =
@@ -748,6 +1569,12 @@ control_renderer_update_layouts(int width)
             ui_control_media_visible(entry->media, responsive_width));
         g_object_unref(control);
         index++;
+    }
+    if (width_changed) {
+        for (guint index = 0;
+             responsive_boxes != NULL && index < responsive_boxes->len; index++) {
+            apply_layout(g_ptr_array_index(responsive_boxes, index));
+        }
     }
     for (guint index = 0; responsive_sizes != NULL && index < responsive_sizes->len;) {
         ResponsiveSize *entry = g_ptr_array_index(responsive_sizes, index);
@@ -775,10 +1602,18 @@ control_renderer_update_layouts(int width)
             int requested_width = entry->has_width ? entry->width : -1;
             int requested_height = entry->has_height ? entry->height : -1;
             if (entry->percent_width) {
-                requested_width = (int) (parent_width * entry->width_percent / 100.0 + 0.5);
+                /* A minimum of any fraction of the parent width grows with
+                 * the window. Horizontal policy NEVER then refuses to shrink.
+                 * The percent container sizes itself from the allocation. */
+                requested_width = -1;
             }
             if (entry->percent_height) {
-                requested_height = (int) (parent_height * entry->height_percent / 100.0 + 0.5);
+                /* 100% fills leftover space with vexpand. A minimum of the
+                 * parent's height grows forever, because that parent wraps this
+                 * widget. */
+                requested_height = entry->height_percent >= 100.0
+                    ? -1
+                    : (int) (parent_height * entry->height_percent / 100.0 + 0.5);
             }
             if (entry->has_max_width) {
                 int available_width = MAX(1, parent_width -
@@ -798,6 +1633,7 @@ control_renderer_update_layouts(int width)
         g_object_unref(parent);
         index++;
     }
+    fit_aspect_ratios();
 }
 
 static void
@@ -836,6 +1672,36 @@ track_responsive_size(GtkWidget *control,
     entry->percent_width = percent_width;
     entry->percent_height = percent_height;
     g_ptr_array_add(responsive_sizes, entry);
+}
+
+static AspectFit *
+aspect_fit_for(GtkWidget *widget)
+{
+    for (guint index = 0; aspect_fits != NULL && index < aspect_fits->len; index++) {
+        AspectFit *entry = g_ptr_array_index(aspect_fits, index);
+        GtkWidget *tracked = g_weak_ref_get(&entry->widget);
+        if (tracked == widget) {
+            g_object_unref(tracked);
+            return entry;
+        }
+        if (tracked != NULL) {
+            g_object_unref(tracked);
+        }
+    }
+    return NULL;
+}
+
+static void
+move_widget_margin(GtkWidget *from, GtkWidget *to)
+{
+    gtk_widget_set_margin_top(to, gtk_widget_get_margin_top(from));
+    gtk_widget_set_margin_bottom(to, gtk_widget_get_margin_bottom(from));
+    gtk_widget_set_margin_start(to, gtk_widget_get_margin_start(from));
+    gtk_widget_set_margin_end(to, gtk_widget_get_margin_end(from));
+    gtk_widget_set_margin_top(from, 0);
+    gtk_widget_set_margin_bottom(from, 0);
+    gtk_widget_set_margin_start(from, 0);
+    gtk_widget_set_margin_end(from, 0);
 }
 
 static void
@@ -881,7 +1747,10 @@ append_control(GtkWidget *parent,
             json_object_get_boolean_member(spec, "center")
                 ? GTK_ALIGN_CENTER : GTK_ALIGN_START);
     }
-    if (has_height) {
+    if (height_is_percent && height_value >= 100.0) {
+        gtk_widget_set_vexpand(control, TRUE);
+        gtk_widget_set_valign(control, GTK_ALIGN_FILL);
+    } else if (has_height) {
         gtk_widget_set_vexpand(control, FALSE);
         gtk_widget_set_valign(control, GTK_ALIGN_START);
     }
@@ -931,10 +1800,10 @@ append_control(GtkWidget *parent,
         ui_read_integer(spec, "borderWidth", &border_width);
         style_border(control, style, border_width, color);
     }
-    if (json_object_has_member(spec, "fontSize")) {
-        int font_size;
-        ui_read_integer(spec, "fontSize", &font_size);
-        style_font_tree(control, font_size, TRUE);
+    double font_size = 0;
+    gboolean font_points = FALSE;
+    if (ui_read_font_size(spec, "fontSize", &font_size, &font_points)) {
+        style_font_tree(control, font_size, font_points, TRUE);
     }
     resolve_control_colors(spec, &background, &foreground);
     g_object_set_data(G_OBJECT(control), "allwhither-control-root", GINT_TO_POINTER(1));
@@ -943,10 +1812,34 @@ append_control(GtkWidget *parent,
     }
     action_runtime_register(runtime, control_id, control);
     GtkWidget *rendered = control;
+    GtkWidget *max_width_widget = NULL;
+    AspectFit *aspect = g_object_get_data(G_OBJECT(control), "allwhither-aspect-fit")
+        == NULL ? NULL : aspect_fit_for(control);
+    if (width_is_percent && aspect == NULL) {
+        rendered = percent_width_new(control, width_value, centered);
+        gtk_widget_set_halign(rendered, GTK_ALIGN_FILL);
+        gtk_widget_set_hexpand(rendered, FALSE);
+    }
     if (has_max_width) {
-        rendered = max_width_container_new(control, max_width, centered);
+        max_width_widget = max_width_container_new(rendered, max_width, centered);
+        rendered = max_width_widget;
         gtk_widget_set_hexpand(rendered, TRUE);
         gtk_widget_set_halign(rendered, GTK_ALIGN_FILL);
+        g_object_set_data(G_OBJECT(rendered), "allwhither-fixed-width",
+                          GINT_TO_POINTER(1));
+        /* This widget does not forward a child's expand flag, so copy it.
+         * Fill alignment lets a horizontal parent pass its row height down. */
+        if (widget_fills_height(control)) {
+            gtk_widget_set_vexpand(rendered, TRUE);
+            gtk_widget_set_valign(rendered, GTK_ALIGN_FILL);
+        }
+    }
+    GtkWidget *aspect_widget = NULL;
+    if (aspect != NULL) {
+        aspect_widget = aspect_fit_container_new(rendered, aspect->ratio);
+        move_widget_margin(control, aspect_widget);
+        g_weak_ref_set(&aspect->widget, G_OBJECT(aspect_widget));
+        rendered = aspect_widget;
     }
     GtkWidget *size_parent = parent;
     GtkWidget *child = rendered;
@@ -961,21 +1854,32 @@ append_control(GtkWidget *parent,
             g_object_set_data(G_OBJECT(slot), "allwhither-fixed-width",
                               GINT_TO_POINTER(1));
         }
+        if (widget_fills_height(rendered)) {
+            gtk_widget_set_vexpand(slot, TRUE);
+            gtk_widget_set_valign(slot, GTK_ALIGN_FILL);
+        }
         gtk_box_append(GTK_BOX(slot), rendered);
         child = slot;
         size_parent = slot;
+    }
+    if (aspect_widget != NULL) {
+        gtk_widget_set_halign(aspect_widget, GTK_ALIGN_CENTER);
+        gtk_widget_set_valign(aspect_widget, GTK_ALIGN_START);
+        gtk_widget_set_hexpand(aspect_widget, FALSE);
+        gtk_widget_set_vexpand(aspect_widget, FALSE);
     }
     gtk_box_append(GTK_BOX(parent), child);
     if (json_object_has_member(spec, "media")) {
         track_responsive_visibility(
             rendered, json_object_get_array_member(spec, "media"));
     }
-    if (width_is_percent || height_is_percent || has_max_width) {
+    /* Percent tracking would overwrite the square on the next tick. */
+    if (g_object_get_data(G_OBJECT(control), "allwhither-aspect-fit") == NULL &&
+        (width_is_percent || height_is_percent || has_max_width)) {
         track_responsive_size(control, size_parent,
                               has_width, requested_width, width_is_percent, width_value,
                               has_height, requested_height, height_is_percent, height_value,
-                              has_max_width, max_width,
-                              has_max_width ? rendered : NULL);
+                              has_max_width, max_width, max_width_widget);
     }
 }
 
@@ -1005,15 +1909,47 @@ control_renderer_render(const char *control_id,
         const char *clicked_text;
         ui_read_string(spec, "text", &text);
         ui_read_string(spec, "clickedText", &clicked_text);
-        GtkWidget *button = gtk_button_new_with_label(text);
+        const char *icon = NULL;
+        if (json_object_has_member(spec, "icon")) {
+            ui_read_string(spec, "icon", &icon);
+        }
+        gboolean edit_icon = icon != NULL && g_str_equal(icon, "edit");
+        GtkWidget *button = edit_icon
+            ? gtk_button_new_from_icon_name("document-edit-symbolic")
+            : gtk_button_new_with_label(text);
+        if (edit_icon) {
+            gtk_widget_set_tooltip_text(button, text);
+            gtk_accessible_update_property(
+                GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_PROPERTY_LABEL, text, -1);
+        }
         ButtonBinding *binding = g_new0(ButtonBinding, 1);
+        binding->keep_icon = edit_icon;
         binding->status = status;
         binding->clicked_text = g_strdup(clicked_text);
         binding->runtime = runtime;
         binding->control_id = g_strdup(control_id);
         g_signal_connect_data(button, "clicked", G_CALLBACK(on_button_clicked),
                               binding, free_button_binding, 0);
+        control_renderer_use_pointing_hand(button);
         gtk_widget_set_halign(button, GTK_ALIGN_START);
+        gboolean flex_button =
+            g_object_get_data(G_OBJECT(parent), "allwhither-aspect-tree") != NULL;
+        if (!flex_button && json_object_has_member(spec, "padding")) {
+            int padding = -1;
+            if (ui_read_integer(spec, "padding", &padding) && padding == 0 &&
+                (json_object_has_member(spec, "height") ||
+                 json_object_has_member(spec, "width"))) {
+                flex_button = TRUE;
+            }
+        }
+        if (flex_button) {
+            ensure_flex_button_css(button);
+            gtk_widget_add_css_class(button, "allwhither-flex-button");
+            gtk_widget_set_hexpand(button, TRUE);
+            gtk_widget_set_vexpand(button, TRUE);
+            gtk_widget_set_halign(button, GTK_ALIGN_FILL);
+            gtk_widget_set_valign(button, GTK_ALIGN_FILL);
+        }
         append_control(parent, button, spec, control_id, runtime);
         return TRUE;
     }
@@ -1029,8 +1965,8 @@ control_renderer_render(const char *control_id,
             gtk_string_list_append(options,
                 json_node_get_string(json_array_get_element(items, index)));
         }
+        /* gtk_drop_down_new() takes ownership of the model. */
         GtkWidget *combo = gtk_drop_down_new(G_LIST_MODEL(options), NULL);
-        g_object_unref(options);
         gtk_drop_down_set_selected(GTK_DROP_DOWN(combo), (guint) selected_index);
         StatusBinding *binding =
             new_status_binding(status, label, runtime, control_id, "change");
@@ -1069,7 +2005,8 @@ control_renderer_render(const char *control_id,
                                   G_CALLBACK(on_entry_activated),
                                   enter_binding, free_status_binding, 0);
         }
-        append_control(parent, labeled_control(label, entry), spec, control_id, runtime);
+        GtkWidget *field = password ? password_entry_row(entry) : entry;
+        append_control(parent, labeled_control(label, field), spec, control_id, runtime);
         return TRUE;
     }
     if (g_str_equal(type, "textArea")) {
@@ -1186,6 +2123,10 @@ control_renderer_render(const char *control_id,
         gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), 96);
         gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
                                        GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+        if (json_object_has_member(spec, "height")) {
+            gtk_widget_set_vexpand(scroll, TRUE);
+            gtk_widget_set_valign(scroll, GTK_ALIGN_FILL);
+        }
         gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), list);
         StatusBinding *binding =
             new_status_binding(status, label, runtime, control_id, "change");
@@ -1237,7 +2178,21 @@ control_renderer_render(const char *control_id,
     if (g_str_equal(type, "group")) {
         JsonArray *children;
         ui_read_array(spec, "children", &children);
-        GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+        gboolean parent_aspect =
+            g_object_get_data(G_OBJECT(parent), "allwhither-aspect-tree") != NULL;
+        double aspect_ratio = 0;
+        gboolean own_aspect = json_object_has_member(spec, "aspectRatio") &&
+            read_aspect_ratio(spec, &aspect_ratio);
+        gboolean aspect_tree = parent_aspect || own_aspect;
+        GtkWidget *box = gtk_box_new(
+            GTK_ORIENTATION_VERTICAL, aspect_tree ? 0 : 12);
+        if (aspect_tree) {
+            g_object_set_data(G_OBJECT(box), "allwhither-aspect-tree",
+                              GINT_TO_POINTER(1));
+        }
+        if (own_aspect) {
+            track_aspect_fit(box, spec, aspect_ratio);
+        }
         for (guint index = 0; index < json_array_get_length(children); index++) {
             const char *child_id =
                 json_node_get_string(json_array_get_element(children, index));

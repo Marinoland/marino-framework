@@ -1,3 +1,4 @@
 {
-    "cmake.sourceDirectory": "/home/chris/code/omni/linux"
+    "cmake.sourceDirectory": "${workspaceFolder}/platform/linux",
+    "C_Cpp.default.compileCommands": "${workspaceFolder}/build/example/linux/compile_commands.json"
 }

@@ -1,17 +1,23 @@
 using System.Text.Json;
 using System.Windows.Forms;
+using Jint.Native;
+using Jint.Runtime;
 
 namespace Allwhither.Windows;
 
 public sealed class UiDom
 {
     private readonly JsonElement definitions;
-    private readonly ToolStripStatusLabel status;
+    private readonly ToolStripStatusLabel? status;
     private readonly Dictionary<string, Control> elements = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Dictionary<Control, Color>> originalBack = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Dictionary<Control, Color>> originalFore = new(StringComparer.Ordinal);
+    private readonly HashSet<string> mutatedText = new(StringComparer.Ordinal);
+    private bool actionOpen;
     private Control? mountParent;
     private Func<string, Control>? renderControl;
 
-    internal UiDom(JsonElement definitions, ToolStripStatusLabel status)
+    internal UiDom(JsonElement definitions, ToolStripStatusLabel? status)
     {
         this.definitions = definitions;
         this.status = status;
@@ -46,6 +52,7 @@ public sealed class UiDom
     {
         string type = UiDefinition.GetString(Definition(id), "type");
         Control control = Element(id);
+        if (actionOpen) mutatedText.Add(id);
         if (type is "label" or "button" or "checkbox")
         {
             control.Text = text;
@@ -65,6 +72,85 @@ public sealed class UiDom
     }
 
     public void setText(string id, string text) => SetText(id, text);
+
+    internal void BeginAction()
+    {
+        mutatedText.Clear();
+        actionOpen = true;
+    }
+
+    internal void EndAction() => actionOpen = false;
+
+    internal void FinishClick(string id)
+    {
+        actionOpen = false;
+        JsonElement definition = Definition(id);
+        if (UiDefinition.GetString(definition, "type") != "button") return;
+        if (definition.TryGetProperty("icon", out JsonElement icon) &&
+            icon.ValueKind == JsonValueKind.String &&
+            !string.IsNullOrEmpty(icon.GetString()))
+        {
+            return;
+        }
+        if (mutatedText.Contains(id)) return;
+        if (Element(id) is Button button)
+        {
+            button.Text = UiDefinition.GetString(definition, "clickedText", allowWhitespace: true);
+        }
+    }
+
+    public void setBackground(string id, string? color) => PaintChannel(id, color, true);
+
+    public void SetBackground(string id, string? color) => PaintChannel(id, color, true);
+
+    public void setForeground(string id, string? color) => PaintChannel(id, color, false);
+
+    public void SetForeground(string id, string? color) => PaintChannel(id, color, false);
+
+    private void PaintChannel(string id, string? color, bool background)
+    {
+        string usage = background
+            ? "setBackground requires a control id and a #RRGGBB color."
+            : "setForeground requires a control id and a #RRGGBB color.";
+        if (color == null)
+        {
+            throw new JavaScriptException(new JsString(usage));
+        }
+        Control root = Element(id);
+        if (!originalBack.ContainsKey(id))
+        {
+            var backs = new Dictionary<Control, Color>();
+            var fores = new Dictionary<Control, Color>();
+            ControlRenderer.CaptureColors(root, backs, fores);
+            originalBack[id] = backs;
+            originalFore[id] = fores;
+        }
+        if (color.Length == 0)
+        {
+            if (background) ControlRenderer.RestoreBackground(root, originalBack[id]);
+            else ControlRenderer.RestoreForeground(root, originalFore[id]);
+            return;
+        }
+        if (!IsHexColor(color))
+        {
+            throw new JavaScriptException(new JsString("Color must be #RRGGBB."));
+        }
+        Color parsed = ColorTranslator.FromHtml(color);
+        if (background) ControlRenderer.PaintBackground(root, parsed);
+        else ControlRenderer.PaintForeground(root, parsed);
+    }
+
+    private static bool IsHexColor(string color)
+    {
+        if (color.Length != 7 || color[0] != '#') return false;
+        for (int index = 1; index < 7; index++)
+        {
+            char character = color[index];
+            bool hex = character is >= '0' and <= '9' or >= 'a' and <= 'f' or >= 'A' and <= 'F';
+            if (!hex) return false;
+        }
+        return true;
+    }
 
     public void setVisible(string id, bool visible) => Element(id).Visible = visible;
 
@@ -160,6 +246,16 @@ public sealed class UiDom
         if (Find<TextBox>(Element(id)) is TextBox textBox)
         {
             textBox.UseSystemPasswordChar = secure;
+            if (textBox.Parent != null)
+            {
+                foreach (Control child in textBox.Parent.Controls)
+                {
+                    if (child is Button button && Equals(button.Tag, PasswordField.ToggleTag))
+                    {
+                        PasswordField.SyncToggle(button, secure);
+                    }
+                }
+            }
             return;
         }
         throw new InvalidDataException($"Control '{id}' does not expose a secure state.");
@@ -178,7 +274,15 @@ public sealed class UiDom
 
     public bool getSecure(string id) => GetSecure(id);
 
-    public void SetStatus(string text) => status.Text = text;
+    internal bool HasStatus => status != null;
+
+    public void SetStatus(string text)
+    {
+        if (status != null)
+        {
+            status.Text = text;
+        }
+    }
     public void setStatus(string text) => SetStatus(text);
 
     public void AddPanel(string id) => addPanel(id);

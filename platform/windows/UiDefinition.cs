@@ -1,10 +1,130 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Globalization;
 
 namespace Allwhither.Windows;
 
 internal static class UiDefinition
 {
+    internal static void NormalizeControlTree(JsonObject config)
+    {
+        if (config["ui"] is not JsonObject ui ||
+            ui["window"] is not JsonObject window ||
+            window["layout"] is not JsonObject layout ||
+            layout["children"] is not JsonArray order)
+        {
+            throw new InvalidDataException("The UI definition has missing or invalid values.");
+        }
+
+        var flat = new JsonObject();
+        if (ui.TryGetPropertyValue("controls", out JsonNode? controlsNode) && controlsNode != null)
+        {
+            if (controlsNode is not JsonObject controls)
+            {
+                throw new InvalidDataException("controls must be an object.");
+            }
+            foreach (KeyValuePair<string, JsonNode?> property in controls.ToArray())
+            {
+                if (property.Value is not JsonObject spec)
+                {
+                    throw new InvalidDataException($"Control '{property.Key}' must be an object.");
+                }
+                RegisterControl(flat, property.Key, spec.DeepClone().AsObject());
+            }
+        }
+
+        var normalized = new JsonArray();
+        foreach (JsonNode? child in order.ToArray())
+        {
+            if (child is JsonValue value && value.TryGetValue(out string? id))
+            {
+                if (string.IsNullOrWhiteSpace(id))
+                {
+                    throw new InvalidDataException("Control references must be non-empty strings.");
+                }
+                normalized.Add(id);
+                continue;
+            }
+            if (child is JsonObject inline)
+            {
+                JsonObject spec = inline.DeepClone().AsObject();
+                string inlineId = RequiredNestedId(spec, "window.layout.children");
+                RegisterControl(flat, inlineId, spec);
+                normalized.Add(inlineId);
+                continue;
+            }
+            throw new InvalidDataException(
+                "window.layout.children entries must be control ids or control objects.");
+        }
+
+        layout["children"] = normalized;
+        ui["controls"] = flat;
+    }
+
+    private static void RegisterControl(JsonObject flat, string id, JsonObject spec)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+        {
+            throw new InvalidDataException("control.id must be a non-empty string.");
+        }
+        if (spec.TryGetPropertyValue("id", out JsonNode? idNode) && idNode != null)
+        {
+            if (idNode is not JsonValue idValue ||
+                !idValue.TryGetValue(out string? declaredId) ||
+                !string.Equals(declaredId, id, StringComparison.Ordinal))
+            {
+                throw new InvalidDataException($"Control '{id}' has a mismatched id.");
+            }
+            spec.Remove("id");
+        }
+        if (spec["children"] is JsonNode childrenNode)
+        {
+            if (childrenNode is not JsonArray children)
+            {
+                throw new InvalidDataException($"Control '{id}' children must be an array.");
+            }
+            var childIds = new JsonArray();
+            foreach (JsonNode? child in children.ToArray())
+            {
+                if (child is JsonValue childValue && childValue.TryGetValue(out string? childId))
+                {
+                    if (string.IsNullOrWhiteSpace(childId))
+                    {
+                        throw new InvalidDataException("Control references must be non-empty strings.");
+                    }
+                    childIds.Add(childId);
+                    continue;
+                }
+                if (child is JsonObject childSpec)
+                {
+                    JsonObject nested = childSpec.DeepClone().AsObject();
+                    string nestedId = RequiredNestedId(nested, $"{id}.children");
+                    RegisterControl(flat, nestedId, nested);
+                    childIds.Add(nestedId);
+                    continue;
+                }
+                throw new InvalidDataException($"Control '{id}' children must be control objects.");
+            }
+            spec["children"] = childIds;
+        }
+        if (flat.ContainsKey(id))
+        {
+            throw new InvalidDataException($"Control id is declared more than once: {id}");
+        }
+        flat[id] = spec;
+    }
+
+    private static string RequiredNestedId(JsonObject spec, string name)
+    {
+        if (spec["id"] is not JsonValue value ||
+            !value.TryGetValue(out string? id) ||
+            string.IsNullOrWhiteSpace(id))
+        {
+            throw new InvalidDataException($"{name} must include a non-empty id.");
+        }
+        return id;
+    }
+
     internal static void ValidateMenus(JsonElement menus)
     {
         foreach (JsonElement menu in menus.EnumerateArray())
@@ -105,11 +225,19 @@ internal static class UiDefinition
         }
         if (spec.TryGetProperty("fontSize", out _))
         {
-            GetPositiveInt(spec, "fontSize");
+            GetFontSize(spec);
         }
         if (spec.TryGetProperty("maxWidth", out _))
         {
             GetPositiveInt(spec, "maxWidth");
+        }
+        if (spec.TryGetProperty("aspectRatio", out JsonElement aspectRatio) &&
+            (aspectRatio.ValueKind != JsonValueKind.Number ||
+             aspectRatio.GetDouble() <= 0 ||
+             double.IsNaN(aspectRatio.GetDouble()) ||
+             double.IsInfinity(aspectRatio.GetDouble())))
+        {
+            throw new InvalidDataException("aspectRatio must be a positive number.");
         }
         if (spec.TryGetProperty("media", out JsonElement controlMedia))
         {
@@ -134,8 +262,8 @@ internal static class UiDefinition
                 GetString(spec, "text");
                 break;
             case "button":
-                GetString(spec, "text");
-                GetString(spec, "clickedText");
+                GetString(spec, "text", allowWhitespace: true);
+                GetString(spec, "clickedText", allowWhitespace: true);
                 break;
             case "comboBox":
             case "radioGroup":
@@ -216,6 +344,11 @@ internal static class UiDefinition
         if (type is not ("vertical" or "horizontal") && !(allowCenter && type == "center"))
         {
             throw new InvalidDataException($"{name}.type is not supported.");
+        }
+        if (layout.TryGetProperty("spread", out JsonElement spread) &&
+            spread.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            throw new InvalidDataException($"{name}.spread must be a boolean.");
         }
         if (!layout.TryGetProperty("media", out JsonElement media))
         {
@@ -350,22 +483,8 @@ internal static class UiDefinition
                 throw new InvalidDataException(
                     "Action files must be relative .js paths without parent segments.");
             }
-            string function = GetString(action.Value, "function");
-            if (!IsJavaScriptIdentifier(function))
-            {
-                throw new InvalidDataException("Action function must be a JavaScript identifier.");
-            }
+            GetString(action.Value, "function");
         }
-    }
-
-    private static bool IsJavaScriptIdentifier(string value)
-    {
-        static bool IsStart(char character) =>
-            char.IsLetter(character) || character is '_' or '$';
-        static bool IsPart(char character) =>
-            IsStart(character) || char.IsDigit(character);
-
-        return value.Length > 0 && IsStart(value[0]) && value.Skip(1).All(IsPart);
     }
 
     internal readonly struct ThemeColors
@@ -398,6 +517,62 @@ internal static class UiDefinition
             Background = OptionalColor(theme, "backgroundColor", "theme.backgroundColor"),
             Foreground = OptionalColor(theme, "foregroundColor", "theme.foregroundColor")
         };
+    }
+
+    internal sealed class SplashScreen
+    {
+        internal required string Image { get; init; }
+        internal required int Duration { get; init; }
+        internal Color? Background { get; init; }
+    }
+
+    internal static SplashScreen? GetSplash(JsonElement ui)
+    {
+        if (!ui.TryGetProperty("splash", out JsonElement splash))
+        {
+            return null;
+        }
+        if (splash.ValueKind != JsonValueKind.Object)
+        {
+            throw new InvalidDataException("splash must be an object.");
+        }
+        if (!splash.TryGetProperty("image", out JsonElement imageValue) ||
+            imageValue.ValueKind != JsonValueKind.String ||
+            string.IsNullOrWhiteSpace(imageValue.GetString()))
+        {
+            throw new InvalidDataException(
+                "splash.image must be a non-empty path inside the project.");
+        }
+        int duration = 2000;
+        if (splash.TryGetProperty("duration", out _))
+        {
+            duration = GetPositiveInt(splash, "duration");
+        }
+        return new SplashScreen
+        {
+            Image = SplashImage(imageValue.GetString()!.Trim()),
+            Duration = duration,
+            Background = OptionalColor(splash, "backgroundColor", "splash.backgroundColor")
+        };
+    }
+
+    private static string SplashImage(string image)
+    {
+        string normalized;
+        try
+        {
+            normalized = EmbeddedResources.Normalize(image);
+        }
+        catch (InvalidDataException)
+        {
+            throw new InvalidDataException("splash.image must stay inside the project.");
+        }
+        string extension = Path.GetExtension(normalized).ToLowerInvariant();
+        if (extension is not (".jpg" or ".jpeg" or ".png" or ".gif"))
+        {
+            throw new InvalidDataException("splash.image must be a JPEG, PNG, or GIF file.");
+        }
+        return normalized;
     }
 
     internal static ThemeColors GetChromeColors(JsonElement window)
@@ -499,7 +674,11 @@ internal static class UiDefinition
         return value;
     }
 
-    internal static string GetString(JsonElement parent, string name, bool allowEmpty = false)
+    internal static string GetString(
+        JsonElement parent,
+        string name,
+        bool allowEmpty = false,
+        bool allowWhitespace = false)
     {
         if (!parent.TryGetProperty(name, out JsonElement value) ||
             value.ValueKind != JsonValueKind.String)
@@ -507,7 +686,8 @@ internal static class UiDefinition
             throw new InvalidDataException($"{name} must be a string.");
         }
         string text = value.GetString()!;
-        if (!allowEmpty && string.IsNullOrWhiteSpace(text))
+        bool missing = allowWhitespace ? text.Length == 0 : string.IsNullOrWhiteSpace(text);
+        if (!allowEmpty && missing)
         {
             throw new InvalidDataException($"{name} must not be empty.");
         }
@@ -523,6 +703,84 @@ internal static class UiDefinition
             throw new InvalidDataException($"{name} must be an integer.");
         }
         return number;
+    }
+
+    internal readonly struct FontSizeSpec
+    {
+        internal double Value { get; init; }
+        internal bool Points { get; init; }
+
+        internal float SizeInPoints =>
+            Points ? (float)Value : (float)(Value * 72.0 / 96.0);
+    }
+
+    internal static FontSizeSpec GetFontSize(JsonElement parent)
+    {
+        if (!parent.TryGetProperty("fontSize", out JsonElement value))
+        {
+            throw new InvalidDataException(
+                "fontSize must be a positive pixel count or a px or pt size.");
+        }
+        if (value.ValueKind == JsonValueKind.Number)
+        {
+            if (!value.TryGetInt32(out int pixels) || pixels <= 0)
+            {
+                throw new InvalidDataException(
+                    "fontSize must be a positive pixel count or a px or pt size.");
+            }
+            return new FontSizeSpec { Value = pixels, Points = false };
+        }
+        if (value.ValueKind == JsonValueKind.String &&
+            TryParseFontSize(value.GetString() ?? "", out double size, out bool points))
+        {
+            return new FontSizeSpec { Value = size, Points = points };
+        }
+        throw new InvalidDataException(
+            "fontSize must be a positive pixel count or a px or pt size.");
+    }
+
+    private static bool TryParseFontSize(string text, out double size, out bool points)
+    {
+        size = 0;
+        points = false;
+        int index = 0;
+        while (index < text.Length && char.IsAsciiDigit(text[index]))
+        {
+            index++;
+        }
+        if (index == 0)
+        {
+            return false;
+        }
+        if (index < text.Length && text[index] == '.')
+        {
+            index++;
+            int fraction = index;
+            while (index < text.Length && char.IsAsciiDigit(text[index]))
+            {
+                index++;
+            }
+            if (index == fraction)
+            {
+                return false;
+            }
+        }
+        string unit = text[index..];
+        if (unit == "pt")
+        {
+            points = true;
+        }
+        else if (unit != "px")
+        {
+            return false;
+        }
+        return double.TryParse(
+                text[..index],
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out size) &&
+            size > 0 &&
+            !double.IsInfinity(size);
     }
 
     internal static int GetPositiveInt(JsonElement parent, string name)
@@ -590,11 +848,11 @@ internal static class UiDefinition
         return value.GetBoolean();
     }
 
-    internal static bool OptionalBoolean(JsonElement parent, string name)
+    internal static bool OptionalBoolean(JsonElement parent, string name, bool defaultValue = false)
     {
         if (!parent.TryGetProperty(name, out JsonElement value))
         {
-            return false;
+            return defaultValue;
         }
         if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
         {

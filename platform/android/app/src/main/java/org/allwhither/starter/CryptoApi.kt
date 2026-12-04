@@ -3,10 +3,7 @@ package org.allwhither.starter
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
-import android.util.Log
 import org.json.JSONObject
-import org.mozilla.javascript.Context
-import org.mozilla.javascript.Function
 import org.mozilla.javascript.Scriptable
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
@@ -27,9 +24,9 @@ class CryptoApi {
     }
 
     fun encrypt(plaintext: Any?, password: Any?): Any {
-        val pending = CryptoThenable()
-        val plainStr = plaintext as? String
-        val passStr = password as? String
+        val pending = newThenable()
+        val plainStr = jsString(plaintext)
+        val passStr = jsString(password)
         if (plainStr == null || passStr.isNullOrEmpty()) {
             pending.reject("Plaintext and a non-empty password string are required.")
             return pending
@@ -70,9 +67,9 @@ class CryptoApi {
     }
 
     fun decrypt(ciphertext: Any?, password: Any?): Any {
-        val pending = CryptoThenable()
-        val cipherStr = ciphertext as? String
-        val passStr = password as? String
+        val pending = newThenable()
+        val cipherStr = jsString(ciphertext)
+        val passStr = jsString(password)
         if (cipherStr.isNullOrEmpty() || passStr.isNullOrEmpty()) {
             pending.reject("Ciphertext and a non-empty password string are required.")
             return pending
@@ -106,81 +103,8 @@ class CryptoApi {
         return pending
     }
 
-    inner class CryptoThenable {
-        private val lock = Any()
-        private var settled = false
-        private var success: String? = null
-        private var failure: String? = null
-        private val waiters = mutableListOf<Pair<Function?, Function?>>()
-
-        fun resolve(value: String) {
-            settle(value, null)
-        }
-
-        fun reject(message: String) {
-            settle(null, message)
-        }
-
-        fun then(onFulfilled: Any?) {
-            arm(onFulfilled, null)
-        }
-
-        fun then(onFulfilled: Any?, onRejected: Any?) {
-            arm(onFulfilled, onRejected)
-        }
-
-        private fun settle(result: String?, message: String?) {
-            val pending = synchronized(lock) {
-                if (settled) return
-                settled = true
-                success = result
-                failure = message
-                val copy = waiters.toList()
-                waiters.clear()
-                copy
-            }
-            if (pending.isEmpty()) return
-            mainHandler.post {
-                for (waiter in pending) {
-                    deliver(waiter.first, waiter.second)
-                }
-            }
-        }
-
-        private fun arm(onFulfilled: Any?, onRejected: Any?) {
-            val fulfilled = onFulfilled as? Function
-            val rejected = onRejected as? Function
-            val deliverNow = synchronized(lock) {
-                if (!settled) {
-                    waiters.add(fulfilled to rejected)
-                    false
-                } else {
-                    true
-                }
-            }
-            if (deliverNow) {
-                mainHandler.post { deliver(fulfilled, rejected) }
-            }
-        }
-
-        private fun deliver(onFulfilled: Function?, onRejected: Function?) {
-            val context = Context.enter()
-            try {
-                context.optimizationLevel = -1
-                val message = failure
-                if (message != null) {
-                    onRejected?.call(context, scope, scope, arrayOf(message))
-                    return
-                }
-                val result = success ?: return
-                onFulfilled?.call(context, scope, scope, arrayOf(result))
-            } catch (exception: Exception) {
-                Log.w("allwhither", "JavaScript Crypto callback failed", exception)
-            } finally {
-                Context.exit()
-            }
-        }
-    }
+    private fun newThenable(): JsThenable =
+        JsThenable(scope, { runnable -> mainHandler.post(runnable) }) { _, value -> value }
 
     companion object {
         private val executor: ExecutorService = Executors.newCachedThreadPool { runnable ->

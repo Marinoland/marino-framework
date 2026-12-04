@@ -8,7 +8,7 @@
       "version": "1.0.0",
       "restore": {
         "projectUniqueName": "/home/chris/code/Allwhither/platform/windows/Allwhither.Windows.csproj",
-        "projectName": "example",
+        "projectName": "sudoku",
         "projectPath": "/home/chris/code/Allwhither/platform/windows/Allwhither.Windows.csproj",
         "packagesPath": "/home/chris/.nuget/packages/",
         "outputPath": "/home/chris/code/Allwhither/platform/windows/obj/",

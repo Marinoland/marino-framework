@@ -2,10 +2,136 @@
 #include "action_runtime.h"
 #include "menu_renderer.h"
 #include "ui_config.h"
+#include "allwhither_icon.h"
+#include "application_desktop.h"
+#include "embedded_resources.h"
+#include "window_icon.h"
+
+#include <stdlib.h>
+#include <string.h>
 
 #ifndef ALLWHITHER_PROJECT_NAME
 #define ALLWHITHER_PROJECT_NAME "example"
 #endif
+
+static void
+splash_clear_timer(GtkWidget *splash)
+{
+    gpointer timer = g_object_steal_data(G_OBJECT(splash), "allwhither-splash-timer");
+    if (timer != NULL) {
+        g_source_remove(GPOINTER_TO_UINT(timer));
+    }
+}
+
+static void
+on_splash_destroy(GtkWidget *splash, gpointer user_data)
+{
+    (void)user_data;
+    splash_clear_timer(splash);
+}
+
+static gboolean
+dismiss_splash(gpointer user_data)
+{
+    GtkWidget *splash = user_data;
+    g_object_set_data(G_OBJECT(splash), "allwhither-splash-timer", NULL);
+    GtkWidget *overlay = gtk_widget_get_parent(splash);
+    if (GTK_IS_OVERLAY(overlay)) {
+        GtkWidget *content = gtk_overlay_get_child(GTK_OVERLAY(overlay));
+        gboolean other_cover = FALSE;
+        if (content != NULL) {
+            for (GtkWidget *child = gtk_widget_get_first_child(overlay);
+                 child != NULL;
+                 child = gtk_widget_get_next_sibling(child)) {
+                if (child == content || child == splash) continue;
+                if (gtk_widget_get_visible(child)) {
+                    other_cover = TRUE;
+                    break;
+                }
+            }
+            if (!other_cover) {
+                gtk_widget_set_sensitive(content, TRUE);
+            }
+        }
+        gtk_overlay_remove_overlay(GTK_OVERLAY(overlay), splash);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean
+install_splash(GtkWindow *window, GtkWidget *content, JsonObject *root,
+               const char *window_background)
+{
+    JsonObject *ui = json_object_get_object_member(root, "ui");
+    if (!json_object_has_member(ui, "splash")) {
+        gtk_window_set_child(window, content);
+        return TRUE;
+    }
+
+    JsonObject *splash = json_object_get_object_member(ui, "splash");
+    const char *image = NULL;
+    ui_read_string(splash, "image", &image);
+    int duration = 2000;
+    if (json_object_has_member(splash, "duration")) {
+        ui_read_integer(splash, "duration", &duration);
+    }
+    const char *splash_background = NULL;
+    ui_read_string(splash, "backgroundColor", &splash_background);
+    const char *background = splash_background != NULL
+        ? splash_background
+        : window_background;
+    if (background == NULL) {
+        background = "#000000";
+    }
+
+    char *trimmed = g_strstrip(g_strdup(image));
+    GError *error = NULL;
+    gsize length = 0;
+    char *bytes = allwhither_resource_read(trimmed, &length, &error);
+    g_free(trimmed);
+    if (bytes == NULL) {
+        g_printerr("Could not load the splash image: %s\n", error->message);
+        g_clear_error(&error);
+        return FALSE;
+    }
+
+    GBytes *encoded = g_bytes_new_take(bytes, length);
+    GdkTexture *texture = gdk_texture_new_from_bytes(encoded, &error);
+    g_bytes_unref(encoded);
+    if (texture == NULL) {
+        g_printerr("Could not decode the splash image: %s\n", error->message);
+        g_clear_error(&error);
+        return FALSE;
+    }
+
+    GtkWidget *overlay = gtk_overlay_new();
+    gtk_widget_set_sensitive(content, FALSE);
+    gtk_overlay_set_child(GTK_OVERLAY(overlay), content);
+    GtkWidget *cover = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_hexpand(cover, TRUE);
+    gtk_widget_set_vexpand(cover, TRUE);
+    gtk_widget_set_halign(cover, GTK_ALIGN_FILL);
+    gtk_widget_set_valign(cover, GTK_ALIGN_FILL);
+    GtkWidget *picture = gtk_picture_new_for_paintable(GDK_PAINTABLE(texture));
+    g_object_unref(texture);
+    gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_CONTAIN);
+    gtk_widget_set_hexpand(picture, TRUE);
+    gtk_widget_set_vexpand(picture, TRUE);
+    gtk_widget_set_margin_top(picture, 24);
+    gtk_widget_set_margin_bottom(picture, 24);
+    gtk_widget_set_margin_start(picture, 24);
+    gtk_widget_set_margin_end(picture, 24);
+    gtk_box_append(GTK_BOX(cover), picture);
+    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), cover);
+    gtk_window_set_child(window, overlay);
+    control_renderer_style_widget(cover, background, NULL);
+    control_renderer_style_widget(picture, background, NULL);
+
+    guint timer = g_timeout_add(duration, dismiss_splash, cover);
+    g_object_set_data(G_OBJECT(cover), "allwhither-splash-timer", GUINT_TO_POINTER(timer));
+    g_signal_connect(cover, "destroy", G_CALLBACK(on_splash_destroy), NULL);
+    return TRUE;
+}
 
 static gboolean
 on_window_tick(GtkWidget *window, GdkFrameClock *clock, gpointer user_data)
@@ -55,6 +181,10 @@ on_activate(GtkApplication *application, gpointer user_data)
     if (json_object_has_member(window_definition, "fullscreen")) {
         ui_read_boolean(window_definition, "fullscreen", &fullscreen);
     }
+    gboolean show_status = TRUE;
+    if (json_object_has_member(window_definition, "status")) {
+        ui_read_boolean(window_definition, "status", &show_status);
+    }
     gboolean fullscreen_center = fullscreen && g_str_equal(layout_type, "center");
     const char *theme_background = NULL;
     const char *theme_foreground = NULL;
@@ -77,8 +207,11 @@ on_activate(GtkApplication *application, gpointer user_data)
     }
     GtkWidget *root_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
 
-    GtkWidget *status = gtk_label_new("Ready");
-    gtk_widget_set_halign(status, GTK_ALIGN_START);
+    GtkWidget *status = NULL;
+    if (show_status) {
+        status = gtk_label_new("Ready");
+        gtk_widget_set_halign(status, GTK_ALIGN_START);
+    }
     JsonArray *scripts = NULL;
     if (json_object_has_member(root, "scripts") &&
         JSON_NODE_HOLDS_ARRAY(json_object_get_member(root, "scripts"))) {
@@ -103,7 +236,9 @@ on_activate(GtkApplication *application, gpointer user_data)
     if (window_background != NULL || window_foreground != NULL) {
         control_renderer_style_widget(window, window_background, window_foreground);
         control_renderer_style_widget(root_box, window_background, window_foreground);
-        control_renderer_style_widget(status, NULL, window_foreground);
+        if (status != NULL) {
+            control_renderer_style_widget(status, NULL, window_foreground);
+        }
         if (menu_bar != NULL) {
             control_renderer_style_tree(menu_bar, window_background, window_foreground);
         }
@@ -132,6 +267,7 @@ on_activate(GtkApplication *application, gpointer user_data)
                     json_node_get_object(control), "height"));
         }
     }
+    action_runtime_notify_ready(runtime);
     if (fullscreen_center) {
         gtk_box_append(GTK_BOX(root_box), control_box);
     } else {
@@ -141,23 +277,81 @@ on_activate(GtkApplication *application, gpointer user_data)
                                        GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
         gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(main_scroll), control_box);
         gtk_box_append(GTK_BOX(root_box), main_scroll);
-        gtk_box_append(GTK_BOX(root_box), status);
+        if (status != NULL) {
+            gtk_box_append(GTK_BOX(root_box), status);
+        }
     }
-    gtk_window_set_child(GTK_WINDOW(window), root_box);
+    if (!install_splash(GTK_WINDOW(window), root_box, root, window_background)) {
+        json_object_unref(root);
+        g_application_quit(G_APPLICATION(application));
+        return;
+    }
     control_renderer_update_layouts(width);
     gtk_widget_add_tick_callback(window, on_window_tick, NULL, NULL);
+    window_icon_install(GTK_WINDOW(window));
     gtk_window_present(GTK_WINDOW(window));
+    control_renderer_use_pointing_hand_on_windows();
     json_object_unref(root);
+}
+
+static int
+on_command_line(GApplication *application, GApplicationCommandLine *command_line,
+                gpointer user_data)
+{
+    (void) user_data;
+    int argc = 0;
+    char **argv = g_application_command_line_get_arguments(command_line, &argc);
+    const char *oauth_uri = NULL;
+    for (int index = 1; index < argc; index++) {
+        if (strstr(argv[index], ":/oauth2redirect") != NULL) {
+            oauth_uri = argv[index];
+            break;
+        }
+    }
+    GList *windows = gtk_application_get_windows(GTK_APPLICATION(application));
+    if (windows == NULL) {
+        g_application_activate(application);
+        windows = gtk_application_get_windows(GTK_APPLICATION(application));
+    }
+    if (oauth_uri != NULL && windows != NULL) {
+        ActionRuntime *runtime = g_object_get_data(
+            G_OBJECT(windows->data), "allwhither-action-runtime");
+        action_runtime_deliver_oauth(runtime, oauth_uri);
+    }
+    g_strfreev(argv);
+    return 0;
+}
+
+/* The VS Code snap exports GIO_MODULE_DIR at its own libgiognutls.so.
+   That module links the snap's GnuTLS, so a host app reports
+   "Error reading data from TLS socket: The specified session has been
+   invalidated for some reason." Drop it and use the system TLS backend. */
+static void
+use_host_tls_backend(void)
+{
+    const char *dir = g_getenv("GIO_MODULE_DIR");
+    if (dir == NULL || dir[0] == '\0') return;
+    char *module = g_build_filename(dir, "libgiognutls.so", NULL);
+    char *target = realpath(module, NULL);
+    g_free(module);
+    if (target != NULL && strstr(target, "/snap/") != NULL) {
+        g_unsetenv("GIO_MODULE_DIR");
+    }
+    free(target);
 }
 
 int
 main(int argc, char **argv)
 {
-    (void)argc;
-    GtkApplication *application =
-        gtk_application_new("org.allwhither.starter", G_APPLICATION_DEFAULT_FLAGS);
+    use_host_tls_backend();
+    g_set_application_name(allwhither_application_description);
+    application_desktop_publish();
+    GtkApplication *application = gtk_application_new(
+        allwhither_application_id,
+        G_APPLICATION_DEFAULT_FLAGS | G_APPLICATION_HANDLES_COMMAND_LINE);
     g_signal_connect(application, "activate", G_CALLBACK(on_activate), NULL);
-    int status = g_application_run(G_APPLICATION(application), 1, argv);
+    g_signal_connect(application, "command-line", G_CALLBACK(on_command_line), NULL);
+    int status = g_application_run(G_APPLICATION(application), argc, argv);
     g_object_unref(application);
     return status;
 }

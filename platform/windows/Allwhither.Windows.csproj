@@ -16,6 +16,10 @@
     <PackageReference Include="Jint" Version="4.2.0" />
     <AllwhitherProjectFiles Include="../../apps/$(AllwhitherProject)/**/*.json" />
     <AllwhitherProjectFiles Include="../../apps/$(AllwhitherProject)/**/*.js" />
+    <AllwhitherProjectFiles Include="../../apps/$(AllwhitherProject)/**/*.jpg" />
+    <AllwhitherProjectFiles Include="../../apps/$(AllwhitherProject)/**/*.jpeg" />
+    <AllwhitherProjectFiles Include="../../apps/$(AllwhitherProject)/**/*.png" />
+    <AllwhitherProjectFiles Include="../../apps/$(AllwhitherProject)/**/*.gif" />
   </ItemGroup>
   <Target Name="ValidateAllwhitherProject" BeforeTargets="PrepareForBuild">
     <Error Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('$(AllwhitherProject)', '^[A-Za-z0-9][A-Za-z0-9._-]*$')) != 'True'"
@@ -33,6 +37,19 @@
     <ItemGroup>
       <Compile Include="$(IntermediateOutputPath)EmbeddedResourceData.$(AllwhitherProject).g.cs" />
       <FileWrites Include="$(IntermediateOutputPath)EmbeddedResourceData.$(AllwhitherProject).g.cs" />
+    </ItemGroup>
+  </Target>
+  <Target Name="GenerateApplicationIcon" BeforeTargets="CoreCompile">
+    <Exec Command="$(PythonExe) &quot;$(MSBuildThisFileDirectory)../../tools/make_icon.py&quot; --platform windows --project-dir &quot;$(MSBuildThisFileDirectory)../../apps/$(AllwhitherProject)&quot; --output &quot;$(IntermediateOutputPath)app.ico&quot;" />
+    <PropertyGroup>
+      <ApplicationIcon Condition="Exists('$(IntermediateOutputPath)app.ico')">$(IntermediateOutputPath)app.ico</ApplicationIcon>
+    </PropertyGroup>
+  </Target>
+  <Target Name="IncludeApplicationIcon" BeforeTargets="CoreCompile" DependsOnTargets="GenerateApplicationIcon">
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)EmbeddedIcon.g.cs" />
+      <FileWrites Include="$(IntermediateOutputPath)EmbeddedIcon.g.cs" />
+      <FileWrites Include="$(IntermediateOutputPath)app.ico" />
     </ItemGroup>
   </Target>
   <Target Name="RemoveLooseAllwhitherFiles" AfterTargets="Build">

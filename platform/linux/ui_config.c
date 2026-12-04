@@ -124,6 +124,63 @@ ui_read_dimension(JsonObject *object,
 }
 
 gboolean
+ui_read_font_size(JsonObject *object,
+                  const char *member,
+                  double *value,
+                  gboolean *points)
+{
+    if (!json_object_has_member(object, member)) {
+        return FALSE;
+    }
+    JsonNode *node = json_object_get_member(object, member);
+    if (JSON_NODE_HOLDS_VALUE(node) &&
+        json_node_get_value_type(node) == G_TYPE_INT64) {
+        gint64 number = json_node_get_int(node);
+        if (number <= 0 || number > G_MAXINT) {
+            return FALSE;
+        }
+        *value = (double) number;
+        *points = FALSE;
+        return TRUE;
+    }
+    if (!JSON_NODE_HOLDS_VALUE(node) ||
+        json_node_get_value_type(node) != G_TYPE_STRING) {
+        return FALSE;
+    }
+    const char *text = json_node_get_string(node);
+    if (text == NULL || *text == '\0') {
+        return FALSE;
+    }
+    const char *cursor = text;
+    while (g_ascii_isdigit(*cursor)) cursor++;
+    if (cursor == text) {
+        return FALSE;
+    }
+    if (*cursor == '.') {
+        cursor++;
+        const char *fraction = cursor;
+        while (g_ascii_isdigit(*cursor)) cursor++;
+        if (cursor == fraction) {
+            return FALSE;
+        }
+    }
+    gboolean is_points = g_str_equal(cursor, "pt");
+    if (!is_points && !g_str_equal(cursor, "px")) {
+        return FALSE;
+    }
+    char *end = NULL;
+    double size = g_ascii_strtod(text, &end);
+    if (end == NULL || end == text ||
+        !g_str_equal(end, is_points ? "pt" : "px") ||
+        !isfinite(size) || size <= 0.0) {
+        return FALSE;
+    }
+    *value = size;
+    *points = is_points;
+    return TRUE;
+}
+
+gboolean
 ui_layout_validate(JsonObject *layout, gboolean allow_center)
 {
     const char *type;
@@ -131,6 +188,12 @@ ui_layout_validate(JsonObject *layout, gboolean allow_center)
         !(g_str_equal(type, "vertical") || g_str_equal(type, "horizontal") ||
           (allow_center && g_str_equal(type, "center")))) {
         return FALSE;
+    }
+    if (json_object_has_member(layout, "spread")) {
+        gboolean spread;
+        if (!ui_read_boolean(layout, "spread", &spread)) {
+            return FALSE;
+        }
     }
     if (!json_object_has_member(layout, "media")) {
         return TRUE;
@@ -254,6 +317,56 @@ is_valid_hex_color(const char *color)
     return TRUE;
 }
 
+static gboolean color_member_is_valid(JsonObject *object, const char *member);
+
+static gboolean
+splash_image_type(const char *path)
+{
+    const char *dot = strrchr(path, '.');
+    return dot != NULL &&
+        (g_ascii_strcasecmp(dot, ".jpg") == 0 ||
+         g_ascii_strcasecmp(dot, ".jpeg") == 0 ||
+         g_ascii_strcasecmp(dot, ".png") == 0 ||
+         g_ascii_strcasecmp(dot, ".gif") == 0);
+}
+
+static gboolean
+splash_is_valid(JsonObject *ui)
+{
+    if (!json_object_has_member(ui, "splash")) {
+        return TRUE;
+    }
+    JsonNode *node = json_object_get_member(ui, "splash");
+    if (!JSON_NODE_HOLDS_OBJECT(node)) {
+        return FALSE;
+    }
+    JsonObject *splash = json_node_get_object(node);
+    const char *image;
+    if (!ui_read_string(splash, "image", &image)) {
+        return FALSE;
+    }
+    char *trimmed = g_strstrip(g_strdup(image));
+    GError *error = NULL;
+    char *normalized = allwhither_resource_normalize(trimmed, &error);
+    g_free(trimmed);
+    if (normalized == NULL) {
+        g_clear_error(&error);
+        return FALSE;
+    }
+    gboolean image_type = splash_image_type(normalized);
+    g_free(normalized);
+    if (!image_type) {
+        return FALSE;
+    }
+    if (json_object_has_member(splash, "duration")) {
+        int duration;
+        if (!ui_read_integer(splash, "duration", &duration) || duration <= 0) {
+            return FALSE;
+        }
+    }
+    return color_member_is_valid(splash, "backgroundColor");
+}
+
 static gboolean
 color_member_is_valid(JsonObject *object, const char *member)
 {
@@ -262,21 +375,6 @@ color_member_is_valid(JsonObject *object, const char *member)
     }
     const char *color;
     return ui_read_string(object, member, &color) && is_valid_hex_color(color);
-}
-
-static gboolean
-is_javascript_identifier(const char *value)
-{
-    if (value == NULL || *value == '\0' ||
-        !(g_ascii_isalpha(*value) || *value == '_' || *value == '$')) {
-        return FALSE;
-    }
-    for (const char *character = value + 1; *character != '\0'; character++) {
-        if (!(g_ascii_isalnum(*character) || *character == '_' || *character == '$')) {
-            return FALSE;
-        }
-    }
-    return TRUE;
 }
 
 static gboolean
@@ -329,7 +427,7 @@ validate_actions(JsonObject *control, const char *type)
         for (guint index = 0; valid_path && segments[index] != NULL; index++) {
             valid_path = !g_str_equal(segments[index], "..");
         }
-        valid = valid_path && is_javascript_identifier(function);
+        valid = valid_path && function[0] != '\0';
         g_strfreev(segments);
         g_free(normalized);
     }
@@ -372,14 +470,33 @@ validate_control(JsonObject *control)
         }
     }
     if (json_object_has_member(control, "fontSize")) {
-        int font_size;
-        if (!ui_read_integer(control, "fontSize", &font_size) || font_size <= 0) {
+        double font_size;
+        gboolean font_points;
+        if (!ui_read_font_size(control, "fontSize", &font_size, &font_points)) {
             return FALSE;
         }
     }
     if (json_object_has_member(control, "maxWidth")) {
         int max_width;
         if (!ui_read_integer(control, "maxWidth", &max_width) || max_width <= 0) {
+            return FALSE;
+        }
+    }
+    if (json_object_has_member(control, "aspectRatio")) {
+        double ratio = 0;
+        JsonNode *node = json_object_get_member(control, "aspectRatio");
+        if (node == NULL || !JSON_NODE_HOLDS_VALUE(node)) {
+            return FALSE;
+        }
+        GType number_type = json_node_get_value_type(node);
+        if (number_type == G_TYPE_INT64) {
+            ratio = (double) json_node_get_int(node);
+        } else if (number_type == G_TYPE_DOUBLE) {
+            ratio = json_node_get_double(node);
+        } else {
+            return FALSE;
+        }
+        if (!isfinite(ratio) || ratio <= 0.0) {
             return FALSE;
         }
     }
@@ -839,6 +956,195 @@ fail:
     return NULL;
 }
 
+static JsonObject *
+clone_json_object(JsonObject *source)
+{
+    JsonNode *node = json_node_new(JSON_NODE_OBJECT);
+    json_node_set_object(node, source);
+    JsonGenerator *generator = json_generator_new();
+    json_generator_set_root(generator, node);
+    gsize length = 0;
+    char *text = json_generator_to_data(generator, &length);
+    g_object_unref(generator);
+    json_node_free(node);
+
+    JsonParser *parser = json_parser_new();
+    GError *error = NULL;
+    if (!json_parser_load_from_data(parser, text, (gssize) length, &error)) {
+        g_clear_error(&error);
+        g_free(text);
+        g_object_unref(parser);
+        return NULL;
+    }
+    g_free(text);
+    JsonObject *copy = json_object_ref(json_node_get_object(json_parser_get_root(parser)));
+    g_object_unref(parser);
+    return copy;
+}
+
+static gboolean
+json_node_nonempty_string(JsonNode *node, const char **value)
+{
+    if (node == NULL || !JSON_NODE_HOLDS_VALUE(node) ||
+        json_node_get_value_type(node) != G_TYPE_STRING) {
+        return FALSE;
+    }
+    const char *text = json_node_get_string(node);
+    if (text == NULL || *text == '\0') {
+        return FALSE;
+    }
+    *value = text;
+    return TRUE;
+}
+
+static gboolean
+register_control(JsonObject *flat, const char *id, JsonObject *spec)
+{
+    if (id == NULL || *id == '\0' || spec == NULL) {
+        if (spec != NULL) {
+            json_object_unref(spec);
+        }
+        return FALSE;
+    }
+    if (json_object_has_member(spec, "id")) {
+        const char *declared = NULL;
+        if (!ui_read_string(spec, "id", &declared) || !g_str_equal(declared, id)) {
+            json_object_unref(spec);
+            return FALSE;
+        }
+        json_object_remove_member(spec, "id");
+    }
+    if (json_object_has_member(spec, "children")) {
+        JsonNode *children_node = json_object_get_member(spec, "children");
+        if (!JSON_NODE_HOLDS_ARRAY(children_node)) {
+            json_object_unref(spec);
+            return FALSE;
+        }
+        JsonArray *children = json_node_get_array(children_node);
+        JsonArray *child_ids = json_array_new();
+        for (guint index = 0; index < json_array_get_length(children); index++) {
+            JsonNode *child = json_array_get_element(children, index);
+            const char *child_id = NULL;
+            if (json_node_nonempty_string(child, &child_id)) {
+                json_array_add_string_element(child_ids, child_id);
+                continue;
+            }
+            if (!JSON_NODE_HOLDS_OBJECT(child)) {
+                json_array_unref(child_ids);
+                json_object_unref(spec);
+                return FALSE;
+            }
+            JsonObject *nested = clone_json_object(json_node_get_object(child));
+            if (nested == NULL || !ui_read_string(nested, "id", &child_id)) {
+                if (nested != NULL) {
+                    json_object_unref(nested);
+                }
+                json_array_unref(child_ids);
+                json_object_unref(spec);
+                return FALSE;
+            }
+            char *owned_id = g_strdup(child_id);
+            if (!register_control(flat, owned_id, nested)) {
+                g_free(owned_id);
+                json_array_unref(child_ids);
+                json_object_unref(spec);
+                return FALSE;
+            }
+            json_array_add_string_element(child_ids, owned_id);
+            g_free(owned_id);
+        }
+        json_object_set_array_member(spec, "children", child_ids);
+    }
+    if (json_object_has_member(flat, id)) {
+        json_object_unref(spec);
+        return FALSE;
+    }
+    json_object_set_object_member(flat, id, spec);
+    return TRUE;
+}
+
+static gboolean
+normalize_control_tree(JsonObject *ui)
+{
+    if (!json_object_has_member(ui, "window") ||
+        !JSON_NODE_HOLDS_OBJECT(json_object_get_member(ui, "window"))) {
+        return FALSE;
+    }
+    JsonObject *window = json_object_get_object_member(ui, "window");
+    if (!json_object_has_member(window, "layout") ||
+        !JSON_NODE_HOLDS_OBJECT(json_object_get_member(window, "layout"))) {
+        return FALSE;
+    }
+    JsonObject *layout = json_object_get_object_member(window, "layout");
+    JsonArray *order = NULL;
+    if (!ui_read_array(layout, "children", &order)) {
+        return FALSE;
+    }
+    if (json_object_has_member(ui, "controls") &&
+        !JSON_NODE_HOLDS_OBJECT(json_object_get_member(ui, "controls"))) {
+        return FALSE;
+    }
+
+    JsonObject *flat = json_object_new();
+    if (json_object_has_member(ui, "controls")) {
+        JsonObject *controls = json_object_get_object_member(ui, "controls");
+        GList *ids = json_object_get_members(controls);
+        gboolean registered = TRUE;
+        for (GList *item = ids; registered && item != NULL; item = item->next) {
+            JsonNode *node = json_object_get_member(controls, item->data);
+            if (!JSON_NODE_HOLDS_OBJECT(node)) {
+                registered = FALSE;
+                break;
+            }
+            JsonObject *spec = clone_json_object(json_node_get_object(node));
+            if (spec == NULL || !register_control(flat, item->data, spec)) {
+                registered = FALSE;
+            }
+        }
+        g_list_free(ids);
+        if (!registered) {
+            json_object_unref(flat);
+            return FALSE;
+        }
+    }
+
+    JsonArray *normalized = json_array_new();
+    for (guint index = 0; index < json_array_get_length(order); index++) {
+        JsonNode *child = json_array_get_element(order, index);
+        const char *id = NULL;
+        if (json_node_nonempty_string(child, &id)) {
+            json_array_add_string_element(normalized, id);
+            continue;
+        }
+        if (!JSON_NODE_HOLDS_OBJECT(child)) {
+            json_array_unref(normalized);
+            json_object_unref(flat);
+            return FALSE;
+        }
+        JsonObject *spec = clone_json_object(json_node_get_object(child));
+        if (spec == NULL || !ui_read_string(spec, "id", &id)) {
+            if (spec != NULL) {
+                json_object_unref(spec);
+            }
+            json_array_unref(normalized);
+            json_object_unref(flat);
+            return FALSE;
+        }
+        char *owned_id = g_strdup(id);
+        if (!register_control(flat, owned_id, spec)) {
+            g_free(owned_id);
+            json_array_unref(normalized);
+            json_object_unref(flat);
+            return FALSE;
+        }
+        json_array_add_string_element(normalized, owned_id);
+        g_free(owned_id);
+    }
+    json_object_set_array_member(layout, "children", normalized);
+    json_object_set_object_member(ui, "controls", flat);
+    return TRUE;
+}
+
 JsonObject *
 ui_config_load(const char *path, GError **error)
 {
@@ -877,6 +1183,7 @@ ui_config_validate(JsonObject *root,
     JsonObject *layout = json_object_get_object_member(window, "layout");
     const char *layout_type;
     gboolean fullscreen;
+    gboolean status_bar;
     if (!ui_read_string(layout, "type", &layout_type) ||
         !ui_layout_validate(layout, TRUE) ||
         !ui_read_string(window, "title", title) ||
@@ -884,14 +1191,16 @@ ui_config_validate(JsonObject *root,
         !ui_read_integer(window, "height", height) || *height <= 0 ||
         (json_object_has_member(window, "fullscreen") &&
          !ui_read_boolean(window, "fullscreen", &fullscreen)) ||
+        (json_object_has_member(window, "status") &&
+         !ui_read_boolean(window, "status", &status_bar)) ||
         !ui_read_array(ui, "menus", menus) ||
-        !json_object_has_member(ui, "controls") ||
-        !JSON_NODE_HOLDS_OBJECT(json_object_get_member(ui, "controls")) ||
+        !normalize_control_tree(ui) ||
         !ui_read_array(layout, "children", order)) {
         return FALSE;
     }
     if (!color_member_is_valid(window, "backgroundColor") ||
-        !color_member_is_valid(window, "foregroundColor")) {
+        !color_member_is_valid(window, "foregroundColor") ||
+        !splash_is_valid(ui)) {
         return FALSE;
     }
     if (json_object_has_member(ui, "theme")) {

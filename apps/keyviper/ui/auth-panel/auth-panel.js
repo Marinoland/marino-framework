@@ -1,73 +1,111 @@
+var authPanel = new function() {
+  abstractPanel.apply(this, ["auth-panel"]);
+  var mode = "open";
 
-function backToFiles(dom) {
-  dom.setValue("master-password", "");
-  showFilePanel(dom);
-}
+  this.prepare = function(nextMode) {
+    mode = nextMode;
+    dom.setValue("master-password", "");
+    var selectedName = "passwords.keyviper";
+    if (mode === "create" && vault.pendingDrive && vault.pendingDrive.fileName) {
+      selectedName = vault.pendingDrive.fileName;
+    } else if (vault.file && vault.file.name) {
+      selectedName = vault.file.name;
+    }
+    dom.setText("password-file", selectedName);
+    dom.setText(
+      "password-hint",
+      mode === "create"
+        ? "Create a password for the new vault. Use at least 14 characters, with letters, numbers, and a special character."
+        : "Enter the vault password."
+    );
+  };
 
-function continueVault(dom) {
-  var password = dom.getValue("master-password") || "";
-  if (!password) {
-    dom.setStatus("Enter the vault password.");
-    return;
-  }
-  if (passwordMode === "create") {
-    createVault(dom, password);
-  } else {
-    openVault(dom, password);
-  }
-}
+  var parent_show = this.show;
+  this.show = function(mode) {
+    parent_show.call(this);
+    this.prepare(mode)
+  };
 
-function openVault(dom, password) {
-  if (!vaultFile.ciphertext) {
-    dom.setStatus("Choose a vault file first.");
-    return;
-  }
-  dom.setStatus("Opening vault...");
-  api.crypto.decrypt(vaultFile.ciphertext, password).then(function (plain) {
-    var entries;
-    try {
-      entries = parseVault(plain);
-    } catch (error) {
-      dom.setStatus(error && error.message ? error.message : String(error));
+  this.interruptBack = function() {
+    dom.setValue("master-password", "");
+    vault.pendingDrive = null;
+    return true;
+  };
+
+  this.continueVault = function() {
+    var password = dom.getValue("master-password") || "";
+    if (mode === "create") {
+      var problems = vault.passwordProblems(password);
+      if (problems.length) {
+        api.messageBox(
+          "Password",
+          "This password cannot be used.\n\n" + problems.join("\n")
+        );
+        return;
+      }
+      authPanel.create(password);
       return;
     }
-    vaultFile.password = password;
-    vaultFile.entries = entries;
-    vaultFile.index = entries.length ? 0 : -1;
-    vaultFile.dirty = false;
-    showEntries(dom);
-    dom.setStatus(entries.length ? "Vault opened." : "Vault opened. It has no entries yet.");
-  }).catch(function () {
-    dom.setStatus("Could not open the vault. The password is incorrect or the file is damaged.");
-  });
-}
+    if (!password) {
+      api.messageBox("Password", "Enter the vault password.");
+      return;
+    }
+    authPanel.open(password);
+  };
 
-function createVault(dom, password) {
-  var created = emptyVault();
-  created.password = password;
-  dom.setStatus("Choose where to save the new vault...");
-  api.crypto.encrypt(plaintextFor(created), password).then(function (encrypted) {
-    return api.file.saveAs({
-      title: "Create Key Viper vault",
-      name: "passwords.keyviper",
-      content: encrypted,
-      filters: VAULT_FILTERS
-    }).then(function (result) {
-      return { result: result, encrypted: encrypted };
+  this.open = function(password) {
+    var file = vault.file;
+    if (!file.ciphertext) {
+      api.messageBox("Vault", "Choose a vault in Google Drive first.");
+      return;
+    }
+    api.crypto.decrypt(file.ciphertext, password).then(function (plain) {
+      var entries;
+      try {
+        entries = vault.parse(plain);
+      } catch (error) {
+        api.messageBox(
+          "Vault",
+          error && error.message ? error.message : String(error)
+        );
+        return;
+      }
+      file.password = password;
+      file.entries = entries;
+      file.index = entries.length ? 0 : -1;
+      file.dirty = false;
+      entriesPanel.show();
+    }).catch(function () {
+      api.messageBox(
+        "Password",
+        "Could not open the vault. The password is incorrect or the file is damaged."
+      );
     });
-  }).then(function (saved) {
-    if (!saved.result || saved.result.canceled || saved.result.ok === false) {
-      dom.setStatus("Create canceled");
+  };
+
+  this.create = function(password) {
+    var pendingDrive = vault.pendingDrive;
+    if (!pendingDrive) {
+      api.messageBox("Vault", "Choose a Google Drive folder and file name first.");
       return;
     }
-    vaultFile = created;
-    vaultFile.name = saved.result.name || "passwords.keyviper";
-    vaultFile.path = saved.result.path || null;
-    vaultFile.handle = saved.result.handle || null;
-    vaultFile.ciphertext = saved.encrypted;
-    showEntries(dom);
-    dom.setStatus("Created " + vaultFile.name);
-  }).catch(function (error) {
-    dom.setStatus("Could not create the vault: " + error);
-  });
-}
+    var created = vault.blank();
+    created.password = password;
+    api.crypto.encrypt(vault.plaintext(created), password).then(function (encrypted) {
+      gdrive.createVault(pendingDrive.folderName, pendingDrive.fileName, encrypted).then(function (saved) {
+        created.storage = "gdrive";
+        created.name = saved.name;
+        created.drive = saved.drive;
+        created.ciphertext = encrypted;
+        vault.file = created;
+        vault.pendingDrive = null;
+        gdrive.rememberVault(pendingDrive.folderName, saved.name || pendingDrive.fileName, saved.drive);
+        entriesPanel.show();
+      }, function (error) {
+        api.messageBox("Vault", "Could not create the vault on Google Drive.\n\n" + error);
+      });
+    }, function (error) {
+      api.messageBox("Vault", "Could not create the vault.\n\n" + error);
+    });
+  };
+}();

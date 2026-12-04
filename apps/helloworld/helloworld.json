@@ -3,6 +3,7 @@
     "id": "org.allwhither.helloworld",
     "name": "Hello World"
   },
+  "scripts": ["helloworld.js"],
   "ui": {
     "window": {
       "title": "Hello World",
@@ -11,15 +12,15 @@
       "fullscreen": true,
       "layout": {
         "type": "center",
-        "children": ["hello-world"]
+        "children": [
+          {
+            "id": "hello-world",
+            "type": "label",
+            "text": "Hello World"
+          }
+        ]
       }
     },
-    "menus": [],
-    "controls": {
-      "hello-world": {
-        "type": "label",
-        "text": "Hello World"
-      }
-    }
+    "menus": []
   }
 }

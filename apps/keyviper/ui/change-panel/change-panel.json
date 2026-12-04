@@ -1,0 +1,99 @@
+{
+    "ui": {
+        "controls": {
+            "change-panel": {
+                "type": "panel",
+                "backgroundColor": "#505050",
+                "center": true,
+                "margin": 30,
+                "maxWidth": 500,
+                "padding": 20,
+                "borderStyle": "solid",
+                "borderColor": "#D3D3D3",
+                "borderWidth": 1,
+                "children": [
+                    {
+                        "id": "change-panel-title",
+                        "type": "label",
+                        "fontSize": "22.5pt",
+                        "text": "Change Password"
+                    },
+                    {
+                        "id": "change-password-help",
+                        "type": "label",
+                        "text": "Choose a new password for this file."
+                    },
+                    {
+                        "id": "change-new-password",
+                        "type": "textField",
+                        "label": "New password",
+                        "value": "",
+                        "placeholder": "New vault password",
+                        "password": true,
+                        "autocomplete": "new-password",
+                        "actions": {
+                            "enter": {
+                                "file": "ui/change-panel/change-panel.js",
+                                "function": "changePanel.applyChangePassword()"
+                            }
+                        }
+                    },
+                    {
+                        "id": "change-confirm-password",
+                        "type": "textField",
+                        "label": "Confirm password",
+                        "value": "",
+                        "placeholder": "Repeat the new password",
+                        "password": true,
+                        "autocomplete": "new-password",
+                        "actions": {
+                            "enter": {
+                                "file": "ui/change-panel/change-panel.js",
+                                "function": "changePanel.applyChangePassword()"
+                            }
+                        }
+                    },
+                    {
+                        "id": "change-password-actions",
+                        "type": "group",
+                        "center": true,
+                        "padding": 20,
+                        "layout": { "type": "horizontal" },
+                        "children": [
+                            {
+                                "id": "change-password-back",
+                                "type": "button",
+                                "width": 100,
+                                "margin": 10,
+                                "backgroundColor": "#0c121e",
+                                "borderStyle": "solid",
+                                "borderColor": "#D3D3D3",
+                                "borderWidth": 1,
+                                "text": "Back",
+                                "clickedText": "Back",
+                                "actions": {
+                                    "click": { "file": "ui/change-panel/change-panel.js", "function": "mainWindow.back()" }
+                                }
+                            },
+                            {
+                                "id": "change-password-apply",
+                                "type": "button",
+                                "width": 100,
+                                "margin": 10,
+                                "backgroundColor": "#0c121e",
+                                "borderStyle": "solid",
+                                "borderColor": "#D3D3D3",
+                                "borderWidth": 1,
+                                "text": "Update",
+                                "clickedText": "Update",
+                                "actions": {
+                                    "click": { "file": "ui/change-panel/change-panel.js", "function": "changePanel.applyChangePassword()" }
+                                }
+                            }
+                        ]
+                    }
+                ]
+            }
+        }
+    }
+}

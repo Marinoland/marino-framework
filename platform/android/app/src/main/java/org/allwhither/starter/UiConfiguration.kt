@@ -26,6 +26,7 @@ internal class UiConfiguration(
         val application = loadConfiguration("$project.json")
         applicationName(application)
         val ui = application.getJSONObject("ui")
+        normalizeControlTree(ui)
         val window = ui.getJSONObject("window")
         val layout = window.getJSONObject("layout")
         validateLayout(layout, allowCenter = true, name = "window.layout")
@@ -117,6 +118,100 @@ internal class UiConfiguration(
         }
     }
 
+    private fun normalizeControlTree(ui: JSONObject) {
+        val window = ui.optJSONObject("window")
+            ?: throw IllegalArgumentException("window must be an object.")
+        val layout = window.optJSONObject("layout")
+            ?: throw IllegalArgumentException("window.layout must be an object.")
+        val order = layout.optJSONArray("children")
+            ?: throw IllegalArgumentException("window.layout.children must be an array.")
+        val flat = JSONObject()
+        if (ui.has("controls") && !ui.isNull("controls")) {
+            val controls = ui.optJSONObject("controls")
+                ?: throw IllegalArgumentException("controls must be an object.")
+            val ids = mutableListOf<String>()
+            val keys = controls.keys()
+            while (keys.hasNext()) {
+                ids.add(keys.next())
+            }
+            for (id in ids) {
+                val spec = controls.optJSONObject(id)
+                    ?: throw IllegalArgumentException("Control '$id' must be an object.")
+                registerControl(flat, id, JSONObject(spec.toString()))
+            }
+        }
+        val normalized = JSONArray()
+        for (index in 0 until order.length()) {
+            when (val child = order.get(index)) {
+                is String -> {
+                    if (child.isBlank()) {
+                        throw IllegalArgumentException("Control references must be non-empty strings.")
+                    }
+                    normalized.put(child)
+                }
+                is JSONObject -> {
+                    val spec = JSONObject(child.toString())
+                    val id = nestedControlId(spec, "window.layout.children[$index]")
+                    registerControl(flat, id, spec)
+                    normalized.put(id)
+                }
+                else -> throw IllegalArgumentException(
+                    "window.layout.children entries must be control ids or control objects.")
+            }
+        }
+        layout.put("children", normalized)
+        ui.put("controls", flat)
+    }
+
+    private fun registerControl(flat: JSONObject, id: String, spec: JSONObject) {
+        if (id.isBlank()) {
+            throw IllegalArgumentException("control.id must be a non-empty string.")
+        }
+        if (spec.has("id") && !spec.isNull("id")) {
+            val declared = spec.opt("id")
+            if (declared !is String || declared != id) {
+                throw IllegalArgumentException("Control '$id' has a mismatched id.")
+            }
+            spec.remove("id")
+        }
+        if (spec.has("children")) {
+            val children = spec.optJSONArray("children")
+                ?: throw IllegalArgumentException("Control '$id' children must be an array.")
+            val childIds = JSONArray()
+            for (index in 0 until children.length()) {
+                when (val child = children.get(index)) {
+                    is String -> {
+                        if (child.isBlank()) {
+                            throw IllegalArgumentException("Control references must be non-empty strings.")
+                        }
+                        childIds.put(child)
+                    }
+                    is JSONObject -> {
+                        val nested = JSONObject(child.toString())
+                        val childId = nestedControlId(nested, "$id.children[$index]")
+                        registerControl(flat, childId, nested)
+                        childIds.put(childId)
+                    }
+                    else -> throw IllegalArgumentException(
+                        "Control '$id' children must be control objects.")
+                }
+            }
+            spec.put("children", childIds)
+        }
+        if (flat.has(id)) {
+            throw IllegalArgumentException("Control id is declared more than once: $id")
+        }
+        flat.put(id, spec)
+    }
+
+    private fun nestedControlId(spec: JSONObject, name: String): String {
+        val id = if (spec.has("id") && !spec.isNull("id")) spec.opt("id") else null
+        if (id !is String || id.isBlank()) {
+            throw IllegalArgumentException("$name must include a non-empty id.")
+        }
+        return id
+    }
+
     private fun validateControlTree(controls: JSONObject, order: JSONArray) {
         val visited = mutableSetOf<String>()
         val visiting = mutableSetOf<String>()
@@ -176,10 +271,13 @@ internal class UiConfiguration(
             nonNegativeInt(control, "padding")
         }
         if (control.has("fontSize")) {
-            positiveInt(control, "fontSize")
+            fontSize(control)
         }
         if (control.has("maxWidth")) {
             positiveInt(control, "maxWidth")
+        }
+        if (control.has("aspectRatio")) {
+            aspectRatio(control)
         }
         if (control.has("media")) {
             validateControlMedia(control.optJSONArray("media"), "control.media")
@@ -201,8 +299,8 @@ internal class UiConfiguration(
         when (requiredString(control, "type")) {
             "label" -> requiredString(control, "text")
             "button" -> {
-                requiredString(control, "text")
-                requiredString(control, "clickedText")
+                requiredString(control, "text", allowWhitespace = true)
+                requiredString(control, "clickedText", allowWhitespace = true)
             }
             "comboBox", "radioGroup", "list" -> {
                 requiredString(control, "label")
@@ -266,6 +364,9 @@ internal class UiConfiguration(
         val type = definition?.opt("type") as? String
         if (definition == null || type !in types) {
             throw IllegalArgumentException("$name.type must be one of: ${types.joinToString(", ")}.")
+        }
+        if (definition.has("spread") && definition.opt("spread") !is Boolean) {
+            throw IllegalArgumentException("$name.spread must be a boolean.")
         }
         if (!definition.has("media")) return
         if (type == "center") {
@@ -370,10 +471,7 @@ internal class UiConfiguration(
                 throw IllegalArgumentException(
                     "Action files must be relative .js paths without parent segments.")
             }
-            val function = requiredString(action, "function")
-            if (!function.matches(Regex("[A-Za-z_$][A-Za-z0-9_$]*"))) {
-                throw IllegalArgumentException("Action function must be a JavaScript identifier.")
-            }
+            requiredString(action, "function")
         }
     }
 
@@ -407,6 +505,50 @@ internal class UiConfiguration(
             optionalColor(theme, "backgroundColor", "theme.backgroundColor"),
             optionalColor(theme, "foregroundColor", "theme.foregroundColor")
         )
+    }
+
+    internal class Splash(
+        val image: String,
+        val duration: Int,
+        val background: Int?,
+    )
+
+    internal fun splash(ui: JSONObject): Splash? {
+        if (!ui.has("splash")) return null
+        val splash = ui.optJSONObject("splash")
+            ?: throw IllegalArgumentException("splash must be an object.")
+        val duration = if (splash.has("duration")) {
+            val value = splash.opt("duration")
+            if (value !is Int || value <= 0) {
+                throw IllegalArgumentException("splash.duration must be a positive integer.")
+            }
+            value
+        } else {
+            2000
+        }
+        val rawImage = splash.opt("image")
+        if (rawImage !is String || rawImage.isBlank()) {
+            throw IllegalArgumentException(
+                "splash.image must be a non-empty path inside the project.")
+        }
+        return Splash(
+            splashImage(rawImage.trim()),
+            duration,
+            optionalColor(splash, "backgroundColor", "splash.backgroundColor"),
+        )
+    }
+
+    private fun splashImage(image: String): String {
+        val normalized = try {
+            EmbeddedResources.normalize(image)
+        } catch (exception: IllegalArgumentException) {
+            throw IllegalArgumentException("splash.image must stay inside the project.")
+        }
+        val extension = normalized.substringAfterLast('.', "").lowercase()
+        if (extension !in setOf("jpg", "jpeg", "png", "gif")) {
+            throw IllegalArgumentException("splash.image must be a JPEG, PNG, or GIF file.")
+        }
+        return normalized
     }
 
     internal fun chromeColors(window: JSONObject): ThemeColors {
@@ -455,12 +597,23 @@ internal class UiConfiguration(
             if (it.isEmpty()) throw IllegalArgumentException("At least one option is required.")
         }
 
-    internal fun requiredString(objectValue: JSONObject, key: String): String =
-        requiredNonEmptyString(objectValue.opt(key), key)
+    internal fun requiredString(
+        objectValue: JSONObject,
+        key: String,
+        allowWhitespace: Boolean = false,
+    ): String = requiredNonEmptyString(objectValue.opt(key), key, allowWhitespace)
 
-    private fun requiredNonEmptyString(value: Any?, name: String): String =
-        (value as? String)?.takeIf { it.isNotBlank() }
+    private fun requiredNonEmptyString(
+        value: Any?,
+        name: String,
+        allowWhitespace: Boolean = false,
+    ): String {
+        val text = value as? String
             ?: throw IllegalArgumentException("$name must be a non-empty string.")
+        val missing = if (allowWhitespace) text.isEmpty() else text.isBlank()
+        if (missing) throw IllegalArgumentException("$name must be a non-empty string.")
+        return text
+    }
 
     internal fun requiredControlId(value: Any?): String =
         requiredNonEmptyString(value, "Control references")
@@ -489,10 +642,51 @@ internal class UiConfiguration(
         objectValue.opt(key) as? Boolean
             ?: throw IllegalArgumentException("$key must be a boolean.")
 
-    internal fun optionalBoolean(objectValue: JSONObject, key: String): Boolean {
-        if (!objectValue.has(key)) return false
+    internal fun optionalBoolean(
+        objectValue: JSONObject,
+        key: String,
+        defaultValue: Boolean = false
+    ): Boolean {
+        if (!objectValue.has(key)) return defaultValue
         return objectValue.opt(key) as? Boolean
             ?: throw IllegalArgumentException("$key must be a boolean.")
+    }
+
+    internal class FontSize(val value: Double, val points: Boolean) {
+        fun cssPixels(): Float {
+            val pixels = if (points) value * 96.0 / 72.0 else value
+            return pixels.toFloat()
+        }
+    }
+
+    internal fun fontSize(control: JSONObject): FontSize {
+        val raw = control.opt("fontSize")
+        if (raw is Int && raw > 0) {
+            return FontSize(raw.toDouble(), points = false)
+        }
+        if (raw is String) {
+            val match = Regex("^(\\d+(?:\\.\\d+)?)(px|pt)$").matchEntire(raw)
+            val size = match?.groupValues?.get(1)?.toDoubleOrNull()
+            if (match != null && size != null && size > 0.0 && size.isFinite()) {
+                return FontSize(size, points = match.groupValues[2] == "pt")
+            }
+        }
+        throw IllegalArgumentException(
+            "fontSize must be a positive pixel count or a px or pt size."
+        )
+    }
+
+    internal fun aspectRatio(control: JSONObject): Double {
+        val number = when (val value = control.opt("aspectRatio")) {
+            is Int -> value.toDouble()
+            is Long -> value.toDouble()
+            is Double -> value
+            else -> throw IllegalArgumentException("aspectRatio must be a positive number.")
+        }
+        if (!number.isFinite() || number <= 0.0) {
+            throw IllegalArgumentException("aspectRatio must be a positive number.")
+        }
+        return number
     }
 
     internal fun positiveInt(objectValue: JSONObject, key: String): Int =

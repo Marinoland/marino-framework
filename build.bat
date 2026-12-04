@@ -57,6 +57,8 @@ for %%F in ("%ROOT_DIR%platform\web\*") do (
 )
 python tools\embed_resources.py --platform json --project-dir "apps\%PROJECT%" --output "%WEB_DIR%\payload.json"
 if errorlevel 1 goto failed
+python tools\make_icon.py --platform web --project-dir "apps\%PROJECT%" --output "%WEB_DIR%"
+if errorlevel 1 goto failed
 if defined PORT (set "WEB_PORT=%PORT%") else set "WEB_PORT=8080"
 echo Built %WEB_DIR%
 echo Serving http://127.0.0.1:%WEB_PORT%/

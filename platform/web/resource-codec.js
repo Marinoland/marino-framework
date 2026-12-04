@@ -76,12 +76,16 @@ export class ResourceStore {
     this.files = files;
   }
 
-  readText(relativePath) {
+  readBytes(relativePath) {
     const normalized = normalizeResourcePath(relativePath);
     const encoded = this.files?.[normalized];
     if (typeof encoded !== "string") {
       throw new Error(`Embedded resource '${normalized}' was not found.`);
     }
-    return new TextDecoder().decode(obfuscateBytes(base64ToBytes(encoded)));
+    return obfuscateBytes(base64ToBytes(encoded));
+  }
+
+  readText(relativePath) {
+    return new TextDecoder().decode(this.readBytes(relativePath));
   }
 }

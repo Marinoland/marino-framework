@@ -16,6 +16,17 @@ function actionReferences(controls) {
   );
 }
 
+function compileAction(source, file) {
+  try {
+    return new Function("event", source);
+  } catch (error) {
+    const message = error && error.message ? error.message : String(error);
+    throw new Error(
+      `Action script in ${file} is not valid JavaScript: ${message}`,
+    );
+  }
+}
+
 export class ActionRuntime {
   constructor(controls, dom, resources, scripts = []) {
     this.controls = controls;
@@ -24,6 +35,7 @@ export class ActionRuntime {
     this.resources = resources;
     this.scripts = scripts;
     this.loadedFiles = new Set();
+    this.compiledActions = new Map();
     publishHostObject("dom", this.dom);
     publishHostObject("api", this.api);
   }
@@ -34,10 +46,19 @@ export class ActionRuntime {
     }
     for (const action of actionReferences(this.controls)) {
       this.loadFile(action.file, true);
-      if (typeof globalThis[action.function] !== "function") {
-        throw new Error(
-          `Action function '${action.function}' was not defined by ${action.file}.`,
-        );
+      this.actionHandler(action);
+    }
+  }
+
+  notifyReady() {
+    try {
+      this.api.notifyReady();
+    } catch (error) {
+      const message = `JavaScript startup failed: ${error.message}`;
+      if (this.dom.hasStatus) {
+        this.dom.setStatus(message);
+      } else {
+        this.api.messageBox("Script", message);
       }
     }
   }
@@ -46,12 +67,10 @@ export class ActionRuntime {
     if (this.dom.updating) return;
     const action = this.controls[controlId].actions?.[eventType];
     if (!action) return;
-    const handler = globalThis[action.function];
-    if (typeof handler !== "function") {
-      throw new Error(`Action function '${action.function}' is unavailable.`);
-    }
+    const handler = this.actionHandler(action);
+    this.dom.beginAction();
     try {
-      handler(this.dom, {
+      handler({
         type: eventType,
         targetId: controlId,
         text: this.dom.getText(controlId),
@@ -60,10 +79,44 @@ export class ActionRuntime {
           ? this.dom.getChecked(controlId)
           : null,
       });
+      if (eventType === "click") this.dom.finishClick(controlId);
+      else this.dom.endAction();
     } catch (error) {
-      this.dom.setStatus(`JavaScript action failed: ${error.message}`);
+      this.dom.endAction();
+      const message = `JavaScript action failed: ${error.message}`;
+      if (this.dom.hasStatus) {
+        this.dom.setStatus(message);
+      } else {
+        this.api.messageBox("Script", message);
+      }
       console.error(error);
     }
+  }
+
+  deliverKey(key) {
+    if (this.api.keyHandlers.length === 0) return false;
+    let consumed = false;
+    for (const handler of this.api.keyHandlers) {
+      try {
+        if (handler({ type: "key", key }) === true) consumed = true;
+      } catch (error) {
+        const message = `JavaScript action failed: ${error.message}`;
+        if (this.dom.hasStatus) this.dom.setStatus(message);
+        else this.api.messageBox("Script", message);
+        console.error(error);
+      }
+    }
+    return consumed;
+  }
+
+  actionHandler(action) {
+    const key = `${action.file}\n${action.function}`;
+    let handler = this.compiledActions.get(key);
+    if (handler === undefined) {
+      handler = compileAction(action.function, action.file);
+      this.compiledActions.set(key, handler);
+    }
+    return handler;
   }
 
   loadFile(file, action = true) {

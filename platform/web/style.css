@@ -2,6 +2,11 @@
   box-sizing: border-box;
 }
 
+/* .control-list sets display:flex, which would otherwise override the hidden attribute. */
+[hidden] {
+  display: none !important;
+}
+
 html,
 body {
   height: 100%;
@@ -13,6 +18,23 @@ body {
   min-height: 100vh;
   min-height: 100dvh;
   font-family: system-ui, sans-serif;
+}
+
+.splash {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.splash img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
 }
 
 #window {
@@ -50,12 +72,35 @@ body {
 
 .control-list.horizontal {
   flex-direction: row;
-  align-items: flex-start;
+  align-items: center;
+}
+
+.control-list.horizontal > .control-label {
+  display: flex;
+  align-items: center;
+}
+
+button.icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+}
+
+button.icon-button svg {
+  width: 1.25rem;
+  height: 1.25rem;
+  display: block;
 }
 
 .control-list.horizontal > * {
   flex: 1 1 0;
   min-width: 0;
+}
+
+.control-list.horizontal.packed > * {
+  flex: 0 0 auto;
+  min-width: auto;
 }
 
 h2 {
@@ -91,8 +136,82 @@ h2 {
   flex: 1;
 }
 
+.password-line {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+}
+
+.password-toggle {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.75rem;
+  padding: 4px 8px;
+}
+
+.password-toggle svg {
+  width: 1.25rem;
+  height: 1.25rem;
+  display: block;
+}
+
 .field select[size] {
   max-height: 60vh;
+  overflow-y: auto;
+}
+
+.fill-available {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.aspect-fit {
+  align-self: center;
+  flex: none;
+}
+
+.aspect-fit.control-list,
+.aspect-fit .control-list {
+  gap: 0;
+  min-width: 0;
+  min-height: 0;
+}
+
+.aspect-fit.control-list > *,
+.aspect-fit .control-list > * {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  align-self: stretch;
+}
+
+.aspect-fit button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  align-self: stretch;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+}
+
+#controls:has(.fill-available) {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.control-list.horizontal > .fill-available {
+  align-self: stretch;
+}
+
+.field.fill-available > select {
+  flex: 1 1 0;
+  height: 0;
+  min-height: 0;
+  max-height: none;
   overflow-y: auto;
 }
 
@@ -233,4 +352,64 @@ output {
 
 #window.themed-chrome .menu-items button:hover {
   background: color-mix(in srgb, var(--allwhither-chrome-fg, #000) 14%, transparent);
+}
+
+dialog.server-busy {
+  width: min(440px, calc(100vw - 32px));
+  margin: auto;
+  padding: 28px 32px;
+  border: 1px solid #d3d3d3;
+  border-radius: 6px;
+  background: #0c121e;
+  color: #ffffff;
+}
+
+dialog.server-busy::backdrop {
+  background: rgba(12, 18, 30, 0.72);
+}
+
+.server-busy-message {
+  margin: 0;
+  font-size: 1.15rem;
+  line-height: 1.4;
+  text-align: center;
+}
+
+dialog.message-box {
+  width: min(420px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 20px;
+  border: 1px solid #d3d3d3;
+  border-radius: 6px;
+  background: #f4f4f4;
+  color: #102010;
+  box-shadow: 0 8px 28px #0006;
+}
+
+dialog.message-box::backdrop {
+  background: #0008;
+}
+
+.message-box-title {
+  margin: 0 0 12px;
+  font-size: 1.1rem;
+}
+
+.message-box-body {
+  margin: 0 0 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.message-box-ok {
+  display: block;
+  margin-left: auto;
+}
+
+.message-box-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }

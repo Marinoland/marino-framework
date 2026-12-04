@@ -69,8 +69,10 @@ if errorlevel 1 (
 )
 "%ADB%" install -r "%APK%"
 if errorlevel 1 goto failed
-"%ADB%" shell am force-stop org.allwhither.starter
-"%ADB%" shell am start -n org.allwhither.starter/.MainActivity
+for /f "delims=" %%I in ('python tools\make_icon.py --print-application-id --project-dir "apps\%PROJECT%"') do set "APP_ID=%%I"
+if not defined APP_ID goto failed
+"%ADB%" shell am force-stop %APP_ID%
+"%ADB%" shell am start -n %APP_ID%/org.allwhither.starter.MainActivity
 goto finished
 
 :run_web

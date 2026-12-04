@@ -10,7 +10,7 @@ import org.json.JSONObject
 
 internal class MenuRenderer(
     private val activity: Activity,
-    private val status: TextView,
+    private val status: TextView?,
     private val uiConfiguration: UiConfiguration
 ) {
     fun addTo(menuBar: LinearLayout, menus: JSONArray, chrome: ThemeColors? = null) {
@@ -31,7 +31,7 @@ internal class MenuRenderer(
             val item = items.getJSONObject(index)
             popup.menu.add(uiConfiguration.requiredString(item, "text"))
                 .setOnMenuItemClickListener {
-                    status.text = uiConfiguration.requiredString(item, "message")
+                    status?.text = uiConfiguration.requiredString(item, "message")
                     true
                 }
         }

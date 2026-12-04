@@ -160,8 +160,10 @@ launch_android() {
     exit 1
   fi
   "$adb" install -r "$apk"
-  "$adb" shell am force-stop org.allwhither.starter
-  "$adb" shell am start -n org.allwhither.starter/.MainActivity
+  local app_id
+  app_id="$(python3 tools/make_icon.py --print-application-id --project-dir "apps/${project}")"
+  "$adb" shell am force-stop "$app_id"
+  "$adb" shell am start -n "${app_id}/org.allwhither.starter.MainActivity"
 }
 
 case "$platform" in

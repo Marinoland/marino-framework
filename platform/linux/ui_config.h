@@ -26,5 +26,9 @@ gboolean ui_read_dimension(JsonObject *object,
                            const char *member,
                            gboolean *is_percent,
                            double *value);
+gboolean ui_read_font_size(JsonObject *object,
+                           const char *member,
+                           double *value,
+                           gboolean *points);
 
 #endif

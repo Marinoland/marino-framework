@@ -4,12 +4,15 @@ import java.io.FileNotFoundException
 import java.nio.charset.StandardCharsets
 
 internal object EmbeddedResources {
-    fun readText(relativePath: String): String {
+    fun readBytes(relativePath: String): ByteArray {
         val normalized = normalize(relativePath)
         val data = EmbeddedResourceData.files[normalized]
             ?: throw FileNotFoundException("Embedded resource '$normalized' was not found.")
         return decode(data)
     }
+
+    fun readText(relativePath: String): String =
+        String(readBytes(relativePath), StandardCharsets.UTF_8)
 
     fun resolve(currentResource: String, relativePath: String): String {
         val normalizedCurrent = normalize(currentResource)
@@ -49,13 +52,13 @@ internal object EmbeddedResources {
         return parts.joinToString("/")
     }
 
-    private fun decode(data: ByteArray): String {
+    private fun decode(data: ByteArray): ByteArray {
         val key = EmbeddedResourceData.key
         val plain = ByteArray(data.size)
         for (index in data.indices) {
             val mask = (key[index % key.size].toInt() and 0xFF) xor ((index * 13 + 7) and 0xFF)
             plain[index] = ((data[index].toInt() and 0xFF) xor mask).toByte()
         }
-        return String(plain, StandardCharsets.UTF_8)
+        return plain
     }
 }

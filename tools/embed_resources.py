@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Embed project .json and .js files as obfuscated bytes.
+"""Embed project files as obfuscated bytes.
 
 The transform is symmetric XOR obfuscation, not encryption. A reader with the
 binary can still recover the bytes. It keeps the project files out of the
@@ -13,6 +13,7 @@ import argparse
 import base64
 import html
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -21,6 +22,8 @@ KEY = bytes((
     0xD0, 0x44, 0x7E, 0x13, 0xB6, 0x08, 0xF5, 0x6A,
 ))
 EXTENSIONS = {".json", ".js"}
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif"}
+COLOR_PATTERN = re.compile(r"#[0-9A-Fa-f]{6}")
 
 
 def obfuscate(data: bytes) -> bytes:
@@ -49,6 +52,113 @@ def collect(project_dir: Path) -> list[tuple[str, bytes]]:
         raise SystemExit(f"No .json file found in {project_dir}")
     found.sort(key=lambda item: item[0])
     return found
+
+
+def deep_merge(target: dict, source: dict) -> None:
+    for key, value in source.items():
+        if key in ("includes", "scripts"):
+            continue
+        if isinstance(value, dict) and isinstance(target.get(key), dict):
+            deep_merge(target[key], value)
+        else:
+            target[key] = value
+
+
+def load_merged(root: Path, relative: str, stack: set[str]) -> dict:
+    normalized = relative.replace("\\", "/").strip("/")
+    if normalized in stack:
+        raise SystemExit(f"Configuration include cycle at: {normalized}")
+    path = root / normalized
+    if not path.is_file():
+        raise SystemExit(f"Missing included .json file: {normalized}")
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise SystemExit(f"{normalized} is not valid JSON: {error}")
+    if not isinstance(config, dict):
+        raise SystemExit(f"{normalized} must contain a JSON object.")
+    merged: dict = {}
+    for include in config.get("includes", []):
+        if not isinstance(include, str):
+            raise SystemExit(f"Include path must be a string in {normalized}.")
+        include = include.replace("\\", "/")
+        parent = normalized.rpartition("/")[0]
+        include_path = f"{parent}/{include}" if parent else include
+        parts: list[str] = []
+        for segment in include_path.split("/"):
+            if segment in ("", "."):
+                continue
+            if segment == "..":
+                if not parts:
+                    raise SystemExit(f"Include path escapes the project: {include_path}")
+                parts.pop()
+            else:
+                parts.append(segment)
+        included = load_merged(root, "/".join(parts), stack | {normalized})
+        deep_merge(merged, included)
+    deep_merge(merged, {key: value for key, value in config.items() if key != "includes"})
+    return merged
+
+
+def project_file(project_dir: Path, raw: object, label: str) -> Path:
+    if not isinstance(raw, str) or not raw.strip():
+        raise SystemExit(f"{label} must be a non-empty path inside the project.")
+    relative = raw.strip().replace("\\", "/")
+    if relative.startswith("/") or (len(relative) >= 2 and relative[1] == ":"):
+        raise SystemExit(f"{label} must be a path inside the project.")
+    parts: list[str] = []
+    for segment in relative.split("/"):
+        if segment in ("", "."):
+            continue
+        if segment == "..":
+            raise SystemExit(f"{label} must stay inside the project.")
+        parts.append(segment)
+    if not parts:
+        raise SystemExit(f"{label} must be a non-empty path inside the project.")
+    path = project_dir.joinpath(*parts)
+    if not path.is_file():
+        raise SystemExit(f"{label} file not found: {'/'.join(parts)}")
+    resolved = path.resolve()
+    root = project_dir.resolve()
+    if resolved != root and root not in resolved.parents:
+        raise SystemExit(f"{label} must stay inside the project.")
+    return path
+
+
+def splash_image(project_dir: Path) -> tuple[str, bytes] | None:
+    entry_name = f"{project_dir.name}.json"
+    if not (project_dir / entry_name).is_file():
+        return None
+    ui = load_merged(project_dir, entry_name, set()).get("ui")
+    if not isinstance(ui, dict) or "splash" not in ui:
+        return None
+    splash = ui.get("splash")
+    if not isinstance(splash, dict):
+        raise SystemExit("splash must be an object.")
+    if "duration" in splash:
+        duration = splash.get("duration")
+        if isinstance(duration, bool) or not isinstance(duration, int) or duration <= 0:
+            raise SystemExit("splash.duration must be a positive integer.")
+    color = splash.get("backgroundColor")
+    if color is not None and (not isinstance(color, str) or COLOR_PATTERN.fullmatch(color) is None):
+        raise SystemExit("splash.backgroundColor must be a #RRGGBB color.")
+    path = project_file(project_dir, splash.get("image"), "splash.image")
+    if path.suffix.lower() not in IMAGE_EXTENSIONS:
+        raise SystemExit("splash.image must be a JPEG, PNG, or GIF file.")
+    relative = path.resolve().relative_to(project_dir.resolve()).as_posix()
+    return relative, path.read_bytes()
+
+
+def with_splash(project_dir: Path, files: list[tuple[str, bytes]]) -> list[tuple[str, bytes]]:
+    splash = splash_image(project_dir)
+    if splash is None:
+        return files
+    relative, data = splash
+    if any(name == relative for name, _contents in files):
+        return files
+    files.append((relative, data))
+    files.sort(key=lambda item: item[0])
+    return files
 
 
 def quote(value: str) -> str:
@@ -222,12 +332,53 @@ def emit_android_resource(files: list[tuple[str, bytes]], project_name: str) -> 
 
 
 def self_test() -> None:
+    import tempfile
     sample = b'{"title":"Hello World","id":"org.allwhither.example"}'
     encoded = obfuscate(sample)
     if obfuscate(encoded) != sample:
         raise SystemExit("obfuscation is not symmetric")
     if sample in encoded or b"Hello World" in encoded or b"org.allwhither.example" in encoded:
         raise SystemExit("plaintext survived obfuscation")
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary) / "sample"
+        root.mkdir()
+        image = b"\xff\xd8splash-bytes"
+        (root / "logo.jpg").write_bytes(image)
+        (root / "unused.png").write_bytes(b"png")
+        (root / "sample.json").write_text(json.dumps({
+            "application": {"name": "Sample"},
+            "ui": {
+                "splash": {
+                    "image": "logo.jpg",
+                    "duration": 1500,
+                    "backgroundColor": "#101622",
+                }
+            },
+        }), encoding="utf-8")
+        files = with_splash(root, collect(root))
+        names = [name for name, _contents in files]
+        if names != ["logo.jpg", "sample.json"]:
+            raise SystemExit(f"splash image was not embedded alone: {names}")
+        payload = json.loads(emit_json(files, "sample"))
+        decoded = obfuscate(base64.b64decode(payload["files"]["logo.jpg"]))
+        if decoded != image:
+            raise SystemExit("splash image did not round-trip")
+        (root / "sample.json").write_text(
+            json.dumps({"application": {"name": "Sample"}, "ui": {}}),
+            encoding="utf-8")
+        plain = [name for name, _contents in with_splash(root, collect(root))]
+        if plain != ["sample.json"]:
+            raise SystemExit(f"image was embedded without a splash: {plain}")
+        (root / "sample.json").write_text(json.dumps({
+            "ui": {"splash": {"image": "../logo.jpg"}}
+        }), encoding="utf-8")
+        try:
+            with_splash(root, collect(root))
+        except SystemExit as error:
+            if "splash.image" not in str(error):
+                raise
+        else:
+            raise SystemExit("splash path escape was accepted")
     print("embed_resources self-test passed")
 
 
@@ -244,8 +395,9 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
 
-    files = collect(args.project_dir)
-    project_name = args.project_dir.resolve().name
+    project_dir = args.project_dir.resolve()
+    files = with_splash(project_dir, collect(project_dir))
+    project_name = project_dir.name
     emitters = {
         "c": lambda: emit_c(files),
         "csharp": lambda: emit_csharp(files, project_name),

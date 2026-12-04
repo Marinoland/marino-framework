@@ -20,7 +20,9 @@ on_menu_activated(GSimpleAction *action, GVariant *parameter, gpointer user_data
     (void) action;
     (void) parameter;
     MenuBinding *binding = user_data;
-    gtk_label_set_text(GTK_LABEL(binding->status), binding->message);
+    if (binding->status != NULL) {
+        gtk_label_set_text(GTK_LABEL(binding->status), binding->message);
+    }
 }
 
 GtkWidget *

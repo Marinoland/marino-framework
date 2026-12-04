@@ -1,3 +1,5 @@
+import { syncPasswordToggle } from "./control-renderer.js";
+
 export class UiDom {
   constructor(controlDefinitions, statusElement) {
     this.controlDefinitions = controlDefinitions;
@@ -6,6 +8,8 @@ export class UiDom {
     this.mountParent = null;
     this.renderMounted = null;
     this.updating = false;
+    this.mutatedText = new Set();
+    this.actionOpen = false;
   }
 
   setMount(parent, render) {
@@ -42,6 +46,7 @@ export class UiDom {
   setText(id, text) {
     const type = this.definition(id).type;
     const element = this.element(id);
+    this.noteText(id);
     if (type === "label" || type === "button") {
       element.textContent = String(text);
       return;
@@ -112,6 +117,81 @@ export class UiDom {
     }
   }
 
+  beginAction() {
+    this.mutatedText.clear();
+    this.actionOpen = true;
+  }
+
+  noteText(id) {
+    if (this.actionOpen) this.mutatedText.add(id);
+  }
+
+  endAction() {
+    this.actionOpen = false;
+  }
+
+  finishClick(id) {
+    this.actionOpen = false;
+    const definition = this.controlDefinitions[id];
+    if (!definition || definition.type !== "button" || definition.icon) return;
+    if (this.mutatedText.has(id)) return;
+    const element = this.elements.get(id);
+    if (!element) return;
+    const button = element.matches("button") ? element : element.querySelector("button");
+    if (!button || button.classList.contains("icon-button")) return;
+    button.textContent = definition.clickedText;
+  }
+
+  setBackground(id, color) {
+    this.paintChannel(id, color, "background");
+  }
+
+  setForeground(id, color) {
+    this.paintChannel(id, color, "foreground");
+  }
+
+  paintChannel(id, color, channel) {
+    const usage = channel === "background"
+      ? "setBackground requires a control id and a #RRGGBB color."
+      : "setForeground requires a control id and a #RRGGBB color.";
+    if (typeof color !== "string") {
+      throw new Error(usage);
+    }
+    if (color !== "" && !/^#[0-9A-Fa-f]{6}$/.test(color)) {
+      throw new Error("Color must be #RRGGBB.");
+    }
+    const element = this.element(id);
+    this.rememberOriginalColors(element, true);
+    this.applyChannel(element, channel, color, true);
+  }
+
+  rememberOriginalColors(element, isRoot) {
+    if (!isRoot && element.dataset.allwhitherControl === "true") return;
+    if (element.dataset.originalBackground === undefined) {
+      element.dataset.originalBackground = element.style.backgroundColor || "";
+      element.dataset.originalForeground = element.style.color || "";
+    }
+    for (const child of element.children) {
+      this.rememberOriginalColors(child, false);
+    }
+  }
+
+  applyChannel(element, channel, color, isRoot) {
+    if (!isRoot && element.dataset.allwhitherControl === "true") return;
+    if (channel === "background") {
+      element.style.backgroundColor = color === ""
+        ? element.dataset.originalBackground || ""
+        : color;
+    } else {
+      const value = color === "" ? element.dataset.originalForeground || "" : color;
+      element.style.color = value;
+      element.style.caretColor = value;
+    }
+    for (const child of element.children) {
+      this.applyChannel(child, channel, color, false);
+    }
+  }
+
   setVisible(id, visible) {
     if (typeof visible !== "boolean") {
       throw new Error("visible must be a boolean.");
@@ -139,6 +219,7 @@ export class UiDom {
       throw new Error(`Control '${id}' does not expose a secure state.`);
     }
     input.type = secure ? "password" : "text";
+    syncPasswordToggle(input);
   }
 
   getSecure(id) {
@@ -146,8 +227,14 @@ export class UiDom {
     return input ? input.type === "password" : false;
   }
 
+  get hasStatus() {
+    return this.statusElement != null;
+  }
+
   setStatus(text) {
-    this.statusElement.textContent = String(text);
+    if (this.statusElement) {
+      this.statusElement.textContent = String(text);
+    }
   }
 
   addPanel(id) {

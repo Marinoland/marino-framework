@@ -9,22 +9,25 @@ internal sealed class ControlRenderer
 {
     private static readonly object ControlRootTag = new();
     private readonly JsonElement controls;
-    private readonly ToolStripStatusLabel status;
+    private readonly ToolStripStatusLabel? status;
     private readonly UiDom dom;
     private readonly JavaScriptActionRuntime actionRuntime;
     private int width;
     private int availableHeight;
     private readonly Dictionary<Control, int> widthOffsets = new();
     private readonly Dictionary<Control, JsonElement> groups = new();
+    private readonly Dictionary<Control, double> aspectRatios = new();
     private readonly Dictionary<Control, ControlSizeSpec> sizes = new();
     private readonly HashSet<Control> wrappingLabels = new();
     private readonly Dictionary<Control, int> maxWidths = new();
+    private readonly HashSet<Button> editButtons = new();
+    private readonly Dictionary<Control, Control> heightFillers = new();
     private readonly Dictionary<Control, JsonElement> responsiveVisibility = new();
     private readonly Color? themeBackground;
     private readonly Color? themeForeground;
 
     internal ControlRenderer(
-        JsonElement controls, ToolStripStatusLabel status, UiDom dom,
+        JsonElement controls, ToolStripStatusLabel? status, UiDom dom,
         JavaScriptActionRuntime actionRuntime, int width, UiDefinition.ThemeColors theme)
     {
         this.controls = controls;
@@ -34,6 +37,14 @@ internal sealed class ControlRenderer
         this.width = width;
         themeBackground = theme.Background;
         themeForeground = theme.Foreground;
+    }
+
+    private void ShowStatus(string text)
+    {
+        if (status != null)
+        {
+            status.Text = text;
+        }
     }
 
     internal Control Render(string controlId)
@@ -99,6 +110,11 @@ internal sealed class ControlRenderer
                         control.Margin.Right + extra, control.Margin.Bottom);
             }
         }
+        if (spec.TryGetProperty("aspectRatio", out JsonElement aspectValue) &&
+            aspectValue.ValueKind == JsonValueKind.Number)
+        {
+            aspectRatios[control] = aspectValue.GetDouble();
+        }
         control.Tag = ControlRootTag;
         if (spec.TryGetProperty("media", out JsonElement media))
         {
@@ -107,6 +123,10 @@ internal sealed class ControlRenderer
         }
         ApplyFontSize(spec, control);
         ApplyColors(spec, control);
+        if (control is Button editButton && editButtons.Contains(editButton))
+        {
+            editButton.Image = EditIcon(editButton.ForeColor);
+        }
         ApplyBorder(spec, control);
         dom.Register(controlId, control);
         BindActions(controlId, spec, control);
@@ -208,10 +228,12 @@ internal sealed class ControlRenderer
         {
             case "label":
             {
+                bool hasHeight = spec.TryGetProperty("height", out _);
                 var label = new Label
                 {
                     Text = UiDefinition.GetString(spec, "text"),
-                    AutoSize = true,
+                    AutoSize = !hasHeight,
+                    TextAlign = hasHeight ? ContentAlignment.MiddleLeft : ContentAlignment.TopLeft,
                     MaximumSize = new Size(Math.Max(1, width), 0),
                     Margin = new Padding(3, 6, 3, 6)
                 };
@@ -220,19 +242,25 @@ internal sealed class ControlRenderer
             }
             case "button":
             {
-                string text = UiDefinition.GetString(spec, "text");
-                string clickedText = UiDefinition.GetString(spec, "clickedText");
+                string text = UiDefinition.GetString(spec, "text", allowWhitespace: true);
+                string clickedText = UiDefinition.GetString(spec, "clickedText", allowWhitespace: true);
+                bool editIcon = spec.TryGetProperty("icon", out JsonElement icon) &&
+                    icon.ValueKind == JsonValueKind.String &&
+                    icon.GetString() == "edit";
                 var button = new Button
                 {
-                    Text = text,
-                    AutoSize = true,
+                    Text = editIcon ? "" : text,
+                    AutoSize = !editIcon,
+                    AccessibleName = text,
                     Margin = new Padding(3)
                 };
-                button.Click += (_, _) =>
+                if (editIcon)
                 {
-                    button.Text = clickedText;
-                    status.Text = clickedText;
-                };
+                    editButtons.Add(button);
+                    button.TextImageRelation = TextImageRelation.Overlay;
+                }
+                UsePointingHand(button);
+                button.Click += (_, _) => ShowStatus(clickedText);
                 return button;
             }
             case "comboBox":
@@ -251,7 +279,7 @@ internal sealed class ControlRenderer
                 {
                     if (combo.SelectedItem is string selected)
                     {
-                        status.Text = $"{label}: {selected}";
+                        ShowStatus($"{label}: {selected}");
                     }
                 };
                 return LabeledControl(label, combo);
@@ -267,14 +295,62 @@ internal sealed class ControlRenderer
                     UseSystemPasswordChar = isPassword,
                     Width = width - 8
                 };
-                Track(textBox, -8);
                 textBox.TextChanged += (_, _) =>
                 {
-                    status.Text = textBox.UseSystemPasswordChar
+                    ShowStatus(textBox.UseSystemPasswordChar
                         ? $"{label}: hidden"
-                        : $"{label}: {textBox.Text}";
+                        : $"{label}: {textBox.Text}");
                 };
-                return LabeledControl(label, textBox);
+                if (!isPassword)
+                {
+                    Track(textBox, -8);
+                    return LabeledControl(label, textBox);
+                }
+
+                int fieldHeight = Math.Max(textBox.PreferredSize.Height, 23);
+                var toggle = new Button
+                {
+                    AutoSize = false,
+                    Size = new Size(fieldHeight + 8, fieldHeight),
+                    Margin = new Padding(6, 0, 0, 0),
+                    Text = "",
+                    TabStop = true,
+                    Tag = PasswordField.ToggleTag
+                };
+                UsePointingHand(toggle);
+                var row = new FlowLayoutPanel
+                {
+                    FlowDirection = FlowDirection.LeftToRight,
+                    WrapContents = false,
+                    AutoSize = false,
+                    Width = width - 8,
+                    Height = fieldHeight + textBox.Margin.Vertical,
+                    Margin = new Padding(0),
+                    Padding = new Padding(0)
+                };
+                void FitRow()
+                {
+                    int used = toggle.Width + toggle.Margin.Horizontal + textBox.Margin.Horizontal;
+                    int available = row.ClientSize.Width - used;
+                    if (available > 40 && textBox.Width != available)
+                    {
+                        textBox.Width = available;
+                    }
+                }
+                row.SizeChanged += (_, _) => FitRow();
+                toggle.ForeColorChanged += (_, _) =>
+                    PasswordField.SyncToggle(toggle, textBox.UseSystemPasswordChar);
+                toggle.Click += (_, _) =>
+                {
+                    textBox.UseSystemPasswordChar = !textBox.UseSystemPasswordChar;
+                    PasswordField.SyncToggle(toggle, textBox.UseSystemPasswordChar);
+                };
+                row.Controls.Add(textBox);
+                row.Controls.Add(toggle);
+                Track(row, -8);
+                PasswordField.SyncToggle(toggle, isPassword);
+                FitRow();
+                return LabeledControl(label, row);
             }
             case "textArea":
             {
@@ -289,7 +365,7 @@ internal sealed class ControlRenderer
                     Width = width - 8
                 };
                 Track(textBox, -8);
-                textBox.TextChanged += (_, _) => status.Text = $"{label}: {textBox.Text}";
+                textBox.TextChanged += (_, _) => ShowStatus($"{label}: {textBox.Text}");
                 return LabeledControl(label, textBox);
             }
             case "checkbox":
@@ -303,7 +379,7 @@ internal sealed class ControlRenderer
                     Margin = new Padding(3, 6, 3, 6)
                 };
                 checkBox.CheckedChanged += (_, _) =>
-                    status.Text = $"{label}: {(checkBox.Checked ? "on" : "off")}";
+                    ShowStatus($"{label}: {(checkBox.Checked ? "on" : "off")}");
                 return checkBox;
             }
             case "radioGroup":
@@ -339,7 +415,7 @@ internal sealed class ControlRenderer
                     {
                         if (radio.Checked)
                         {
-                            status.Text = $"{label}: {options[optionIndex]}";
+                            ShowStatus($"{label}: {options[optionIndex]}");
                         }
                     };
                     optionList.Controls.Add(radio);
@@ -370,7 +446,7 @@ internal sealed class ControlRenderer
                 trackBar.ValueChanged += (_, _) =>
                 {
                     valueLabel.Text = $"{label}: {trackBar.Value}";
-                    status.Text = valueLabel.Text;
+                    ShowStatus(valueLabel.Text);
                 };
                 var panel = NewControlPanel();
                 panel.Controls.Add(valueLabel);
@@ -386,6 +462,11 @@ internal sealed class ControlRenderer
                     Height = 96,
                     Width = width - 8
                 };
+                bool fillsHeight = spec.TryGetProperty("height", out _);
+                if (fillsHeight)
+                {
+                    list.IntegralHeight = false;
+                }
                 list.Items.AddRange(options);
                 Track(list, -8);
                 list.SelectedIndex = UiDefinition.GetSelectedIndex(spec, options.Length);
@@ -393,10 +474,15 @@ internal sealed class ControlRenderer
                 {
                     if (list.SelectedItem is string selected)
                     {
-                        status.Text = $"{label}: {selected}";
+                        ShowStatus($"{label}: {selected}");
                     }
                 };
-                return LabeledControl(label, list);
+                Control labeled = LabeledControl(label, list);
+                if (fillsHeight)
+                {
+                    heightFillers[labeled] = list;
+                }
+                return labeled;
             }
             case "panel":
             {
@@ -515,13 +601,223 @@ internal sealed class ControlRenderer
     {
         width = columnWidth;
         availableHeight = windowHeight;
+        ApplyVisibilityTree(root, windowWidth);
         ApplyColumnWidth(root, columnWidth, windowHeight, windowWidth, windowHeight);
+    }
+
+    private void ApplyVisibilityTree(Control control, int windowWidth)
+    {
+        ApplyResponsiveVisibility(control, windowWidth);
+        foreach (Control child in control.Controls)
+        {
+            ApplyVisibilityTree(child, windowWidth);
+        }
+    }
+
+    // True when this control, or a visible descendant, uses a percentage height.
+    private bool SubtreeFillsHeight(Control control)
+    {
+        if (!control.Visible) return false;
+        if (sizes.TryGetValue(control, out ControlSizeSpec? size) &&
+            size.Height?.Percent is not null)
+        {
+            return true;
+        }
+        foreach (Control child in control.Controls)
+        {
+            if (SubtreeFillsHeight(child)) return true;
+        }
+        return false;
+    }
+
+    private bool ColumnHasHeightFiller(Control control)
+    {
+        foreach (Control child in control.Controls)
+        {
+            if (child.Visible && SubtreeFillsHeight(child)) return true;
+        }
+        return false;
+    }
+
+    // Gives leftover vertical space to children that asked for a percentage height.
+    private void LayoutVerticalFillers(
+        Control control, int childWidth, int windowWidth, int windowHeight)
+    {
+        int contentHeight = control.ClientSize.Height > 0
+            ? control.ClientSize.Height
+            : Math.Max(1, control.Height);
+        int used = control.Padding.Vertical;
+        var fillers = new List<Control>();
+        foreach (Control child in control.Controls)
+        {
+            if (!child.Visible) continue;
+            if (SubtreeFillsHeight(child))
+            {
+                fillers.Add(child);
+                continue;
+            }
+            ApplyColumnWidth(
+                child, childWidth, Math.Max(1, child.PreferredSize.Height),
+                windowWidth, windowHeight);
+            int childHeight = Math.Max(child.Height, child.PreferredSize.Height);
+            used += childHeight + child.Margin.Vertical;
+        }
+        int remaining = Math.Max(1, contentHeight - used);
+        int share = Math.Max(1, remaining / Math.Max(1, fillers.Count));
+        foreach (Control child in fillers)
+        {
+            ApplyColumnWidth(child, childWidth, share, windowWidth, windowHeight);
+        }
+    }
+
+    // The caption keeps its own height. The list viewport uses what is left.
+    private void FitLabeledList(Control control)
+    {
+        if (!heightFillers.TryGetValue(control, out Control? inner)) return;
+        int used = control.Padding.Vertical;
+        foreach (Control child in control.Controls)
+        {
+            if (child == inner || !child.Visible) continue;
+            int childHeight = child.Height > 0 ? child.Height : child.PreferredSize.Height;
+            used += childHeight + child.Margin.Vertical;
+        }
+        int available = control.ClientSize.Height - used - inner.Margin.Vertical;
+        inner.Height = Math.Max(1, available);
+    }
+
+    // The largest ratio-correct rectangle that fits beside the other controls.
+    // Only this control's descendants share that rectangle equally.
+    private void LayoutAspect(
+        Control control, double ratio, int columnWidth, int windowHeight, int windowWidth)
+    {
+        Padding margin = sizes.TryGetValue(control, out ControlSizeSpec? size)
+            ? size.Margin
+            : control.Margin;
+        int availableWidth = Math.Max(1, columnWidth - margin.Horizontal);
+        if (size?.Width is UiDefinition.ControlDimension widthDimension)
+        {
+            availableWidth = Math.Min(
+                availableWidth, widthDimension.Resolve(Math.Max(1, columnWidth)));
+        }
+        if (maxWidths.TryGetValue(control, out int maxWidth))
+        {
+            availableWidth = Math.Min(availableWidth, maxWidth);
+        }
+        int used = control.Parent?.Padding.Vertical ?? 0;
+        if (control.Parent != null)
+        {
+            foreach (Control sibling in control.Parent.Controls)
+            {
+                if (sibling == control || !sibling.Visible) continue;
+                int siblingHeight = sibling.Height > 0
+                    ? sibling.Height
+                    : sibling.PreferredSize.Height;
+                used += siblingHeight + sibling.Margin.Vertical;
+            }
+        }
+        int availableHeight = Math.Max(1, windowHeight - used - margin.Vertical);
+        if (size?.Height is UiDefinition.ControlDimension heightDimension)
+        {
+            int cap = heightDimension.Percent is null
+                ? heightDimension.Pixels
+                : heightDimension.Resolve(Math.Max(1, windowHeight));
+            availableHeight = Math.Min(availableHeight, Math.Max(1, cap));
+        }
+        if (availableHeight > 4) availableHeight -= 4;
+        double byWidth = availableWidth / ratio;
+        int width;
+        int height;
+        if (byWidth <= availableHeight)
+        {
+            width = availableWidth;
+            height = Math.Max(1, (int)Math.Round(byWidth));
+        }
+        else
+        {
+            height = availableHeight;
+            width = Math.Max(1, (int)Math.Round(height * ratio));
+        }
+        control.AutoSize = false;
+        control.MinimumSize = Size.Empty;
+        control.Width = width;
+        control.Height = height;
+        if (size?.Center == true)
+        {
+            int extra = Math.Max(0, columnWidth - width - margin.Horizontal) / 2;
+            control.Margin = new Padding(
+                margin.Left + extra, margin.Top, margin.Right + extra, margin.Bottom);
+        }
+        DivideAspect(
+            control,
+            Math.Max(1, width - control.Padding.Horizontal),
+            Math.Max(1, height - control.Padding.Vertical),
+            windowWidth);
+    }
+
+    // Shares a fitted rectangle across a group. Leaves keep the size assigned
+    // by their parent. Spread on other groups is unchanged.
+    private void DivideAspect(Control control, int innerWidth, int innerHeight, int windowWidth)
+    {
+        if (control is FlowLayoutPanel flow && groups.TryGetValue(flow, out JsonElement layout))
+        {
+            bool horizontal = UiDefinition.ResolveLayoutType(layout, windowWidth) == "horizontal";
+            flow.FlowDirection = horizontal ? FlowDirection.LeftToRight : FlowDirection.TopDown;
+            flow.WrapContents = false;
+            flow.AutoSize = false;
+            Control[] visible = flow.Controls.Cast<Control>().Where(child => child.Visible).ToArray();
+            if (visible.Length == 0) return;
+            int count = visible.Length;
+            int main = horizontal ? innerWidth : innerHeight;
+            int mainMargins = visible.Sum(child =>
+                horizontal ? child.Margin.Horizontal : child.Margin.Vertical);
+            int availableMain = Math.Max(count, main - mainMargins);
+            int baseShare = availableMain / count;
+            int remainder = availableMain % count;
+            for (int index = 0; index < visible.Length; index++)
+            {
+                Control child = visible[index];
+                int share = baseShare + (index < remainder ? 1 : 0);
+                int childWidth = horizontal
+                    ? share
+                    : Math.Max(1, innerWidth - child.Margin.Horizontal);
+                int childHeight = horizontal
+                    ? Math.Max(1, innerHeight - child.Margin.Vertical)
+                    : share;
+                child.AutoSize = false;
+                child.MinimumSize = Size.Empty;
+                child.Width = Math.Max(1, childWidth);
+                child.Height = Math.Max(1, childHeight);
+                if (child is Button button)
+                {
+                    button.TextAlign = ContentAlignment.MiddleCenter;
+                    button.Padding = new Padding(0);
+                }
+                DivideAspect(
+                    child,
+                    Math.Max(1, child.Width - child.Padding.Horizontal),
+                    Math.Max(1, child.Height - child.Padding.Vertical),
+                    windowWidth);
+            }
+            return;
+        }
+        control.AutoSize = false;
+        control.MinimumSize = Size.Empty;
+        if (control is Button button)
+        {
+            button.TextAlign = ContentAlignment.MiddleCenter;
+            button.Padding = new Padding(0);
+        }
     }
 
     private void ApplyColumnWidth(
         Control control, int columnWidth, int columnHeight, int windowWidth, int windowHeight)
     {
         ApplyResponsiveVisibility(control, windowWidth);
+        if (aspectRatios.TryGetValue(control, out double ratio))
+        {
+            LayoutAspect(control, ratio, columnWidth, windowHeight, windowWidth);
+            return;
+        }
         int? maxAllowedWidth = null;
         if (maxWidths.TryGetValue(control, out int configuredMaxWidth))
         {
@@ -556,10 +852,22 @@ internal sealed class ControlRenderer
             }
             if (size.Height is UiDefinition.ControlDimension controlHeight)
             {
-                int availableHeight = control.Parent?.ClientSize.Height ?? columnHeight;
-                if (availableHeight <= 0) availableHeight = windowHeight;
-                control.Height = controlHeight.Resolve(availableHeight) +
-                    (size.ScrollPanel ? 28 : 0);
+                control.AutoSize = false;
+                int available = columnHeight > 0 ? columnHeight : windowHeight;
+                if (controlHeight.Percent is null)
+                {
+                    if (control.Parent?.ClientSize.Height > 0)
+                    {
+                        available = control.Parent.ClientSize.Height;
+                    }
+                    control.Height = controlHeight.Resolve(available) +
+                        (size.ScrollPanel ? 28 : 0);
+                }
+                else
+                {
+                    int resolved = controlHeight.Resolve(Math.Max(1, available));
+                    control.Height = Math.Max(1, resolved - control.Margin.Vertical);
+                }
             }
             if (size.Center)
             {
@@ -570,6 +878,16 @@ internal sealed class ControlRenderer
                     left + extra, size.Margin.Top, right + extra, size.Margin.Bottom);
             }
         }
+        bool ownPercentHeight = sizes.TryGetValue(control, out ControlSizeSpec? sized) &&
+            sized?.Height?.Percent is not null;
+        if (!ownPercentHeight &&
+            SubtreeFillsHeight(control) &&
+            control.Dock == DockStyle.None &&
+            control is FlowLayoutPanel)
+        {
+            control.AutoSize = false;
+            control.Height = Math.Max(1, columnHeight - control.Margin.Vertical);
+        }
         int childWidth = control.ClientSize.Width > 0
             ? control.ClientSize.Width
             : columnWidth;
@@ -579,7 +897,19 @@ internal sealed class ControlRenderer
         if (control is FlowLayoutPanel flow && groups.TryGetValue(control, out JsonElement layout))
         {
             bool horizontal = UiDefinition.ResolveLayoutType(layout, windowWidth) == "horizontal";
+            bool spread = !layout.TryGetProperty("spread", out JsonElement spreadValue) ||
+                spreadValue.ValueKind != JsonValueKind.False;
             flow.FlowDirection = horizontal ? FlowDirection.LeftToRight : FlowDirection.TopDown;
+            if (horizontal && !spread)
+            {
+                foreach (Control child in flow.Controls)
+                {
+                    int preferred = Math.Max(1, child.PreferredSize.Width);
+                    ApplyColumnWidth(child, preferred, childHeight, windowWidth, windowHeight);
+                }
+                FitLabeledList(control);
+                return;
+            }
             if (horizontal)
             {
                 foreach (Control child in flow.Controls)
@@ -631,14 +961,22 @@ internal sealed class ControlRenderer
                         ApplyColumnWidth(
                             child, childColumnWidth, childHeight, windowWidth, windowHeight);
                     }
+                    FitLabeledList(control);
                     return;
                 }
             }
+        }
+        if (ColumnHasHeightFiller(control))
+        {
+            LayoutVerticalFillers(control, childWidth, windowWidth, windowHeight);
+            FitLabeledList(control);
+            return;
         }
         foreach (Control child in control.Controls)
         {
             ApplyColumnWidth(child, childWidth, childHeight, windowWidth, windowHeight);
         }
+        FitLabeledList(control);
     }
 
     private void ApplyResponsiveVisibility(Control control, int windowWidth)
@@ -680,8 +1018,7 @@ internal sealed class ControlRenderer
         {
             return;
         }
-        float sizeInPoints = UiDefinition.GetPositiveInt(spec, "fontSize") * 72f / 96f;
-        ApplyFontSize(control, sizeInPoints);
+        ApplyFontSize(control, UiDefinition.GetFontSize(spec).SizeInPoints);
     }
 
     private static void ApplyFontSize(Control control, float sizeInPoints)
@@ -698,6 +1035,16 @@ internal sealed class ControlRenderer
                 ApplyFontSize(child, sizeInPoints);
             }
         }
+    }
+
+    private static void UsePointingHand(Button button)
+    {
+        void Apply()
+        {
+            button.Cursor = button.Enabled ? Cursors.Hand : Cursors.Default;
+        }
+        Apply();
+        button.EnabledChanged += (_, _) => Apply();
     }
 
     private static void ApplyBorder(JsonElement spec, Control control)
@@ -752,6 +1099,62 @@ internal sealed class ControlRenderer
         };
     }
 
+    internal static void CaptureColors(
+        Control control,
+        Dictionary<Control, Color> backs,
+        Dictionary<Control, Color> fores)
+    {
+        backs[control] = control.BackColor;
+        fores[control] = control.ForeColor;
+        foreach (Control child in control.Controls)
+        {
+            if (!ReferenceEquals(child.Tag, ControlRootTag))
+            {
+                CaptureColors(child, backs, fores);
+            }
+        }
+    }
+
+    internal static void PaintBackground(Control control, Color color) =>
+        ApplyBackgroundColor(control, color);
+
+    internal static void PaintForeground(Control control, Color color) =>
+        ApplyForegroundColor(control, color);
+
+    internal static void RestoreBackground(Control control, IReadOnlyDictionary<Control, Color> saved)
+    {
+        if (saved.TryGetValue(control, out Color color))
+        {
+            if (control is ButtonBase button)
+            {
+                button.UseVisualStyleBackColor = false;
+            }
+            control.BackColor = color;
+        }
+        foreach (Control child in control.Controls)
+        {
+            if (!ReferenceEquals(child.Tag, ControlRootTag))
+            {
+                RestoreBackground(child, saved);
+            }
+        }
+    }
+
+    internal static void RestoreForeground(Control control, IReadOnlyDictionary<Control, Color> saved)
+    {
+        if (saved.TryGetValue(control, out Color color))
+        {
+            control.ForeColor = color;
+        }
+        foreach (Control child in control.Controls)
+        {
+            if (!ReferenceEquals(child.Tag, ControlRootTag))
+            {
+                RestoreForeground(child, saved);
+            }
+        }
+    }
+
     private static void ApplyBackgroundColor(Control control, Color color)
     {
         if (control is ButtonBase button)
@@ -778,5 +1181,58 @@ internal sealed class ControlRenderer
                 ApplyForegroundColor(child, color);
             }
         }
+    }
+}
+
+internal static class PasswordField
+{
+    internal const string ToggleTag = "password-toggle";
+
+    internal static void SyncToggle(Button button, bool secure)
+    {
+        Image? previous = button.Image;
+        button.Image = EyeBitmap(secure, button.ForeColor, button.BackColor);
+        previous?.Dispose();
+        button.AccessibleName = secure ? "Show password" : "Hide password";
+        button.Text = "";
+    }
+
+    private static Bitmap EditIcon(Color color)
+    {
+        const int size = 20;
+        var bitmap = new Bitmap(size, size);
+        using Graphics graphics = Graphics.FromImage(bitmap);
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.Clear(Color.Transparent);
+        using var pen = new Pen(color, 1.6f);
+        pen.LineJoin = LineJoin.Round;
+        graphics.DrawPolygon(pen, new[]
+        {
+            new PointF(4f, 13f),
+            new PointF(12f, 5f),
+            new PointF(15f, 8f),
+            new PointF(7f, 16f)
+        });
+        graphics.DrawLine(pen, 4f, 13f, 3f, 17f);
+        graphics.DrawLine(pen, 7f, 16f, 3f, 17f);
+        return bitmap;
+    }
+
+    private static Bitmap EyeBitmap(bool secure, Color color, Color background)
+    {
+        const int size = 20;
+        var bitmap = new Bitmap(size, size);
+        using Graphics graphics = Graphics.FromImage(bitmap);
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.Clear(background);
+        using var pen = new Pen(color, 1.7f);
+        using var brush = new SolidBrush(color);
+        graphics.DrawEllipse(pen, 1.5f, 5.5f, 17f, 9f);
+        graphics.FillEllipse(brush, 8f, 7.5f, 4.5f, 4.5f);
+        if (!secure)
+        {
+            graphics.DrawLine(pen, 3f, 17f, 17f, 3f);
+        }
+        return bitmap;
     }
 }

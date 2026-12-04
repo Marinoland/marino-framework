@@ -4,7 +4,7 @@ namespace Allwhither.Windows;
 
 internal static class EmbeddedResources
 {
-    internal static string ReadText(string relativePath)
+    internal static byte[] ReadBytes(string relativePath)
     {
         string normalized = Normalize(relativePath);
         if (!EmbeddedResourceData.Files.TryGetValue(normalized, out byte[]? data) ||
@@ -21,7 +21,12 @@ internal static class EmbeddedResources
             int mask = key[index % key.Length] ^ ((index * 13 + 7) & 0xFF);
             plain[index] = (byte)(data[index] ^ mask);
         }
-        return Encoding.UTF8.GetString(plain);
+        return plain;
+    }
+
+    internal static string ReadText(string relativePath)
+    {
+        return Encoding.UTF8.GetString(ReadBytes(relativePath));
     }
 
     internal static string Resolve(string currentResource, string relativePath)
