@@ -1,6 +1,6 @@
-const VERIFIER_KEY = "keyviper-oauth-verifier";
-const STATE_KEY = "keyviper-oauth-state";
-const REDIRECT_KEY = "keyviper-oauth-redirect";
+const VERIFIER_KEY = "marino-oauth-verifier";
+const STATE_KEY = "marino-oauth-state";
+const REDIRECT_KEY = "marino-oauth-redirect";
 
 function base64Url(bytes) {
   let text = "";

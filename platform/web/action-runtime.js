@@ -16,6 +16,18 @@ function actionReferences(controls) {
   );
 }
 
+function menuActionReferences(menus) {
+  const actions = [];
+  const walk = (items) => {
+    for (const item of items ?? []) {
+      if (Array.isArray(item.items)) walk(item.items);
+      else if (item.action) actions.push(item.action);
+    }
+  };
+  for (const menu of menus ?? []) walk(menu.items);
+  return actions;
+}
+
 function compileAction(source, file) {
   try {
     return new Function("event", source);
@@ -31,7 +43,7 @@ export class ActionRuntime {
   constructor(controls, dom, resources, scripts = []) {
     this.controls = controls;
     this.dom = dom;
-    this.api = new NativeApi();
+    this.api = new NativeApi(resources);
     this.resources = resources;
     this.scripts = scripts;
     this.loadedFiles = new Set();
@@ -40,11 +52,19 @@ export class ActionRuntime {
     publishHostObject("api", this.api);
   }
 
-  async prepare() {
+  useAds(ads) {
+    if (this.api.ads) this.api.ads.configure(ads);
+  }
+
+  async prepare(menus = []) {
     for (const file of this.scripts) {
       this.loadFile(file, false);
     }
     for (const action of actionReferences(this.controls)) {
+      this.loadFile(action.file, true);
+      this.actionHandler(action);
+    }
+    for (const action of menuActionReferences(menus)) {
       this.loadFile(action.file, true);
       this.actionHandler(action);
     }
@@ -60,6 +80,31 @@ export class ActionRuntime {
       } else {
         this.api.messageBox("Script", message);
       }
+    }
+  }
+
+  invokeAction(action) {
+    if (!action || this.dom.updating) return;
+    const handler = this.actionHandler(action);
+    this.dom.beginAction();
+    try {
+      handler({
+        type: "menu",
+        targetId: "",
+        text: "",
+        value: null,
+        checked: null,
+      });
+      this.dom.endAction();
+    } catch (error) {
+      this.dom.endAction();
+      const message = `JavaScript action failed: ${error.message}`;
+      if (this.dom.hasStatus) {
+        this.dom.setStatus(message);
+      } else {
+        this.api.messageBox("Script", message);
+      }
+      console.error(error);
     }
   }
 

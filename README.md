@@ -1,14 +1,18 @@
-# Allwhither
+# Marino Framework
 
-Allwhither is a small cross-platform UI starter: shared `.json` files use JSON to
-describe an application and each platform builds its UI with native controls.
+Marino Framework is a small cross-platform UI starter. The project file is `<project>.mfproj`.
+Interface files use `.ui`. Both are JSON, and each platform builds that interface
+with native controls.
 
 ## Shared UI
 
-Each project lives under `apps/` and uses
-`apps/<project>/<project>.json` as its entry point. Platform implementations
-live under `platform/`. The `example` project
-includes `ui.json`. Included objects are merged in order, including nested
+Projects live outside the framework repository, by default in
+`~/code/marino_apps/`. Each project directory contains an entry file named after
+the directory, such as `~/code/marino_apps/example/example.mfproj`. Platform
+implementations live under `platform/`. An entry file may list `.ui` files in `includes`. Each interface file lives in
+its own directory under `ui/`, and the JavaScript for that interface lives in
+the same directory. Images and sounds belong in `assets`.
+Included objects are merged in order, including nested
 objects such as `ui.controls`. When both files set the same property, the
 including file wins. Arrays are replaced rather than concatenated, except
 `scripts`, which is concatenated. UI configuration lives under the top-level `ui` object. A parent
@@ -17,18 +21,27 @@ object nested there with its own `id`. The window's `layout.children` is that
 list for the controls shown at startup. An entry in that list may instead be
 the id of a root control from `ui.controls`, so a panel can live in its own
 file and still be placed in the window. Layout type `vertical` stacks controls,
-`horizontal` places them side by side in equal-width columns. Set `spread` to
-`false` on that layout to pack the children at their own width from the start.
+`horizontal` places them side by side in equal-width columns. A child with a
+pixel `width` keeps that width, and the other children share the width that
+remains. Resizing the window changes only the shared width. Set `spread` to
+`false` on that layout to pack every child at its own width from the start.
+Optional `align` is `start`, `center`, or `end`. It lines the children up on
+the cross axis. A horizontal row defaults to `center`. `end` lines up the far
+edges, so a button sits on the bottom of a labeled field. A child that takes a
+percentage of that axis still stretches to fill it.
 `center`
 centers them. A layout may add a `media` array of responsive rules, like CSS
 media queries: `{ "minWidth": 720, "type": "horizontal" }`. `minWidth` and
 `maxWidth` are inclusive window widths (pixels on web, Linux and Windows; dp on
 Android), at least one is required, and when several rules match, the last one
 wins. Rules only switch between `vertical` and `horizontal`, and `center`
-layouts do not support `media`. The `example` project switches to two columns
-at 720 wide. `window.width` and `window.height` set the Linux and Windows
+layouts do not support `media`. `window.width` and `window.height` set the Linux and Windows
 window size. Android and web fill the screen or browser window. Set
-`window.fullscreen` to `true` for a fullscreen window. `window.status` defaults to
+`window.fullscreen` to `true` for a fullscreen window. `window.orientation` is
+optional. `landscape` or `portrait` asks Android to lock that activity, and asks
+the browser to lock the screen the same way when the page is allowed to. Linux
+and Windows accept the value and keep the size from `width` and `height`. Any
+other value is rejected when the application starts. `window.status` defaults to
 `true` and shows a status line at the bottom. Set it to `false` to omit that line.
 `window.title` sets the
 native window title or browser tab title; it is not rendered as an in-app heading.
@@ -41,19 +54,27 @@ keep the platform default. `application.description` is an optional string on
 the entry file. Linux shows it as the application name in the desktop shell.
 When that field is omitted, Linux uses `application.name`. `application.domain`
 is an optional domain name, such as `example.com`. The build reverses its labels
-and adds the project name, so Key Viper's `marinoland.com` is the application id
-`com.marinoland.keyviper`. `application.id` is an optional reverse-DNS id used
+and adds the project name, so `example.com` for a project named `app` is the
+application id `com.example.app`. `application.id` is an optional reverse-DNS id used
 when `application.domain` is omitted. Linux and Android use that id for the
 exported application. Linux installs a desktop file for it into the user
 applications directory so the shell can show that name. A build that sets
-neither keeps the shared id `org.allwhither.starter` and does not install a
+neither keeps the shared id `org.marino.starter` and does not install a
 separate desktop name.
+
+`platforms` is an optional array on the entry file. Each name is `linux`,
+`windows`, `android`, or `web`, listed once. A build is refused for a platform
+that is not listed. When the field is omitted, every platform is supported.
+
 `ui.splash` is optional. It shows an image centered in the window when the
 application opens, then reveals the UI. `splash.image` is a JPEG, PNG, or GIF
 path inside the project, relative to the entry file. `splash.duration` is an
 optional positive integer in milliseconds and defaults to 2000.
 `splash.backgroundColor` is an optional `#RRGGBB` color behind the image. When
 it is omitted, the splash uses `window.backgroundColor`.
+`resources` is an optional array on the entry file. Each item is a JPEG, PNG,
+GIF, or WAV path inside the project. Those files are embedded with the scripts.
+A file that is not listed there, and is not `splash.image`, is left out.
 Controls can also use a `media` array with the same width bounds and a
 `visible` boolean to show or hide them responsively. The last matching rule
 wins; controls are visible when no rule matches.
@@ -63,6 +84,8 @@ status bar, navigation bar, and display cutout.
 Supported controls are buttons, labels, combo boxes, text fields, checkboxes,
 radio groups, sliders, selectable lists, and scrollable panels. When the window
 shows a status line, control values and menu selections update that line.
+The status line stays one line. Line breaks are shown as spaces, and text that
+does not fit is shortened.
 Controls are nested under the parent that contains them. `ui.controls` holds
 only root controls, keyed by id: panels that live in their own files, and
 panels that are mounted later. A panel file defines its panel in that object
@@ -83,21 +106,27 @@ collection is rendered as the platform's menu affordance.
 
 Any control may specify optional `backgroundColor` and `foregroundColor` values in `#RRGGBB` format. `window.backgroundColor` and `window.foregroundColor` color the window, title, menus, and status. An optional `ui.theme` object sets the default `backgroundColor` and `foregroundColor` for controls that do not set their own. A color on a control overrides the theme. When a background is set and no foreground is set, the framework uses black or white text, whichever has higher contrast on that background.
 Any control may specify `borderStyle` (`solid`, `dashed`, `dotted`, or `none`), `borderColor` (`#RRGGBB`), and `borderWidth` (a non-negative integer). Setting any border field enables a border with solid style, 1-unit width, and black color by default; `none` disables it.
-Each menu has `label` and `items`; each item has `text` and `message`, which is
-shown in the status line when the window has one. The control fields are:
+Each menu has `label` and `items`. A leaf item has `text` and `message`, which is
+shown in the status line when the window has one. A leaf may also set `action`
+to `{ "file", "function" }`, the same shape as a control action, and that
+function runs when the item is chosen. An item may set `items` instead of
+`message` to open a submenu. Leaf items that share a `group` are one radio
+choice. `dom.setMenuChoice(group, text)` selects a choice without running its
+action. The control fields are:
 
 | Type | Fields |
 | --- | --- |
 | `label` | `text` |
-| `button` | `text`, `clickedText` |
+| `button` | `text`, `clickedText`, optional `icon` (`add`, `apply`, `assets`, `back`, `delete`, `design`, `down`, `edit`, `embed`, `import`, `open`, `preview`, `save`, `script`, or `up`). An icon replaces the label. `text` stays the accessible name and the tooltip |
 | `comboBox`, `radioGroup`, `list` | `label`, `options`, `selectedIndex` |
-| `textField` | `label`, `value`, optional `placeholder`, optional `password`, optional `autocomplete` (passed to the browser on web). A password field shows `hidden` in the status line, when that line is shown, instead of the typed text. A button beside a password field shows or hides the characters, using an eye icon when the platform can show one |
-| `textArea` | `label`, `value` |
+| `textField` | optional `label`, `value`, optional `placeholder`, optional `password`, optional `autocomplete` (passed to the browser on web). Omitting `label` draws the field with no caption, and the status line uses the control id. A password field shows `hidden` in the status line, when that line is shown, instead of the typed text. A button beside a password field shows or hides the characters, using an eye icon when the platform can show one |
+| `textArea` | `label`, `value`, optional `highlight` (`javascript`), optional `readOnly`, optional `followEnd` |
 | `checkbox` | `label`, `checked` |
 | `slider` | `label`, `min`, `max`, `value` |
 | `scrollPanel` | `label`, `height`, `children` (nested controls) |
 | `panel` | `children` (nested controls). A panel is a page. Add a `label` control first to show a heading. Panels may be left out of `window.layout.children` and mounted later |
-| `group` | `children` (nested controls), optional `layout` (`type` `vertical` or `horizontal`, optional `spread`, optional `media`; defaults to vertical). `spread` defaults to `true`. An unlabeled container for arranging controls |
+| `group` | `children` (nested controls), optional `layout` (`type` `vertical` or `horizontal`, optional `spread`, optional `align`, optional `media`; defaults to vertical). `spread` defaults to `true`. `align` is `start`, `center`, or `end` and defaults to `center`. An unlabeled container for arranging controls |
+| `image` | No required fields. `dom.setImage(id, data)` shows a JPEG, PNG, or GIF. `data` is base64, or a `data:` URL, and `""` clears the picture |
 
 Any control may set `center` to `true` to center it horizontally in its parent.
 Optional `width` and `height` accept positive integer layout units or percentage
@@ -117,6 +146,15 @@ For `scrollPanel`, `height` continues to size the scrollable viewport.
 For a list, `height` sizes that same scrolling viewport, so `100%` fills the
 height available in its parent. On Android the window scrolls as well, and a
 drag that starts on the list scrolls the list when it has more rows.
+A text area with a `height` uses that same viewport. `100%` fills the height
+left in its parent after the controls above it. Set `highlight` to `javascript`
+to color keywords, strings, comments, and numbers in a monospace font. Enter
+keeps the line's indent and adds a level after `{`, `(`, or `[`. A `}`, `]`,
+or `)` typed on a blank line, along with Tab, Shift+Tab, and Backspace, moves
+by one indent. The indent is two spaces unless the text already uses tabs or a
+wider run of spaces. The first syntax error is underlined and described under
+the editor. The value stays plain text. `readOnly` set to `true` keeps the text from being edited.
+`followEnd` set to `true` scrolls to the end when the value changes.
 
 Controls can define JavaScript handlers by event. Script paths are relative to
 the application entry file's directory (the project directory here):
@@ -133,7 +171,7 @@ Every platform evaluates action scripts in one shared JavaScript global.
 JavaScript that no action names goes in the optional top-level `scripts` array.
 Those files are evaluated in that same global before action scripts, and they
 do not need to define a handler. A script can define an object whose methods
-later files call. Each path is relative to the `.json` file that lists it.
+later files call. Each path is relative to the `.mfproj` or `.ui` file that lists it.
 Included files may list `scripts` as well. Those lists are joined in include
 order, the including file's scripts follow, and a repeated path is evaluated
 once.
@@ -141,6 +179,56 @@ once.
 ```json
 "scripts": ["mainWindow.js"]
 ```
+
+The application entry file decides which native components are built.
+`components` is an array of names: `accelerometer`, `ads`, `crypto`, `file`,
+`graphics`, `http`, `oauth`, `sound`, and `workspace`. Each listed name is compiled into that platform's application, and
+the host installs the matching object on `api`. A name that is left out is not
+linked or copied, and the script does not see that object. `api.encrypt` and
+`api.decrypt` are installed with `crypto`. `accelerometer` and `ads` are built
+for Android and web. Linux and Windows accept those names and leave
+`api.accelerometer` and `api.ads` unset. Included JSON
+files cannot list `components`. Omitting the array builds none of these
+components. When the entry lists `oauth`, Linux, Windows, and a web page on
+localhost finish Google sign-in through a loopback address. Android returns
+through the application.
+
+```json
+"components": ["http", "sound"]
+```
+
+When the entry lists `graphics`, the host adds a `graphics` control and
+`api.graphics`. Place the control with the same `width`, `height`, and
+`aspectRatio` as any other control. From `api.onReady`, call
+`api.graphics.view(id)` with that control's id. The call returns a stage that
+keeps the scene. `stage.sprite`, `stage.mesh`, `stage.camera`, `stage.set`,
+`stage.remove`, `stage.onFrame`, and `stage.onPointer` update the scene, and
+the host draws it. `onFrame` receives `{ time, width, height }` in seconds and
+layout pixels. `onPointer` receives `{ type, x, y, pointerId }` in the
+surface's layout pixels. `type` is `down`, `move`, or `up`. Flat drawing uses
+the top-left corner as the origin and points y down. A sprite's `x` and `y`
+are its anchor, which defaults to the center, and rotation is degrees
+clockwise. Solid drawing is right-handed with y up. Mesh positions and the
+camera are world units, and rotations are degrees. The only mesh shape is
+`box`. Colors are `#RRGGBB` or `#RRGGBBAA`. The control's `backgroundColor`
+clears the surface, or `#101418` when that color is omitted. Layout pixels and
+the framebuffer's physical pixels can differ. If the GPU cannot be created,
+the control stays blank and `api.graphics` throws. A sprite is a colored
+rectangle, or a circle when `circle` is true. `image` is an optional path,
+relative to the project, of a JPEG, PNG, or GIF file listed in `resources`.
+The image fills the sprite rectangle and is multiplied by the sprite color.
+Omitting `image` keeps the flat color. The other material is one lit mesh.
+A graphics control can name a starting picture with `scene`. The path is
+relative to the project. The first `api.graphics.view(id)` reads that file
+before it returns. A `.scene` file is JSON. `objects` lists the placed parts.
+Each part has an `id` and a `component` path relative to the scene file. A
+`.component` file is JSON with `kind` set to `sprite` or `mesh`, plus the
+fields those calls accept. Fields on the scene part replace the same fields
+from the component. `camera` is optional and uses the same fields as
+`stage.camera`. An empty scene is legal, and a missing camera leaves the
+default camera. `stage.get(id)` returns the placed part, including `kind`,
+position, size, rotation, `circle`, `color`, and `image`. Motion and pointer
+behavior stay in the script.
 
 Scripts also have global `dom` and `api` objects. `dom` is access to UI
 elements: `getText`/`setText`, `getValue`/`setValue`, `getChecked`/`setChecked`,
@@ -154,16 +242,32 @@ strings and may be empty. `selectedIndex` is optional; it defaults to `0`, or to
 no selection when the list is empty. `dom.getSelectedIndex(id)` returns the
 selected list or combo box index, or `-1` when nothing is selected.
 `dom.setVisible(id, visible)` changes whether a rendered control is shown.
-`dom.setBackground(id, color)` and `dom.setForeground(id, color)` change a rendered control's colors. `color` is `#RRGGBB`, or `""` to restore the color applied when the control was drawn. Any other value throws.
+`dom.setBackground(id, color)` and `dom.setForeground(id, color)` change a rendered control's colors. `color` is `#RRGGBB`, or `""` to restore the color applied when the control was drawn. Any other value throws. `dom.setImage(id, data)` sets the picture on an `image` control. `data` is base64 or a `data:` URL of a JPEG, PNG, or GIF, and `""` clears it. Any other value throws `image must be a JPEG, PNG, or GIF file.` A control that is not an image throws.
 `api` is the host object for native code. `api.platform()` returns `linux`, `windows`,
-`android`, or `web`. `api.onKey(handler)` receives keyboard events as `{ type: "key", key }` after the window is up. `key` is `0`–`9` (the number pad uses the same names), `ArrowLeft`, `ArrowRight`, `ArrowUp`, `ArrowDown`, `Backspace`, `Delete`, `Escape`, or `a`–`z`. Keys are not delivered while a text field, text area, or combo box has focus, and Ctrl, Alt, and Super are ignored. The host consumes a key only when a handler returns `true`. `api.sound.play(name)` plays a short synthesized sound. The names are `tap`, `place`, `conflict`, `clear`, `solved`, `new`, and `denied`. An unknown name throws. If the device cannot play audio, the call stays silent.
-`api.http` sends requests with `get`, `post`, `put`,
+`android`, or `web`. `api.onKey(handler)` receives keyboard events as `{ type: "key", key }` after the window is up. `key` is `0`–`9` (the number pad uses the same names), `ArrowLeft`, `ArrowRight`, `ArrowUp`, `ArrowDown`, `Backspace`, `Delete`, `Escape`, or `a`–`z`. A Ctrl combination uses that same name with a `ctrl+` prefix, or `ctrl+shift+` when Shift is also held, for example `ctrl+s`. Ctrl combinations are delivered even while a text field, text area, or combo box has focus. Other keys are not delivered while one of those controls has focus. Alt and Super are ignored, including when Ctrl is held. The host consumes a key only when a handler returns `true`. When the entry lists `sound`, `api.sound.play(name)` plays a short synthesized sound. The names are `tap`, `place`, `conflict`, `clear`, `solved`, `new`, and `denied`. A name that ends in `.wav` plays that embedded WAV from `resources` instead. An unknown name throws. A missing clip throws the embedded-resource error. If the device cannot play audio, the call stays silent.
+When the entry lists `accelerometer`, Android and web install
+`api.accelerometer`. `api.accelerometer.reading()` returns a new object
+`{ x, y, z, available }`. The numbers are meters per second squared and include
+gravity. `x` is positive toward the right edge of the screen, `y` is positive
+toward the top of the screen, and `z` is positive out of the screen toward the
+user. `available` is false until a real sample arrives, and it stays false when
+the device has no sensor or the browser does not deliver motion. A script checks
+for the object before it calls `reading`, so Linux and Windows never touch it.
+When the entry lists `ads`, Android and web install `api.ads`. `api.ads.banner()`
+anchors one banner to the bottom of the window. Call it from `api.onReady`,
+after checking `api.platform()`, so Linux and Windows never touch the object.
+The entry's `ads` object supplies the units. `ads.android.appId` and
+`ads.android.banner` are the AdMob app id and banner unit. `ads.web.unit`,
+`ads.web.width`, and `ads.web.height` are the Google Publisher Tag slot.
+A second call throws. Replace the sample ids before publishing. Personalized
+ads in the EEA, the UK, and Switzerland still need a consent prompt.
+When the entry lists `http`, `api.http` sends requests with `get`, `post`, `put`,
 `patch`, `delete`, `head`, `options`, and `request(method, url, options)`. Each
 call returns a thenable. The options object is optional and accepts `headers`,
 `body`, and `timeout` (milliseconds, default 30000). A resolved response is
 `{ ok, status, statusText, headers, body, url }`. HTTP error statuses resolve;
 transport and validation failures reject with a string. Only absolute `http`
-and `https` URLs are accepted. `api.file` provides cross-platform file access.
+and `https` URLs are accepted. When the entry lists `file`, `api.file` provides cross-platform file access.
 Interactive methods show native file pickers: `api.file.open(options)` resolves to
 `{ ok, canceled, name, content, path, handle }`, while `api.file.save(options)`
 and `api.file.saveAs(options)` resolve to `{ ok, canceled, name, path, handle }`.
@@ -172,20 +276,49 @@ to file upload and download elements. `api.file.storage` (also aliased on
 `api.file`) provides sandboxed storage without user dialogs: `read(path)`,
 `write(path, content)`, `delete(path)`, `exists(path)`, and `list(path)`.
 Storage is scoped to application data on native platforms and to the Origin
-Private File System (OPFS) with localStorage fallback on the web. `api.crypto`
+Private File System (OPFS) with localStorage fallback on the web. When the entry
+lists `workspace`, `api.workspace` reads and writes projects. Every call returns
+a thenable. `projects()` resolves to sorted absolute project-directory paths.
+On desktop and web, projects can be opened from any directory; the entry file
+is named after its directory, for example
+`<project-path>/<directory-name>.mfproj`. `list(project,
+path)` resolves to objects `{ name, directory, size }`; `size` is `0` for a
+directory, and names that start with a dot are skipped. `read(project, path)`
+resolves to UTF-8 text. `write(project, path, text)` creates parent directories
+and resolves to `{ ok, path }`. `readBytes(project, path)` and
+`writeBytes(project, path, data)` use base64. `remove(project, path)` deletes a
+file or an empty directory and rejects a directory that still has entries.
+`create(name)` creates a project under `MARINO_APPS`. `importFile(project,
+directory)` copies one picked PNG, JPEG, GIF, WAV, JS, JSON, MFPROJ, or UI file
+into that directory and rejects an existing file. `build(project, platform)`
+and `run(project, platform)` take a project directory path and build for
+`linux`, `windows`, `android`, or `web`, resolving to
+`{ ok, project, platform, output }`. The `MARINO_FRAMEWORK_HOME` environment
+variable locates the framework scripts; the build directory remains inside the
+project. A missing framework, unknown platform, or build already in progress
+rejects. `run` launches only after a successful build. `stop(project, platform)`
+ends the detached launch. `build` and `run` accept an optional output callback.
+Paths stay inside the selected project, and files larger than 8 MB are
+rejected. The default project directory is `~/code/marino_apps`; set
+`MARINO_APPS` to override it. Android stores projects in the app's private
+storage. When the entry lists `crypto`, `api.crypto`
 (also aliased as `api.encrypt` and `api.decrypt`) provides standard AES-256-GCM
 encryption with PBKDF2-HMAC-SHA256 key derivation across all platforms.
 `api.messageBox(title, message)` shows a native message box with an OK button.
 On the web this is a modal popup. One argument is the message, titled "Message".
+`api.quit()` closes the application window. Linux and Windows follow the window
+close button, including writing the saved window geometry. Android finishes the
+activity. On the web it asks the browser to close the page.
 The event includes
 `type`, `targetId`, `text`, `value`, and `checked`. Supported events are
 `click` on buttons, `change` on combo boxes, checkboxes, radio groups, and
 lists, and `input` on text fields, text areas, and sliders.
+Choosing a list row that is already selected runs `change` again.
 Text fields also support the `enter` event when the user presses Enter.
 `api.onReady(handler)` runs `handler` once the window's startup controls are on
 screen. A call made after that runs `handler` immediately.
 
-## Projects
+## Platforms
 
 - **Linux / Wayland:** GTK 4 with JSON-GLib. GTK uses Wayland automatically in a
   Wayland session (and can also run under X11).
@@ -194,65 +327,43 @@ screen. A call made after that runs `handler` immediately.
 - **Web:** HTML, CSS, and JavaScript. The build writes the project files into
   the web output as an obfuscated payload, which the page decodes in memory.
 
-`apps/example/` contains the interactive controls demo.
-`apps/helloworld/` contains a fullscreen, centered Hello World app.
-`apps/sudoku/` contains Sudoku. Choose Easy, Medium, or Hard, then New game.
-The grid is buttons: plain digits are given, parentheses are entered,
-brackets mark the selected cell, and an asterisk marks a conflict. Colors mark
-the selection, its row, column, and box, matching digits, and conflicts.
-Digit keys, arrows, Backspace, and Delete play the grid, and sounds mark each
-move.
-`apps/keyviper/` contains Key Viper, a password manager. It stores an encrypted
-vault in the user's own Google Drive. Connect Google Drive opens the system
-browser, signs in with OAuth 2.0 authorization code and PKCE, and requests only
-the `drive.file` scope. Linux, Windows, and a page on localhost return through
-a loopback address. Android returns through the app. Choose existing vault opens Google's file picker and then the password screen for that file. Create new vault makes a visible My Drive folder named
-`Password Manager` and, once a master password is set, the encrypted file
-`passwords.keyviper`. Google never receives the password or the encryption keys. The
-user does not create a Cloud project or paste a client id. A cold start with a
-saved vault downloads that file and opens its password screen. When no vault is selected, the Drive panel stays up so an existing file can be chosen. Google
-Drive on the password screen returns to the Drive panel and stays there. Sign
-out clears the tokens and leaves the folder and file in Drive. Before a Drive
-vault is replaced, Key Viper copies the previous file to `passwords.keyviper.bak` in
-that same folder. Restore Backup puts that copy back and keeps the replaced
-bytes as the new `.bak`, so a bad restore can be undone. If the Drive copy
-changed after the vault was opened, the upload is refused and the Drive file
-is left unchanged. The vault opens only with the correct password. A wrong
-password or a damaged file shows a message box. A new vault password, and a
-replacement password for a vault that is already open, must be at least 14
-characters and include a letter, a number, and a special character. Key Viper
-shows a message box listing each rule the password failed. After it opens,
-that panel is removed and the entries panel lists the saved records. Lock
-Vault returns to that password screen and clears the open password and records
-from memory. Change password, beside Lock Vault, opens a panel where the new
-password is entered twice and then saved into the same file. Adding, editing,
-or deleting an entry saves the vault automatically. `drive.file` can see files
-this application created. Renaming or moving `passwords.keyviper` still syncs through
-the saved file id. A file deleted in Drive is not recreated until a new vault
-is saved, and a folder made by hand with the same name is not reused.
-
 ## Run
 
-A project is a directory under `apps/` whose entry file is
-`apps/<project>/<project>.json`. Choose the platform and project from the
-repository root. Nothing under `platform/` needs to change.
+A project may live anywhere. Its directory basename must match its entry file:
+`<project-path>/<basename>.mfproj`. By default, Studio lists projects under
+`~/code/marino_apps`; set `MARINO_APPS` to change that list. Build and run scripts
+find the framework using `MARINO_FRAMEWORK_HOME`, or use their own location.
 
 ```sh
-./build.sh linux example
-./build.sh windows helloworld
-./build.sh android example
-./build.sh web helloworld
+./bin/marino_build linux "$HOME/code/marino_apps/<project>"
+./bin/marino_build windows "$HOME/code/marino_apps/<project>"
+./bin/marino_build android "$HOME/code/marino_apps/<project>"
+./bin/marino_build web "$HOME/code/marino_apps/<project>"
 ```
 
-Omit either argument to be prompted. The prompt lists the projects it finds.
+Omit either argument to be prompted. Project paths may contain spaces.
 Converting `application.icon` requires Pillow for the Python used by the build.
-On Windows, use `build.bat` the same way, for example
-`build.bat windows helloworld`.
-Each build is written to `build/<project>/<platform>/`, so projects stay
-separate. The web option serves the built directory at `http://127.0.0.1:8080/`.
-Set `PORT` to use another port. Serve an existing web build again with
-`node platform/web/server.js build/<project>/web`. Run `./clean.sh` or
-`clean.bat` to remove generated build directories.
+On Windows, use `bin\marino_build.bat` the same way, for example
+`bin\marino_build.bat windows "%USERPROFILE%\code\marino_apps\<project>"`.
+Each build is written to `<project-path>/build/<platform>/`, inside its project,
+so projects stay separate. A web build writes that directory and returns.
+`./bin/marino_build web "$HOME/code/marino_apps/<project>" --no-serve`
+and `bin\marino_build.bat web "%USERPROFILE%\code\marino_apps\<project>" --no-serve`
+do the same; the extra argument is accepted so older commands keep working.
+`./bin/marino_run <platform> <project-path>` launches the existing build.
+`./bin/marino_run <platform> <project-path> --detach` and
+`bin\marino_run.bat <platform> <project-path> --detach`
+start it and return. Detach stops the previous launch of that project and
+platform. The web launch serves `http://127.0.0.1:8080/` unless `PORT` is set,
+and tries to open that address in a browser. Set `PORT` to use another port.
+`./bin/marino_run <platform> <project-path> --stop` and
+`bin\marino_run.bat <platform> <project-path> --stop`
+end that detached launch and return. Web stops the server. Android force-stops
+the app. If nothing is running, the script says so and returns.
+Serve an existing web build again with `./bin/marino_run web <project-path>` or
+`node platform/web/server.js "$HOME/code/marino_apps/<project>/build/web"`.
+Run `./bin/marino_clean` or `bin\marino_clean.bat` to remove generated build
+directories under `MARINO_APPS` and the framework repository.
 
 ### Linux (Wayland)
 
@@ -261,22 +372,24 @@ Install GTK 4, JSON-GLib, JavaScriptCoreGTK, and libsoup development packages
 `libjavascriptcoregtk-4.1-dev`, and `libsoup-3.0-dev` on Debian/Ubuntu), then:
 
 ```sh
-./build.sh linux example
-./build/example/linux/example
+./bin/marino_build linux "$HOME/code/marino_apps/<project>"
+"$HOME/code/marino_apps/<project>/build/linux/<project>"
 ```
 
 ### Windows
 
-Install the .NET 8 SDK, then run `build.bat windows example`. The executable
-is named after the project under `build/example/windows/`.
+Install the .NET 8 SDK, then run `bin\marino_build.bat windows <project-path>`. The
+executable is named after the project under `<project-path>/build/windows/`.
 
 ### Android
 
 Install the Android SDK, a compatible JDK, and Gradle, then run
-`./build.sh android example`. Install the resulting APK from
-`build/example/android/` on a device or emulator.
+`./bin/marino_build android <project-path>`. Install the resulting APK from
+`<project-path>/build/android/` on a device or emulator.
 
 ### Web
 
-Install Node.js 18 or newer, then run `./build.sh web example`. The page loads
-the payload in `build/example/web/` and does not take a project argument.
+Install Node.js 18 or newer, then run `./bin/marino_build web <project-path>` and
+`./bin/marino_run web <project-path>`. The page loads the payload in
+`<project-path>/build/web`.
+Run serves that directory and tries to open it in a browser.

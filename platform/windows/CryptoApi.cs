@@ -5,7 +5,7 @@ using Jint;
 using Jint.Native;
 using Jint.Runtime;
 
-namespace Allwhither.Windows;
+namespace Marino.Windows;
 
 public sealed class CryptoApi
 {

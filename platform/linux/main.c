@@ -2,22 +2,23 @@
 #include "action_runtime.h"
 #include "menu_renderer.h"
 #include "ui_config.h"
-#include "allwhither_icon.h"
+#include "marino_icon.h"
 #include "application_desktop.h"
 #include "embedded_resources.h"
 #include "window_icon.h"
+#include "window_geometry.h"
 
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef ALLWHITHER_PROJECT_NAME
-#define ALLWHITHER_PROJECT_NAME "example"
+#ifndef MARINO_PROJECT_NAME
+#error MARINO_PROJECT_NAME is set from -DMARINO_PROJECT.
 #endif
 
 static void
 splash_clear_timer(GtkWidget *splash)
 {
-    gpointer timer = g_object_steal_data(G_OBJECT(splash), "allwhither-splash-timer");
+    gpointer timer = g_object_steal_data(G_OBJECT(splash), "marino-splash-timer");
     if (timer != NULL) {
         g_source_remove(GPOINTER_TO_UINT(timer));
     }
@@ -34,7 +35,7 @@ static gboolean
 dismiss_splash(gpointer user_data)
 {
     GtkWidget *splash = user_data;
-    g_object_set_data(G_OBJECT(splash), "allwhither-splash-timer", NULL);
+    g_object_set_data(G_OBJECT(splash), "marino-splash-timer", NULL);
     GtkWidget *overlay = gtk_widget_get_parent(splash);
     if (GTK_IS_OVERLAY(overlay)) {
         GtkWidget *content = gtk_overlay_get_child(GTK_OVERLAY(overlay));
@@ -87,7 +88,7 @@ install_splash(GtkWindow *window, GtkWidget *content, JsonObject *root,
     char *trimmed = g_strstrip(g_strdup(image));
     GError *error = NULL;
     gsize length = 0;
-    char *bytes = allwhither_resource_read(trimmed, &length, &error);
+    char *bytes = marino_resource_read(trimmed, &length, &error);
     g_free(trimmed);
     if (bytes == NULL) {
         g_printerr("Could not load the splash image: %s\n", error->message);
@@ -128,7 +129,7 @@ install_splash(GtkWindow *window, GtkWidget *content, JsonObject *root,
     control_renderer_style_widget(picture, background, NULL);
 
     guint timer = g_timeout_add(duration, dismiss_splash, cover);
-    g_object_set_data(G_OBJECT(cover), "allwhither-splash-timer", GUINT_TO_POINTER(timer));
+    g_object_set_data(G_OBJECT(cover), "marino-splash-timer", GUINT_TO_POINTER(timer));
     g_signal_connect(cover, "destroy", G_CALLBACK(on_splash_destroy), NULL);
     return TRUE;
 }
@@ -147,7 +148,7 @@ static void
 on_activate(GtkApplication *application, gpointer user_data)
 {
     (void)user_data;
-    const char *config_path = ALLWHITHER_PROJECT_NAME ".json";
+    const char *config_path = MARINO_PROJECT_NAME ".mfproj";
     GError *error = NULL;
     JsonObject *root = ui_config_load(config_path, &error);
     if (root == NULL) {
@@ -202,6 +203,14 @@ on_activate(GtkApplication *application, gpointer user_data)
     if (window_foreground == NULL && window_background != NULL) {
         window_foreground = control_renderer_contrast_foreground(window_background);
     }
+    if (window_background != NULL &&
+        g_str_equal(control_renderer_contrast_foreground(window_background), "#FFFFFF")) {
+        GtkSettings *settings = gtk_settings_get_default();
+        if (settings != NULL) {
+            g_object_set(settings, "gtk-interface-color-scheme",
+                         GTK_INTERFACE_COLOR_SCHEME_DARK, NULL);
+        }
+    }
     if (fullscreen) {
         gtk_window_fullscreen(GTK_WINDOW(window));
     }
@@ -211,13 +220,14 @@ on_activate(GtkApplication *application, gpointer user_data)
     if (show_status) {
         status = gtk_label_new("Ready");
         gtk_widget_set_halign(status, GTK_ALIGN_START);
+        gtk_label_set_ellipsize(GTK_LABEL(status), PANGO_ELLIPSIZE_END);
     }
     JsonArray *scripts = NULL;
     if (json_object_has_member(root, "scripts") &&
         JSON_NODE_HOLDS_ARRAY(json_object_get_member(root, "scripts"))) {
         scripts = json_node_get_array(json_object_get_member(root, "scripts"));
     }
-    ActionRuntime *runtime = action_runtime_new(controls, scripts, status, &error);
+    ActionRuntime *runtime = action_runtime_new(controls, scripts, menus, status, &error);
     if (runtime == NULL) {
         g_printerr("Could not load JavaScript actions: %s\n", error->message);
         g_clear_error(&error);
@@ -225,12 +235,12 @@ on_activate(GtkApplication *application, gpointer user_data)
         g_application_quit(G_APPLICATION(application));
         return;
     }
-    g_object_set_data_full(G_OBJECT(window), "allwhither-action-runtime",
+    g_object_set_data_full(G_OBJECT(window), "marino-action-runtime",
                            runtime, action_runtime_free);
     action_runtime_set_window(runtime, GTK_WINDOW(window));
     GtkWidget *menu_bar = NULL;
     if (!fullscreen_center && json_array_get_length(menus) > 0) {
-        menu_bar = menu_renderer_create(application, menus, status);
+        menu_bar = menu_renderer_create(application, menus, status, runtime);
         gtk_box_append(GTK_BOX(root_box), menu_bar);
     }
     if (window_background != NULL || window_foreground != NULL) {
@@ -289,6 +299,9 @@ on_activate(GtkApplication *application, gpointer user_data)
     control_renderer_update_layouts(width);
     gtk_widget_add_tick_callback(window, on_window_tick, NULL, NULL);
     window_icon_install(GTK_WINDOW(window));
+    if (!fullscreen) {
+        window_geometry_attach(GTK_WINDOW(window), MARINO_PROJECT_NAME, width, height);
+    }
     gtk_window_present(GTK_WINDOW(window));
     control_renderer_use_pointing_hand_on_windows();
     json_object_unref(root);
@@ -315,7 +328,7 @@ on_command_line(GApplication *application, GApplicationCommandLine *command_line
     }
     if (oauth_uri != NULL && windows != NULL) {
         ActionRuntime *runtime = g_object_get_data(
-            G_OBJECT(windows->data), "allwhither-action-runtime");
+            G_OBJECT(windows->data), "marino-action-runtime");
         action_runtime_deliver_oauth(runtime, oauth_uri);
     }
     g_strfreev(argv);
@@ -344,10 +357,10 @@ int
 main(int argc, char **argv)
 {
     use_host_tls_backend();
-    g_set_application_name(allwhither_application_description);
+    g_set_application_name(marino_application_description);
     application_desktop_publish();
     GtkApplication *application = gtk_application_new(
-        allwhither_application_id,
+        marino_application_id,
         G_APPLICATION_DEFAULT_FLAGS | G_APPLICATION_HANDLES_COMMAND_LINE);
     g_signal_connect(application, "activate", G_CALLBACK(on_activate), NULL);
     g_signal_connect(application, "command-line", G_CALLBACK(on_command_line), NULL);

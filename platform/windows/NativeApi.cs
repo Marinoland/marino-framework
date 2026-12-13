@@ -4,7 +4,7 @@ using Jint.Native;
 using Jint.Native.Function;
 using Jint.Runtime;
 
-namespace Allwhither.Windows;
+namespace Marino.Windows;
 
 public sealed class NativeApi
 {
@@ -12,21 +12,53 @@ public sealed class NativeApi
     private readonly List<JsValue> readyHandlers = new();
     private bool readyNotified;
 
+#if MARINO_CAP_HTTP
     public HttpClientApi http { get; }
+#endif
+#if MARINO_CAP_FILE
     public FileApi file { get; }
+#endif
+#if MARINO_CAP_CRYPTO
     public CryptoApi crypto { get; }
+#endif
+#if MARINO_CAP_OAUTH
     public OauthApi oauth { get; }
+#endif
+#if MARINO_CAP_SOUND
     public SoundApi sound { get; }
+#endif
+#if MARINO_CAP_GRAPHICS
+    public GraphicsApi graphics { get; }
+#endif
+#if MARINO_CAP_WORKSPACE
+    public WorkspaceApi workspace { get; }
+#endif
     internal List<JsValue> KeyHandlers { get; } = new();
 
     public NativeApi(Engine engine)
     {
         this.engine = engine;
+#if MARINO_CAP_HTTP
         http = new HttpClientApi(engine);
+#endif
+#if MARINO_CAP_FILE
         file = new FileApi(engine);
+#endif
+#if MARINO_CAP_CRYPTO
         crypto = new CryptoApi(engine);
+#endif
+#if MARINO_CAP_OAUTH
         oauth = new OauthApi(engine);
+#endif
+#if MARINO_CAP_SOUND
         sound = new SoundApi();
+#endif
+#if MARINO_CAP_GRAPHICS
+        graphics = new GraphicsApi(engine);
+#endif
+#if MARINO_CAP_WORKSPACE
+        workspace = new WorkspaceApi(engine);
+#endif
     }
 
     public void onKey(JsValue handler)
@@ -77,10 +109,35 @@ public sealed class NativeApi
         }
     }
 
+#if MARINO_CAP_CRYPTO
     public CryptoThenable encrypt(JsValue plaintext, JsValue password) => crypto.encrypt(plaintext, password);
     public CryptoThenable decrypt(JsValue ciphertext, JsValue password) => crypto.decrypt(ciphertext, password);
+#endif
 
     public string platform() => "windows";
+
+    private Form? window;
+
+    internal void AttachWindow(Form form) => window = form;
+
+    public void quit()
+    {
+        Form? form = window;
+        if (form == null || form.IsDisposed)
+        {
+            Application.Exit();
+            return;
+        }
+        if (!form.IsHandleCreated)
+        {
+            form.Close();
+            return;
+        }
+        form.BeginInvoke(new Action(() =>
+        {
+            if (!form.IsDisposed) form.Close();
+        }));
+    }
 
     public void setBusy(JsValue message)
     {
@@ -137,7 +194,7 @@ public sealed class NativeApi
         {
             busyPanel = new Panel
             {
-                Tag = "allwhither-server-busy",
+                Tag = "marino-server-busy",
                 BackColor = Color.FromArgb(12, 18, 30),
                 Visible = false
             };
@@ -164,7 +221,7 @@ public sealed class NativeApi
         {
             busyPanel.Visible = false;
             bool splashVisible = form.Controls.Cast<Control>().Any(control =>
-                Equals(control.Tag, "allwhither-splash") && control.Visible);
+                Equals(control.Tag, "marino-splash") && control.Visible);
             if (!splashVisible)
             {
                 foreach (Control control in form.Controls)

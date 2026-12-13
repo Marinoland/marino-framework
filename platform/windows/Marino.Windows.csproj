@@ -1,0 +1,108 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PythonExe Condition="'$(PythonExe)' == '' And $([MSBuild]::IsOSPlatform('Windows'))">python</PythonExe>
+    <PythonExe Condition="'$(PythonExe)' == ''">python3</PythonExe>
+  </PropertyGroup>
+  <PropertyGroup>
+    <AssemblyName>$(MarinoProject)</AssemblyName>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Jint" Version="4.2.0" />
+    <MarinoProjectFiles Include="$(MarinoProjectDir)/**/*.mfproj"
+                        Exclude="$(MarinoProjectDir)/build/**" />
+    <MarinoProjectFiles Include="$(MarinoProjectDir)/**/*.ui"
+                        Exclude="$(MarinoProjectDir)/build/**" />
+    <MarinoProjectFiles Include="$(MarinoProjectDir)/**/*.json"
+                        Exclude="$(MarinoProjectDir)/build/**" />
+    <MarinoProjectFiles Include="$(MarinoProjectDir)/**/*.js"
+                        Exclude="$(MarinoProjectDir)/build/**" />
+    <MarinoProjectFiles Include="$(MarinoProjectDir)/**/*.scene"
+                        Exclude="$(MarinoProjectDir)/build/**" />
+    <MarinoProjectFiles Include="$(MarinoProjectDir)/**/*.component"
+                        Exclude="$(MarinoProjectDir)/build/**" />
+    <MarinoProjectFiles Include="$(MarinoProjectDir)/**/*.jpg"
+                        Exclude="$(MarinoProjectDir)/build/**" />
+    <MarinoProjectFiles Include="$(MarinoProjectDir)/**/*.jpeg"
+                        Exclude="$(MarinoProjectDir)/build/**" />
+    <MarinoProjectFiles Include="$(MarinoProjectDir)/**/*.png"
+                        Exclude="$(MarinoProjectDir)/build/**" />
+    <MarinoProjectFiles Include="$(MarinoProjectDir)/**/*.gif"
+                        Exclude="$(MarinoProjectDir)/build/**" />
+  </ItemGroup>
+  <Target Name="ValidateMarinoProject" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(MarinoProject)' == ''"
+           Text="Pass /p:MarinoProject with the project directory name." />
+    <Error Condition="'$(MarinoProjectDir)' == ''"
+           Text="Pass /p:MarinoProjectDir with the project path." />
+    <Error Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('$(MarinoProject)', '^[A-Za-z0-9][A-Za-z0-9._-]*$')) != 'True'"
+           Text="MarinoProject must be a project directory name." />
+    <Error Condition="!Exists('$(MarinoProjectDir)/$(MarinoProject).mfproj')"
+           Text="Missing $(MarinoProjectDir)/$(MarinoProject).mfproj." />
+  </Target>
+  <Target Name="GenerateEmbeddedResources"
+          BeforeTargets="CoreCompile"
+          Inputs="$(MSBuildThisFileDirectory)../../tools/embed_resources.py;@(MarinoProjectFiles)"
+          Outputs="$(IntermediateOutputPath)EmbeddedResourceData.$(MarinoProject).g.cs">
+    <Exec Command="$(PythonExe) &quot;$(MSBuildThisFileDirectory)../../tools/embed_resources.py&quot; --platform csharp --project-dir &quot;$(MarinoProjectDir)&quot; --output &quot;$(IntermediateOutputPath)EmbeddedResourceData.$(MarinoProject).g.cs&quot;" />
+  </Target>
+  <Target Name="IncludeEmbeddedResources" BeforeTargets="CoreCompile" DependsOnTargets="GenerateEmbeddedResources">
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)EmbeddedResourceData.$(MarinoProject).g.cs" />
+      <FileWrites Include="$(IntermediateOutputPath)EmbeddedResourceData.$(MarinoProject).g.cs" />
+    </ItemGroup>
+  </Target>
+  <Target Name="GenerateApplicationIcon" BeforeTargets="CoreCompile">
+    <Exec Command="$(PythonExe) &quot;$(MSBuildThisFileDirectory)../../tools/make_icon.py&quot; --platform windows --project-dir &quot;$(MarinoProjectDir)&quot; --output &quot;$(IntermediateOutputPath)app.ico&quot;" />
+    <PropertyGroup>
+      <ApplicationIcon Condition="Exists('$(IntermediateOutputPath)app.ico')">$(IntermediateOutputPath)app.ico</ApplicationIcon>
+    </PropertyGroup>
+  </Target>
+  <Target Name="IncludeApplicationIcon" BeforeTargets="CoreCompile" DependsOnTargets="GenerateApplicationIcon">
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)EmbeddedIcon.g.cs" />
+      <FileWrites Include="$(IntermediateOutputPath)EmbeddedIcon.g.cs" />
+      <FileWrites Include="$(IntermediateOutputPath)app.ico" />
+    </ItemGroup>
+  </Target>
+  <Target Name="ConfigureMarinoCapabilities" BeforeTargets="CoreCompile">
+    <Exec Command="$(PythonExe) &quot;$(MSBuildThisFileDirectory)../../tools/capabilities.py&quot; --project-dir &quot;$(MarinoProjectDir)&quot; --lines &quot;$(IntermediateOutputPath)capabilities.txt&quot;" />
+    <ReadLinesFromFile File="$(IntermediateOutputPath)capabilities.txt">
+      <Output TaskParameter="Lines" ItemName="MarinoCapability" />
+    </ReadLinesFromFile>
+    <PropertyGroup>
+      <MarinoCapabilities>@(MarinoCapability)</MarinoCapabilities>
+      <DefineConstants Condition="$([System.String]::Copy('$(MarinoCapabilities)').Contains('crypto'))">$(DefineConstants);MARINO_CAP_CRYPTO</DefineConstants>
+      <DefineConstants Condition="$([System.String]::Copy('$(MarinoCapabilities)').Contains('file'))">$(DefineConstants);MARINO_CAP_FILE</DefineConstants>
+      <DefineConstants Condition="$([System.String]::Copy('$(MarinoCapabilities)').Contains('http'))">$(DefineConstants);MARINO_CAP_HTTP</DefineConstants>
+      <DefineConstants Condition="$([System.String]::Copy('$(MarinoCapabilities)').Contains('oauth'))">$(DefineConstants);MARINO_CAP_OAUTH</DefineConstants>
+      <DefineConstants Condition="$([System.String]::Copy('$(MarinoCapabilities)').Contains('sound'))">$(DefineConstants);MARINO_CAP_SOUND</DefineConstants>
+      <DefineConstants Condition="$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))">$(DefineConstants);MARINO_CAP_GRAPHICS</DefineConstants>
+      <DefineConstants Condition="$([System.String]::Copy('$(MarinoCapabilities)').Contains('workspace'))">$(DefineConstants);MARINO_CAP_WORKSPACE</DefineConstants>
+    </PropertyGroup>
+    <ItemGroup>
+      <Compile Remove="CryptoApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('crypto'))" />
+      <Compile Remove="FileApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('file'))" />
+      <Compile Remove="HttpClientApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('http'))" />
+      <Compile Remove="OauthApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('oauth'))" />
+      <Compile Remove="SoundApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('sound'))" />
+      <Compile Remove="GraphicsApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
+      <Compile Remove="GraphicsDevice.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
+      <Compile Remove="WorkspaceApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('workspace'))" />
+    </ItemGroup>
+  </Target>
+  <Target Name="RemoveLooseMarinoFiles" AfterTargets="Build">
+    <ItemGroup>
+      <LooseMarinoFiles Include="$(TargetDir)**/*.json"
+                            Exclude="$(TargetDir)**/*.runtimeconfig.json;$(TargetDir)**/*.deps.json" />
+      <LooseMarinoFiles Include="$(TargetDir)**/*.mfproj" />
+      <LooseMarinoFiles Include="$(TargetDir)**/*.ui" />
+    </ItemGroup>
+    <Delete Files="@(LooseMarinoFiles)" />
+    <RemoveDir Directories="$(TargetDir)scripts" />
+  </Target>
+</Project>

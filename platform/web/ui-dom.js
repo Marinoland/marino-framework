@@ -1,4 +1,163 @@
-import { syncPasswordToggle } from "./control-renderer.js";
+import { clampStatus, syncPasswordToggle } from "./control-renderer.js";
+import { configureJavascriptIndent } from "./javascript-highlight.js";
+
+function valueControl(element) {
+  if (element.matches("input,select,textarea")) {
+    return element;
+  }
+  return element.querySelector("input,select,textarea");
+}
+
+function wireNumber(value, fallback) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0 || number > 100000) return fallback;
+  return number;
+}
+
+function parseWireframe(json) {
+  const text = json == null ? "" : String(json).trim();
+  if (text === "") return { width: 800, height: 600, boxes: [] };
+  let root;
+  try {
+    root = JSON.parse(text);
+  } catch {
+    throw new Error("setWireframe requires a JSON picture.");
+  }
+  if (root === null || typeof root !== "object" || Array.isArray(root)) {
+    throw new Error("setWireframe requires a JSON picture.");
+  }
+  if (root.boxes !== undefined && !Array.isArray(root.boxes)) {
+    throw new Error("setWireframe requires a JSON picture.");
+  }
+  const boxes = [];
+  const source = Array.isArray(root.boxes) ? root.boxes : [];
+  for (let index = 0; index < source.length && boxes.length < 400; index += 1) {
+    const box = source[index];
+    if (box === null || typeof box !== "object" || Array.isArray(box)) continue;
+    const x = Number(box.x);
+    const y = Number(box.y);
+    const w = Number(box.w);
+    const h = Number(box.h);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) {
+      continue;
+    }
+    if (w <= 0 || h <= 0 || w > 100000 || h > 100000) continue;
+    boxes.push({
+      x,
+      y,
+      w,
+      h,
+      text: box.text == null ? "" : String(box.text).slice(0, 80),
+      hot: box.hot === true,
+    });
+  }
+  return {
+    width: wireNumber(root.width, 800),
+    height: wireNumber(root.height, 600),
+    boxes,
+  };
+}
+
+function paintWireframe(context, viewWidth, viewHeight, picture) {
+  context.clearRect(0, 0, viewWidth, viewHeight);
+  context.fillStyle = "#f7f9fc";
+  context.fillRect(0, 0, viewWidth, viewHeight);
+  const scale = Math.min(viewWidth / picture.width, viewHeight / picture.height);
+  if (!Number.isFinite(scale) || scale <= 0) return;
+  const originX = (viewWidth - picture.width * scale) / 2;
+  const originY = (viewHeight - picture.height * scale) / 2;
+  context.fillStyle = "#ffffff";
+  context.fillRect(originX, originY, picture.width * scale, picture.height * scale);
+  context.strokeStyle = "#d0d7e2";
+  context.lineWidth = 1;
+  context.strokeRect(originX + 0.5, originY + 0.5, picture.width * scale - 1, picture.height * scale - 1);
+  picture.boxes.forEach((box) => {
+    const rx = Math.round(originX + box.x * scale);
+    const ry = Math.round(originY + box.y * scale);
+    const rw = Math.round(box.w * scale);
+    const rh = Math.round(box.h * scale);
+    if (rw < 2 || rh < 2) return;
+    context.fillStyle = "#ffffff";
+    context.fillRect(rx, ry, rw, rh);
+    context.strokeStyle = box.hot ? "#2a6fdb" : "#6b7c90";
+    context.lineWidth = box.hot ? 2 : 1;
+    context.strokeRect(rx + 0.5, ry + 0.5, rw - 1, rh - 1);
+    if (!box.text || rh < 14) return;
+    context.save();
+    context.beginPath();
+    context.rect(rx + 2, ry + 2, Math.max(0, rw - 4), Math.max(0, rh - 4));
+    context.clip();
+    context.fillStyle = "#1c2430";
+    context.font = `${rh < 18 ? 10 : 12}px sans-serif`;
+    context.textBaseline = "top";
+    const max = Math.max(0, rw - 8);
+    let shown = box.text;
+    while (shown.length > 1 && context.measureText(shown).width > max) {
+      shown = shown.slice(0, -1);
+    }
+    if (shown !== box.text && shown.length > 1) {
+      shown = `${shown.slice(0, -1)}...`;
+    }
+    context.fillText(shown, rx + 4, ry + 4);
+    context.restore();
+  });
+}
+
+function paintWireframeCanvas(canvas) {
+  const picture = canvas.wireframePicture || { width: 800, height: 600, boxes: [] };
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  if (width < 2 || height < 2) return;
+  const ratio = window.devicePixelRatio || 1;
+  const bitmapWidth = Math.max(1, Math.floor(width * ratio));
+  const bitmapHeight = Math.max(1, Math.floor(height * ratio));
+  if (canvas.width !== bitmapWidth || canvas.height !== bitmapHeight) {
+    canvas.width = bitmapWidth;
+    canvas.height = bitmapHeight;
+  }
+  const context = canvas.getContext("2d");
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  paintWireframe(context, width, height, picture);
+}
+
+function watchWireframe(canvas) {
+  if (canvas.wireframeWatch || typeof ResizeObserver !== "function") return;
+  const observer = new ResizeObserver(() => paintWireframeCanvas(canvas));
+  observer.observe(canvas);
+  canvas.wireframeWatch = observer;
+}
+
+function imageObjectUrl(data) {
+  const text = data == null ? "" : String(data).trim();
+  if (text === "") return "";
+  let payload = text;
+  const marker = text.indexOf("base64,");
+  if (text.startsWith("data:") && marker !== -1) {
+    payload = text.slice(marker + 7);
+  }
+  let binary;
+  try {
+    binary = atob(payload.replace(/\s/g, ""));
+  } catch {
+    throw new Error("image must be a JPEG, PNG, or GIF file.");
+  }
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  let mime = "";
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    mime = "image/png";
+  } else if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    mime = "image/jpeg";
+  } else if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
+    mime = "image/gif";
+  }
+  if (!mime) {
+    throw new Error("image must be a JPEG, PNG, or GIF file.");
+  }
+  return URL.createObjectURL(new Blob([bytes], { type: mime }));
+}
 
 export class UiDom {
   constructor(controlDefinitions, statusElement) {
@@ -10,6 +169,26 @@ export class UiDom {
     this.updating = false;
     this.mutatedText = new Set();
     this.actionOpen = false;
+    this.menuGroups = new Map();
+  }
+
+  registerMenuItem(group, text, button) {
+    let items = this.menuGroups.get(group);
+    if (!items) {
+      items = new Map();
+      this.menuGroups.set(group, items);
+    }
+    items.set(text, button);
+  }
+
+  setMenuChoice(group, text) {
+    const items = this.menuGroups.get(group);
+    if (!items || !items.has(text)) return;
+    for (const [label, button] of items) {
+      const checked = label === text;
+      button.classList.toggle("checked", checked);
+      button.setAttribute("aria-checked", checked ? "true" : "false");
+    }
   }
 
   setMount(parent, render) {
@@ -47,6 +226,14 @@ export class UiDom {
     const type = this.definition(id).type;
     const element = this.element(id);
     this.noteText(id);
+    if (type === "button" && this.definition(id).icon) {
+      const button = element.matches("button") ? element : element.querySelector("button");
+      if (button) {
+        button.title = String(text);
+        button.setAttribute("aria-label", String(text));
+      }
+      return;
+    }
     if (type === "label" || type === "button") {
       element.textContent = String(text);
       return;
@@ -79,6 +266,41 @@ export class UiDom {
     throw new Error(`Control '${id}' does not expose writable text.`);
   }
 
+  setImage(id, data) {
+    const definition = this.definition(id);
+    const element = this.element(id);
+    if (definition.type !== "image") {
+      throw new Error(`Control '${id}' does not display an image.`);
+    }
+    const image = element.matches("img") ? element : element.querySelector("img");
+    if (!image) {
+      throw new Error(`Control '${id}' does not display an image.`);
+    }
+    if (image.dataset.objectUrl) {
+      URL.revokeObjectURL(image.dataset.objectUrl);
+      delete image.dataset.objectUrl;
+    }
+    const source = imageObjectUrl(data);
+    if (!source) {
+      image.removeAttribute("src");
+      return;
+    }
+    image.dataset.objectUrl = source;
+    image.src = source;
+  }
+
+  setWireframe(id, json) {
+    const definition = this.definition(id);
+    const element = this.element(id);
+    const canvas = element.matches("canvas") ? element : element.querySelector("canvas.wireframe-surface");
+    if (definition.type !== "wireframe" || !canvas) {
+      throw new Error(`Control '${id}' does not display a wireframe.`);
+    }
+    canvas.wireframePicture = parseWireframe(json);
+    watchWireframe(canvas);
+    paintWireframeCanvas(canvas);
+  }
+
   getValue(id) {
     const definition = this.definition(id);
     const element = this.element(id);
@@ -88,7 +310,7 @@ export class UiDom {
     if (definition.type === "radioGroup") {
       return element.querySelector("input[type=radio]:checked")?.value ?? null;
     }
-    return element.querySelector("input,select,textarea")?.value ?? null;
+    return valueControl(element)?.value ?? null;
   }
 
   setValue(id, value) {
@@ -106,15 +328,49 @@ export class UiDom {
       option.checked = true;
       return;
     }
-    const input = element.querySelector("input,select,textarea");
+    const input = valueControl(element);
     if (!input) {
       throw new Error(`Control '${id}' does not expose a value.`);
     }
     input.value = String(value);
+    if (typeof input.refreshHighlight === "function") input.refreshHighlight();
+    if (definition.followEnd === true) {
+      input.scrollTop = input.scrollHeight;
+    }
     if (input.type === "range") {
       const output = element.querySelector("output");
       if (output) output.value = input.value;
     }
+  }
+
+  reviseText(id, value) {
+    const definition = this.definition(id);
+    if (definition.type !== "textArea" && definition.type !== "textField") {
+      this.setValue(id, value);
+      return;
+    }
+    const input = valueControl(this.element(id));
+    if (!input) {
+      throw new Error(`Control '${id}' does not expose a value.`);
+    }
+    const next = value == null ? "" : String(value);
+    if (input.value === next) return;
+    const start = Number.isInteger(input.selectionStart) ? input.selectionStart : 0;
+    const end = Number.isInteger(input.selectionEnd) ? input.selectionEnd : start;
+    const top = input.scrollTop || 0;
+    const left = input.scrollLeft || 0;
+    input.value = next;
+    const length = input.value.length;
+    const caret = Math.max(0, Math.min(start, length));
+    const bound = Math.max(0, Math.min(end, length));
+    if (typeof input.setSelectionRange === "function") {
+      input.setSelectionRange(Math.min(caret, bound), Math.max(caret, bound));
+    }
+    input.scrollTop = top;
+    input.scrollLeft = left;
+    if (typeof input.refreshHighlight === "function") input.refreshHighlight();
+    input.scrollTop = top;
+    input.scrollLeft = left;
   }
 
   beginAction() {
@@ -166,7 +422,7 @@ export class UiDom {
   }
 
   rememberOriginalColors(element, isRoot) {
-    if (!isRoot && element.dataset.allwhitherControl === "true") return;
+    if (!isRoot && element.dataset.marinoControl === "true") return;
     if (element.dataset.originalBackground === undefined) {
       element.dataset.originalBackground = element.style.backgroundColor || "";
       element.dataset.originalForeground = element.style.color || "";
@@ -177,7 +433,7 @@ export class UiDom {
   }
 
   applyChannel(element, channel, color, isRoot) {
-    if (!isRoot && element.dataset.allwhitherControl === "true") return;
+    if (!isRoot && element.dataset.marinoControl === "true") return;
     if (channel === "background") {
       element.style.backgroundColor = color === ""
         ? element.dataset.originalBackground || ""
@@ -192,11 +448,29 @@ export class UiDom {
     }
   }
 
+  setScriptIndent(useTabs, spaces) {
+    const count = Number(spaces);
+    if (typeof useTabs !== "boolean" || !Number.isInteger(count) || count < 1 || count > 8) {
+      throw new Error("setScriptIndent requires a boolean and a space count from 1 to 8.");
+    }
+    configureJavascriptIndent(useTabs, count);
+  }
+
   setVisible(id, visible) {
     if (typeof visible !== "boolean") {
       throw new Error("visible must be a boolean.");
     }
-    this.element(id).hidden = !visible;
+    const element = this.element(id);
+    if (element instanceof HTMLDialogElement) {
+      if (visible) {
+        element.hidden = false;
+        if (!element.open) element.showModal();
+      } else if (element.open) {
+        element.close();
+      }
+      return;
+    }
+    element.hidden = !visible;
   }
 
   getChecked(id) {
@@ -214,7 +488,8 @@ export class UiDom {
   }
 
   setSecure(id, secure) {
-    const input = this.element(id).querySelector("input");
+    const root = this.element(id);
+    const input = root.matches("input") ? root : root.querySelector("input");
     if (!input) {
       throw new Error(`Control '${id}' does not expose a secure state.`);
     }
@@ -223,7 +498,8 @@ export class UiDom {
   }
 
   getSecure(id) {
-    const input = this.element(id).querySelector("input");
+    const root = this.element(id);
+    const input = root.matches("input") ? root : root.querySelector("input");
     return input ? input.type === "password" : false;
   }
 
@@ -233,7 +509,7 @@ export class UiDom {
 
   setStatus(text) {
     if (this.statusElement) {
-      this.statusElement.textContent = String(text);
+      this.statusElement.textContent = clampStatus(text);
     }
   }
 

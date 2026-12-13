@@ -8,7 +8,7 @@ using Jint.Native.Object;
 using Jint.Runtime;
 using Jint.Runtime.Descriptors;
 
-namespace Allwhither.Windows;
+namespace Marino.Windows;
 
 public sealed class HttpClientApi
 {

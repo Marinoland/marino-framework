@@ -1,6 +1,6 @@
 using System.Text.Json.Nodes;
 
-namespace Allwhither.Windows;
+namespace Marino.Windows;
 
 internal static class ConfigurationLoader
 {

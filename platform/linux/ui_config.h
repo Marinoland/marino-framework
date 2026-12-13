@@ -1,5 +1,5 @@
-#ifndef ALLWHITHER_UI_CONFIG_H
-#define ALLWHITHER_UI_CONFIG_H
+#ifndef MARINO_UI_CONFIG_H
+#define MARINO_UI_CONFIG_H
 
 #include <json-glib/json-glib.h>
 

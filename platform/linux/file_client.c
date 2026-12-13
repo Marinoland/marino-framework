@@ -670,20 +670,23 @@ static JSStaticFunction storage_functions[] = {
 FileClient *
 file_client_new(JSGlobalContextRef context, const char *project_name)
 {
+    if (project_name == NULL || project_name[0] == '\0') {
+        g_error("A project name is required.");
+    }
     FileClient *client = g_new0(FileClient, 1);
     client->context = context;
-    client->project_name = g_strdup(project_name ? project_name : "example");
-    client->storage_root = g_build_filename(g_get_user_data_dir(), "allwhither", client->project_name, "storage", NULL);
+    client->project_name = g_strdup(project_name);
+    client->storage_root = g_build_filename(g_get_user_data_dir(), "marino", client->project_name, "storage", NULL);
 
     JSClassDefinition file_def = kJSClassDefinitionEmpty;
-    file_def.className = "AllwhitherFile";
+    file_def.className = "MarinoFile";
     file_def.staticFunctions = file_functions;
     JSClassRef file_class = JSClassCreate(&file_def);
     client->object = JSObjectMake(context, file_class, client);
     JSClassRelease(file_class);
 
     JSClassDefinition storage_def = kJSClassDefinitionEmpty;
-    storage_def.className = "AllwhitherFileStorage";
+    storage_def.className = "MarinoFileStorage";
     storage_def.staticFunctions = storage_functions;
     JSClassRef storage_class = JSClassCreate(&storage_def);
     client->storage_object = JSObjectMake(context, storage_class, client);

@@ -1,9 +1,10 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Jint;
 using Jint.Native;
 using Jint.Runtime;
 
-namespace Allwhither.Windows;
+namespace Marino.Windows;
 
 public sealed class SoundApi
 {
@@ -22,6 +23,31 @@ public sealed class SoundApi
             throw new JavaScriptException(new JsString("sound.play requires a sound name."));
         }
         string sound = name.AsString();
+        if (sound.EndsWith(".wav", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                current = EmbeddedResources.ReadBytes(sound);
+                if (!PlaySound(current, IntPtr.Zero, AsyncMemory) && !warned)
+                {
+                    Debug.WriteLine("Sounds will be silent.");
+                    warned = true;
+                }
+            }
+            catch (System.IO.FileNotFoundException missing)
+            {
+                throw new JavaScriptException(new JsString(missing.Message));
+            }
+            catch (Exception exception)
+            {
+                if (!warned)
+                {
+                    Debug.WriteLine("Sounds will be silent: " + exception.Message);
+                    warned = true;
+                }
+            }
+            return;
+        }
         (double Frequency, int Milliseconds)[]? notes = Notes(sound);
         if (notes == null)
         {

@@ -4,7 +4,7 @@ using Jint;
 using Jint.Native;
 using Jint.Runtime;
 
-namespace Allwhither.Windows;
+namespace Marino.Windows;
 
 public sealed class JavaScriptActionEvent(
     string type,
@@ -42,7 +42,13 @@ internal sealed class JavaScriptActionRuntime
 
     internal void NotifyReady() => api.NotifyReady();
 
-    internal void Prepare()
+    internal void AttachWindow(Form form) => api.AttachWindow(form);
+
+#if MARINO_CAP_GRAPHICS
+    internal GraphicsApi Graphics => api.graphics;
+#endif
+
+    internal void Prepare(JsonElement? menus = null)
     {
         if (scripts is JsonElement files)
         {
@@ -71,6 +77,71 @@ internal sealed class JavaScriptActionRuntime
                 LoadAction(UiDefinition.GetString(action.Value, "file"),
                     UiDefinition.GetString(action.Value, "function"));
             }
+        }
+        if (menus is JsonElement menuList && menuList.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement menu in menuList.EnumerateArray())
+            {
+                LoadMenuActions(UiDefinition.GetArray(menu, "items"));
+            }
+        }
+    }
+
+    private void LoadMenuActions(JsonElement items)
+    {
+        foreach (JsonElement item in items.EnumerateArray())
+        {
+            if (item.TryGetProperty("items", out JsonElement children))
+            {
+                LoadMenuActions(children);
+                continue;
+            }
+            if (!item.TryGetProperty("action", out JsonElement action)) continue;
+            LoadAction(UiDefinition.GetString(action, "file"),
+                UiDefinition.GetString(action, "function"));
+        }
+    }
+
+    internal void InvokeAction(string file, string function)
+    {
+        if (invoking) return;
+        LoadAction(file, function);
+        var eventData = new JavaScriptActionEvent("menu", "", "", null, null);
+        bool succeeded = false;
+        dom.BeginAction();
+        try
+        {
+            invoking = true;
+            engine.Invoke(CompileAction(function, file), eventData);
+            dom.EndAction();
+            succeeded = true;
+        }
+        catch (JavaScriptException exception)
+        {
+            string message = $"JavaScript action failed: {exception.Message}";
+            if (dom.HasStatus)
+            {
+                dom.SetStatus(message);
+            }
+            else
+            {
+                Form? owner = Form.ActiveForm;
+                if (owner == null)
+                {
+                    MessageBox.Show(message, "Script",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                else
+                {
+                    MessageBox.Show(owner, message, "Script",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+            }
+        }
+        finally
+        {
+            invoking = false;
+            if (!succeeded) dom.EndAction();
         }
     }
 

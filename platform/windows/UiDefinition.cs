@@ -2,7 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Globalization;
 
-namespace Allwhither.Windows;
+namespace Marino.Windows;
 
 internal static class UiDefinition
 {
@@ -127,18 +127,55 @@ internal static class UiDefinition
 
     internal static void ValidateMenus(JsonElement menus)
     {
+        var groups = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         foreach (JsonElement menu in menus.EnumerateArray())
         {
             GetString(menu, "label");
-            JsonElement items = GetArray(menu, "items");
-            if (items.GetArrayLength() == 0)
+            ValidateMenuItems(GetArray(menu, "items"), groups);
+        }
+    }
+
+    private static void ValidateMenuItems(
+        JsonElement items, Dictionary<string, HashSet<string>> groups)
+    {
+        if (items.GetArrayLength() == 0)
+        {
+            throw new InvalidDataException("Menus must contain at least one item.");
+        }
+        foreach (JsonElement item in items.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object)
             {
-                throw new InvalidDataException("Menus must contain at least one item.");
+                throw new InvalidDataException("A menu item must be an object.");
             }
-            foreach (JsonElement item in items.EnumerateArray())
+            string text = GetString(item, "text");
+            if (item.TryGetProperty("items", out JsonElement children))
             {
-                GetString(item, "text");
-                GetString(item, "message");
+                if (item.TryGetProperty("action", out _) || item.TryGetProperty("group", out _))
+                {
+                    throw new InvalidDataException("A submenu cannot have an action or a group.");
+                }
+                if (item.TryGetProperty("message", out _)) GetString(item, "message");
+                ValidateMenuItems(children, groups);
+                continue;
+            }
+            GetString(item, "message");
+            if (item.TryGetProperty("action", out JsonElement action))
+            {
+                ValidateActionObject(action, "menu action");
+            }
+            if (item.TryGetProperty("group", out _))
+            {
+                string group = GetString(item, "group");
+                if (!groups.TryGetValue(group, out HashSet<string>? seen))
+                {
+                    seen = new HashSet<string>(StringComparer.Ordinal);
+                    groups[group] = seen;
+                }
+                if (!seen.Add(text))
+                {
+                    throw new InvalidDataException($"Menu group '{group}' repeats '{text}'.");
+                }
             }
         }
     }
@@ -187,7 +224,7 @@ internal static class UiDefinition
 
         visiting.Add(id);
         ValidateControl(spec);
-        if (GetString(spec, "type") is "scrollPanel" or "panel" or "group")
+        if (GetString(spec, "type") is "scrollPanel" or "panel" or "group" or "dialog")
         {
             foreach (JsonElement child in GetArray(spec, "children").EnumerateArray())
             {
@@ -195,6 +232,27 @@ internal static class UiDefinition
             }
         }
         visiting.Remove(id);
+    }
+
+    private static readonly HashSet<string> ButtonIconNames = new()
+    {
+        "add", "apply", "assets", "back", "delete", "design", "down",
+        "edit", "embed", "import", "open", "preview", "save", "script", "settings", "up",
+    };
+
+    internal static string? ButtonIcon(JsonElement spec)
+    {
+        if (!spec.TryGetProperty("icon", out JsonElement icon))
+        {
+            return null;
+        }
+        string? name = icon.ValueKind == JsonValueKind.String ? icon.GetString() : null;
+        if (name is null || !ButtonIconNames.Contains(name))
+        {
+            throw new InvalidDataException(
+                "button.icon must be add, apply, assets, back, delete, design, down, edit, embed, import, open, preview, save, script, settings, or up.");
+        }
+        return name;
     }
 
     private static string GetControlId(JsonElement value)
@@ -264,6 +322,7 @@ internal static class UiDefinition
             case "button":
                 GetString(spec, "text", allowWhitespace: true);
                 GetString(spec, "clickedText", allowWhitespace: true);
+                ButtonIcon(spec);
                 break;
             case "comboBox":
             case "radioGroup":
@@ -272,7 +331,10 @@ internal static class UiDefinition
                 GetSelectedIndex(spec, GetOptions(spec).Length);
                 break;
             case "textField":
-                GetString(spec, "label");
+                if (spec.TryGetProperty("label", out _))
+                {
+                    GetString(spec, "label");
+                }
                 GetString(spec, "value", allowEmpty: true);
                 if (spec.TryGetProperty("placeholder", out JsonElement placeholder) &&
                     placeholder.ValueKind != JsonValueKind.String)
@@ -288,6 +350,22 @@ internal static class UiDefinition
             case "textArea":
                 GetString(spec, "label");
                 GetString(spec, "value", allowEmpty: true);
+                if (spec.TryGetProperty("highlight", out JsonElement highlight) &&
+                    (highlight.ValueKind != JsonValueKind.String ||
+                     highlight.GetString() != "javascript"))
+                {
+                    throw new InvalidDataException("textArea.highlight must be \"javascript\".");
+                }
+                if (spec.TryGetProperty("readOnly", out JsonElement readOnly) &&
+                    readOnly.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                {
+                    throw new InvalidDataException("textArea.readOnly must be a boolean.");
+                }
+                if (spec.TryGetProperty("followEnd", out JsonElement followEnd) &&
+                    followEnd.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                {
+                    throw new InvalidDataException("textArea.followEnd must be a boolean.");
+                }
                 break;
             case "checkbox":
                 GetString(spec, "label");
@@ -329,6 +407,28 @@ internal static class UiDefinition
                     GetControlId(child);
                 }
                 break;
+            case "dialog":
+                GetString(spec, "label");
+                foreach (JsonElement child in GetArray(spec, "children").EnumerateArray())
+                {
+                    GetControlId(child);
+                }
+                break;
+            case "image":
+            case "wireframe":
+                break;
+#if MARINO_CAP_GRAPHICS
+            case "graphics":
+                if (spec.TryGetProperty("scene", out JsonElement scene))
+                {
+                    if (scene.ValueKind != JsonValueKind.String || string.IsNullOrEmpty(scene.GetString()))
+                    {
+                        throw new InvalidDataException("graphics.scene must be a non-empty relative path.");
+                    }
+                    EmbeddedResources.Normalize(scene.GetString()!);
+                }
+                break;
+#endif
             default:
                 throw new InvalidDataException("Unsupported control type.");
         }
@@ -349,6 +449,12 @@ internal static class UiDefinition
             spread.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
         {
             throw new InvalidDataException($"{name}.spread must be a boolean.");
+        }
+        if (layout.TryGetProperty("align", out JsonElement align) &&
+            (align.ValueKind != JsonValueKind.String ||
+             align.GetString() is not ("start" or "center" or "end")))
+        {
+            throw new InvalidDataException($"{name}.align must be start, center, or end.");
         }
         if (!layout.TryGetProperty("media", out JsonElement media))
         {
@@ -470,21 +576,25 @@ internal static class UiDefinition
                 throw new InvalidDataException(
                     $"{type} does not support the '{action.Name}' action event.");
             }
-            if (action.Value.ValueKind != JsonValueKind.Object)
-            {
-                throw new InvalidDataException(
-                    $"{action.Name} action must specify a file and function.");
-            }
-            string file = GetString(action.Value, "file");
-            string[] segments = file.Replace('\\', '/').Split('/');
-            if (!file.EndsWith(".js", StringComparison.OrdinalIgnoreCase) ||
-                Path.IsPathRooted(file) || segments.Contains(".."))
-            {
-                throw new InvalidDataException(
-                    "Action files must be relative .js paths without parent segments.");
-            }
-            GetString(action.Value, "function");
+            ValidateActionObject(action.Value, $"{action.Name} action");
         }
+    }
+
+    private static void ValidateActionObject(JsonElement action, string label)
+    {
+        if (action.ValueKind != JsonValueKind.Object)
+        {
+            throw new InvalidDataException($"{label} must specify a file and function.");
+        }
+        string file = GetString(action, "file");
+        string[] segments = file.Replace('\\', '/').Split('/');
+        if (!file.EndsWith(".js", StringComparison.OrdinalIgnoreCase) ||
+            Path.IsPathRooted(file) || segments.Contains(".."))
+        {
+            throw new InvalidDataException(
+                "Action files must be relative .js paths without parent segments.");
+        }
+        GetString(action, "function");
     }
 
     internal readonly struct ThemeColors
@@ -859,6 +969,19 @@ internal static class UiDefinition
             throw new InvalidDataException($"{name} must be a boolean.");
         }
         return value.GetBoolean();
+    }
+
+    internal static void OptionalOrientation(JsonElement window)
+    {
+        if (!window.TryGetProperty("orientation", out JsonElement value))
+        {
+            return;
+        }
+        string text = value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
+        if (text != "landscape" && text != "portrait")
+        {
+            throw new InvalidDataException("window.orientation must be \"landscape\" or \"portrait\".");
+        }
     }
 
     internal static string OptionalString(JsonElement parent, string name) =>

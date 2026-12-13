@@ -1,9 +1,12 @@
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows.Forms;
 using Jint.Native;
 using Jint.Runtime;
 
-namespace Allwhither.Windows;
+namespace Marino.Windows;
 
 public sealed class UiDom
 {
@@ -15,7 +18,11 @@ public sealed class UiDom
     private readonly HashSet<string> mutatedText = new(StringComparer.Ordinal);
     private bool actionOpen;
     private Control? mountParent;
+    private readonly Dictionary<string, List<ToolStripMenuItem>> menuGroups =
+        new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Form> dialogs = new(StringComparer.Ordinal);
     private Func<string, Control>? renderControl;
+    internal Form? DialogOwner { get; set; }
 
     internal UiDom(JsonElement definitions, ToolStripStatusLabel? status)
     {
@@ -24,6 +31,33 @@ public sealed class UiDom
     }
 
     internal void Register(string id, Control control) => elements[id] = control;
+
+    internal void RegisterDialog(string id, Form dialog) => dialogs[id] = dialog;
+
+    internal void RegisterMenuItem(string group, ToolStripMenuItem item)
+    {
+        if (!menuGroups.TryGetValue(group, out List<ToolStripMenuItem>? items))
+        {
+            items = new List<ToolStripMenuItem>();
+            menuGroups[group] = items;
+        }
+        items.Add(item);
+    }
+
+    public void setMenuChoice(string group, string text)
+    {
+        if (!menuGroups.TryGetValue(group, out List<ToolStripMenuItem>? items)) return;
+        bool found = false;
+        foreach (ToolStripMenuItem item in items)
+        {
+            if (item.Text == text) found = true;
+        }
+        if (!found) return;
+        foreach (ToolStripMenuItem item in items)
+        {
+            item.Checked = item.Text == text;
+        }
+    }
 
     internal void AttachMount(Control parent, Func<string, Control> render)
     {
@@ -53,6 +87,14 @@ public sealed class UiDom
         string type = UiDefinition.GetString(Definition(id), "type");
         Control control = Element(id);
         if (actionOpen) mutatedText.Add(id);
+        if (type == "button" &&
+            control is Button button &&
+            UiDefinition.ButtonIcon(Definition(id)) != null)
+        {
+            button.AccessibleName = text;
+            ButtonIcons.Tips.SetToolTip(button, text);
+            return;
+        }
         if (type is "label" or "button" or "checkbox")
         {
             control.Text = text;
@@ -72,6 +114,153 @@ public sealed class UiDom
     }
 
     public void setText(string id, string text) => SetText(id, text);
+
+    public void setImage(string id, string? data)
+    {
+        if (Element(id) is not PictureBox picture ||
+            UiDefinition.GetString(Definition(id), "type") != "image")
+        {
+            throw new JavaScriptException(new JsString($"Control '{id}' does not display an image."));
+        }
+        string text = data ?? "";
+        if (text.Trim().Length == 0)
+        {
+            Image? previous = picture.Image;
+            picture.Image = null;
+            previous?.Dispose();
+            return;
+        }
+        Bitmap copy;
+        try
+        {
+            byte[] bytes = DecodeImage(text);
+            using var stream = new MemoryStream(bytes, writable: false);
+            using Image decoded = Image.FromStream(stream, false, true);
+            copy = new Bitmap(decoded);
+        }
+        catch (Exception error) when (error is FormatException or ArgumentException or OutOfMemoryException)
+        {
+            throw new JavaScriptException(new JsString("image must be a JPEG, PNG, or GIF file."));
+        }
+        Image? shown = picture.Image;
+        picture.Image = copy;
+        shown?.Dispose();
+    }
+
+    public void setWireframe(string id, string? json)
+    {
+        if (Element(id) is not WireframePanel panel ||
+            UiDefinition.GetString(Definition(id), "type") != "wireframe")
+        {
+            throw new JavaScriptException(new JsString(
+                $"Control '{id}' does not display a wireframe."));
+        }
+        WirePicture parsed = ParseWireframe(json);
+        panel.CanvasWidth = parsed.Width;
+        panel.CanvasHeight = parsed.Height;
+        panel.Boxes = parsed.Boxes;
+        panel.Invalidate();
+    }
+
+    private readonly record struct WirePicture(float Width, float Height, List<WireBox> Boxes);
+
+    private static WirePicture ParseWireframe(string? json)
+    {
+        string text = (json ?? "").Trim();
+        if (text.Length == 0) return new WirePicture(800, 600, new List<WireBox>());
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(text);
+        }
+        catch (JsonException)
+        {
+            throw new JavaScriptException(new JsString("setWireframe requires a JSON picture."));
+        }
+        using (document)
+        {
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                throw new JavaScriptException(new JsString("setWireframe requires a JSON picture."));
+            }
+            JsonElement root = document.RootElement;
+            JsonElement boxes = default;
+            if (root.TryGetProperty("boxes", out boxes) &&
+                boxes.ValueKind != JsonValueKind.Array)
+            {
+                throw new JavaScriptException(new JsString("setWireframe requires a JSON picture."));
+            }
+            var parsed = new List<WireBox>();
+            if (boxes.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement box in boxes.EnumerateArray())
+                {
+                    if (parsed.Count >= 400) break;
+                    if (box.ValueKind != JsonValueKind.Object) continue;
+                    if (!WireValue(box, "x", out float x) ||
+                        !WireValue(box, "y", out float y) ||
+                        !WireValue(box, "w", out float w) ||
+                        !WireValue(box, "h", out float h) ||
+                        w <= 0 || h <= 0 || w > 100000 || h > 100000)
+                    {
+                        continue;
+                    }
+                    string label = "";
+                    if (box.TryGetProperty("text", out JsonElement textValue) &&
+                        textValue.ValueKind == JsonValueKind.String)
+                    {
+                        label = textValue.GetString() ?? "";
+                        if (label.Length > 80) label = label[..80];
+                    }
+                    bool hot = box.TryGetProperty("hot", out JsonElement hotValue) &&
+                        hotValue.ValueKind == JsonValueKind.True;
+                    parsed.Add(new WireBox { X = x, Y = y, W = w, H = h, Text = label, Hot = hot });
+                }
+            }
+            return new WirePicture(WireCanvas(root, "width"), WireCanvas(root, "height"), parsed);
+        }
+    }
+
+    private static float WireCanvas(JsonElement root, string name)
+    {
+        if (!root.TryGetProperty(name, out _)) return 800;
+        return WireValue(root, name, out float value) && value > 0 && value <= 100000 ? value : 800;
+    }
+
+    private static bool WireValue(JsonElement parent, string name, out float value)
+    {
+        value = 0;
+        if (!parent.TryGetProperty(name, out JsonElement property) ||
+            property.ValueKind != JsonValueKind.Number)
+        {
+            value = 0;
+            return false;
+        }
+        double number = property.GetDouble();
+        if (double.IsNaN(number) || double.IsInfinity(number))
+        {
+            value = 0;
+            return false;
+        }
+        value = (float)number;
+        return true;
+    }
+
+    private static byte[] DecodeImage(string data)
+    {
+        string payload = data.Trim();
+        int marker = payload.IndexOf("base64,", StringComparison.Ordinal);
+        if (payload.StartsWith("data:", StringComparison.Ordinal) && marker >= 0)
+        {
+            payload = payload[(marker + 7)..];
+        }
+        var clean = new System.Text.StringBuilder(payload.Length);
+        foreach (char character in payload)
+        {
+            if (!char.IsWhiteSpace(character)) clean.Append(character);
+        }
+        return Convert.FromBase64String(clean.ToString());
+    }
 
     internal void BeginAction()
     {
@@ -152,15 +341,44 @@ public sealed class UiDom
         return true;
     }
 
-    public void setVisible(string id, bool visible) => Element(id).Visible = visible;
+    public void setScriptIndent(bool useTabs, int spaces)
+    {
+        if (spaces < 1 || spaces > 8)
+        {
+            throw new JavaScriptException(new JsString(
+                "setScriptIndent requires a space count from 1 to 8."));
+        }
+        JavaScriptHighlight.Configure(useTabs, spaces);
+    }
+
+    public void setVisible(string id, bool visible)
+    {
+        if (dialogs.TryGetValue(id, out Form? dialog))
+        {
+            if (visible)
+            {
+                if (!dialog.Visible)
+                {
+                    if (DialogOwner != null) dialog.ShowDialog(DialogOwner);
+                    else dialog.ShowDialog();
+                }
+            }
+            else if (dialog.Visible)
+            {
+                dialog.Hide();
+            }
+            return;
+        }
+        Element(id).Visible = visible;
+    }
 
     public string? GetValue(string id)
     {
         Control control = Element(id);
         return control switch
         {
-            TextBox textBox => textBox.Text,
-            _ when Find<TextBox>(control) is TextBox nestedTextBox => nestedTextBox.Text,
+            TextBoxBase editor => editor.Text,
+            _ when Find<TextBoxBase>(control) is TextBoxBase nestedEditor => nestedEditor.Text,
             _ when Find<ComboBox>(control) is ComboBox combo =>
                 combo.SelectedItem?.ToString(),
             _ when Find<ListBox>(control) is ListBox list =>
@@ -174,12 +392,25 @@ public sealed class UiDom
 
     public string? getValue(string id) => GetValue(id);
 
+    private void AssignEditor(string id, TextBoxBase editor, string value)
+    {
+        editor.Text = value;
+        if (!UiDefinition.OptionalBoolean(Definition(id), "followEnd")) return;
+        editor.SelectionStart = editor.TextLength;
+        editor.ScrollToCaret();
+    }
+
     public void SetValue(string id, string value)
     {
         Control control = Element(id);
-        if (control is TextBox textBox)
+        if (control is TextBoxBase editor)
         {
-            textBox.Text = value;
+            AssignEditor(id, editor, value);
+            return;
+        }
+        if (Find<TextBoxBase>(control) is TextBoxBase nestedEditor)
+        {
+            AssignEditor(id, nestedEditor, value);
             return;
         }
         if (Find<ComboBox>(control) is ComboBox combo)
@@ -217,6 +448,72 @@ public sealed class UiDom
     }
 
     public void setValue(string id, string value) => SetValue(id, value);
+
+    public void reviseText(string id, string value)
+    {
+        Control control = Element(id);
+        if (control is TextBoxBase editor)
+        {
+            ReviseEditor(editor, value);
+            return;
+        }
+        if (Find<TextBoxBase>(control) is TextBoxBase nestedEditor)
+        {
+            ReviseEditor(nestedEditor, value);
+            return;
+        }
+        SetValue(id, value);
+    }
+
+    private const int WM_SETREDRAW = 0x000B;
+    private const int EM_GETSCROLLPOS = 0x04DD;
+    private const int EM_SETSCROLLPOS = 0x04DE;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ScrollPoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern IntPtr SendMessagePoint(IntPtr hWnd, int msg, IntPtr wParam, ref ScrollPoint point);
+
+    // Assigning Text parks the caret and the scroll at the start. Put both back
+    // while redraw is frozen so the editor does not flash the top of the file.
+    private static void ReviseEditor(TextBoxBase editor, string value)
+    {
+        string next = value ?? "";
+        if (string.Equals(editor.Text, next, StringComparison.Ordinal)) return;
+        int start = editor.SelectionStart;
+        int length = editor.SelectionLength;
+        ScrollPoint scroll = new();
+        if (editor.IsHandleCreated)
+        {
+            SendMessagePoint(editor.Handle, EM_GETSCROLLPOS, IntPtr.Zero, ref scroll);
+        }
+        SendMessage(editor.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+        try
+        {
+            editor.Text = next;
+            int max = editor.TextLength;
+            int caret = Math.Clamp(start, 0, max);
+            int selected = Math.Clamp(length, 0, Math.Max(0, max - caret));
+            editor.Select(caret, selected);
+        }
+        finally
+        {
+            if (editor.IsHandleCreated)
+            {
+                SendMessagePoint(editor.Handle, EM_SETSCROLLPOS, IntPtr.Zero, ref scroll);
+                SendMessage(editor.Handle, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
+            }
+            editor.Invalidate();
+        }
+    }
 
     public bool GetChecked(string id)
     {

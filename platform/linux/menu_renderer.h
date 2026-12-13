@@ -1,11 +1,13 @@
-#ifndef ALLWHITHER_MENU_RENDERER_H
-#define ALLWHITHER_MENU_RENDERER_H
+#ifndef MARINO_MENU_RENDERER_H
+#define MARINO_MENU_RENDERER_H
 
-#include <gtk/gtk.h>
+#include "action_runtime.h"
+
 #include <json-glib/json-glib.h>
 
 GtkWidget *menu_renderer_create(GtkApplication *application,
                                 JsonArray *menus,
-                                GtkWidget *status);
+                                GtkWidget *status,
+                                ActionRuntime *runtime);
 
 #endif

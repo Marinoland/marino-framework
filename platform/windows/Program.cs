@@ -2,7 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows.Forms;
 
-namespace Allwhither.Windows;
+namespace Marino.Windows;
 
 internal static class Program
 {
@@ -13,7 +13,7 @@ internal static class Program
     {
         ApplicationConfiguration.Initialize();
 
-        string configPath = $"{ProjectName}.json";
+        string configPath = $"{ProjectName}.mfproj";
         try
         {
             JsonObject config = ConfigurationLoader.Load(configPath);
@@ -30,6 +30,7 @@ internal static class Program
             int height = UiDefinition.GetPositiveInt(window, "height");
             bool fullscreen = UiDefinition.OptionalBoolean(window, "fullscreen");
             bool showStatus = UiDefinition.OptionalBoolean(window, "status", true);
+            UiDefinition.OptionalOrientation(window);
             bool fullscreenCenter = fullscreen && layoutType == "center";
             JsonElement menus = UiDefinition.GetArray(ui, "menus");
             bool hasMenus = menus.GetArrayLength() > 0;
@@ -57,19 +58,21 @@ internal static class Program
             StatusStrip? statusStrip = null;
             if (showStatus)
             {
-                status = new ToolStripStatusLabel("Ready");
+                status = new StatusLabel("Ready");
                 statusStrip = new StatusStrip();
                 statusStrip.Items.Add(status);
             }
             var dom = new UiDom(controls, status);
+            dom.DialogOwner = form;
             JsonElement? scripts = document.RootElement.TryGetProperty("scripts", out JsonElement scriptsElement)
                 ? scriptsElement
                 : null;
             var actionRuntime = new JavaScriptActionRuntime(controls, dom, scripts);
-            actionRuntime.Prepare();
+            actionRuntime.AttachWindow(form);
+            actionRuntime.Prepare(menus);
 
             var controlRenderer = new ControlRenderer(
-                controls, status, dom, actionRuntime, width, theme);
+                controls, status, dom, actionRuntime, width, theme, form);
             if (layoutType == "center")
             {
                 var centeredLayout = new TableLayoutPanel
@@ -148,7 +151,7 @@ internal static class Program
                             FlowDirection = FlowDirection.TopDown,
                             WrapContents = false
                         };
-                        form.MainMenuStrip = MenuRenderer.Create(menus, status);
+                        form.MainMenuStrip = MenuRenderer.Create(menus, status, actionRuntime, dom);
                         header.Controls.Add(form.MainMenuStrip);
                         applicationLayout.Controls.Add(header, 0, 0);
                     }
@@ -192,7 +195,7 @@ internal static class Program
                 }
                 if (hasMenus)
                 {
-                    form.MainMenuStrip = MenuRenderer.Create(menus, status);
+                    form.MainMenuStrip = MenuRenderer.Create(menus, status, actionRuntime, dom);
                     form.Controls.Add(form.MainMenuStrip);
                 }
                 bool layingOut = false;
@@ -215,17 +218,35 @@ internal static class Program
                         layingOut = false;
                     }
                 }
+                void WatchVisibility(Control control)
+                {
+                    control.VisibleChanged += (_, _) => Relayout();
+                    control.ControlAdded += (_, eventArgs) =>
+                    {
+                        if (eventArgs.Control is Control added)
+                        {
+                            WatchVisibility(added);
+                        }
+                        Relayout();
+                    };
+                    foreach (Control child in control.Controls)
+                    {
+                        WatchVisibility(child);
+                    }
+                }
                 form.ClientSizeChanged += (_, _) => Relayout();
+                WatchVisibility(controlList);
                 Relayout();
-                controlList.ControlAdded += (_, _) => Relayout();
             }
             form.KeyPreview = true;
             form.KeyDown += (_, args) =>
             {
-                if (form.ActiveControl is TextBox or ComboBox) return;
-                if (args.Control || args.Alt) return;
+                bool ctrl = args.Control && !args.Alt;
+                if (args.Alt) return;
+                if (!ctrl && form.ActiveControl is TextBoxBase or ComboBox) return;
                 string? name = KeyName(args.KeyCode);
                 if (name == null) return;
+                if (ctrl) name = args.Shift ? "ctrl+shift+" + name : "ctrl+" + name;
                 if (actionRuntime.DeliverKey(name))
                 {
                     args.SuppressKeyPress = true;
@@ -235,12 +256,16 @@ internal static class Program
             actionRuntime.NotifyReady();
             PaintChrome(form, statusStrip, status, chrome);
             ShowSplash(form, ui, chrome);
+            if (!fullscreen)
+            {
+                WindowGeometry.Attach(form, width, height);
+            }
             Application.Run(form);
         }
         catch (Exception exception) when (
             exception is IOException or JsonException or InvalidDataException)
         {
-            MessageBox.Show(exception.Message, "allwhither configuration error",
+            MessageBox.Show(exception.Message, "marino configuration error",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
@@ -295,7 +320,7 @@ internal static class Program
         }
         var cover = new Panel
         {
-            Tag = "allwhither-splash",
+            Tag = "marino-splash",
             Dock = DockStyle.Fill,
             BackColor = background,
             Padding = new Padding(24)
@@ -311,7 +336,7 @@ internal static class Program
         var covered = form.Controls.Cast<Control>().ToList();
         foreach (Control control in covered)
         {
-            if (Equals(control.Tag, "allwhither-server-busy")) continue;
+            if (Equals(control.Tag, "marino-server-busy")) continue;
             control.Enabled = false;
         }
         form.Controls.Add(cover);
@@ -331,7 +356,7 @@ internal static class Program
             {
                 form.Controls.Remove(cover);
                 bool serverBusy = form.Controls.Cast<Control>().Any(control =>
-                    Equals(control.Tag, "allwhither-server-busy") && control.Visible);
+                    Equals(control.Tag, "marino-server-busy") && control.Visible);
                 if (!serverBusy)
                 {
                     foreach (Control control in covered)
@@ -412,4 +437,31 @@ internal static class Program
         }
     }
 
+    /* The status row stays one line. A text area must not stretch it over the window. */
+    internal sealed class StatusLabel : ToolStripStatusLabel
+    {
+        public StatusLabel(string text) : base(OneLine(text))
+        {
+            Spring = true;
+        }
+
+        public override string? Text
+        {
+            get => base.Text;
+            set => base.Text = OneLine(value);
+        }
+
+        private static string OneLine(string? text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            int limit = Math.Min(text.Length, 240);
+            var chars = new char[limit];
+            for (int index = 0; index < limit; index++)
+            {
+                char ch = text[index];
+                chars[index] = ch == '\n' || ch == '\r' || ch == '\t' ? ' ' : ch;
+            }
+            return new string(chars);
+        }
+    }
 }

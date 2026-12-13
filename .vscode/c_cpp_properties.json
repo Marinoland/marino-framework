@@ -4,7 +4,7 @@
             "name": "Linux",
             "compilerPath": "/usr/bin/cc",
             "cStandard": "c11",
-            "compileCommands": "${workspaceFolder}/build/example/linux/compile_commands.json",
+            "compileCommands": "${env:HOME}/code/marino_apps/studio/build/linux/compile_commands.json",
             "includePath": [
                 "${workspaceFolder}/platform/linux",
                 "/usr/include/gtk-4.0",

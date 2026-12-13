@@ -1,12 +1,12 @@
 #include "application_desktop.h"
 
-#include "allwhither_icon.h"
+#include "marino_icon.h"
 
 #include <errno.h>
 #include <gtk/gtk.h>
 
-/* example and helloworld share this id, so one desktop file would rename both. */
-static const char SHARED_APPLICATION_ID[] = "org.allwhither.starter";
+/* Every application that omits domain and id shares this id, so one desktop file would rename all of them. */
+static const char SHARED_APPLICATION_ID[] = "org.marino.starter";
 
 static char *
 desktop_text(const char *value)
@@ -58,11 +58,11 @@ static char *
 desktop_entry(const char *executable, const char *scheme)
 {
     char *directory = g_path_get_dirname(executable);
-    char *icon_name = g_strconcat(allwhither_application_id, ".png", NULL);
+    char *icon_name = g_strconcat(marino_application_id, ".png", NULL);
     char *icon_path = g_build_filename(
         directory, "share", "icons", "hicolor", "256x256", "apps", icon_name, NULL);
     gboolean has_icon = g_file_test(icon_path, G_FILE_TEST_IS_REGULAR);
-    char *name = desktop_text(allwhither_application_description);
+    char *name = desktop_text(marino_application_description);
     char *command = desktop_path(executable);
     char *icon = has_icon ? desktop_path(icon_path) : NULL;
     GString *body = g_string_new(NULL);
@@ -80,7 +80,7 @@ desktop_entry(const char *executable, const char *scheme)
     if (icon != NULL) {
         g_string_append_printf(body, "Icon=%s\n", icon);
     }
-    g_string_append_printf(body, "StartupWMClass=%s\n", allwhither_application_id);
+    g_string_append_printf(body, "StartupWMClass=%s\n", marino_application_id);
     g_string_append(body, "Terminal=false\n");
     g_string_append(body, "Categories=Utility;\n");
 
@@ -96,9 +96,9 @@ desktop_entry(const char *executable, const char *scheme)
 void
 application_desktop_publish(void)
 {
-    if (allwhither_application_id[0] == '\0' ||
-        g_str_equal(allwhither_application_id, SHARED_APPLICATION_ID) ||
-        allwhither_application_description[0] == '\0') {
+    if (marino_application_id[0] == '\0' ||
+        g_str_equal(marino_application_id, SHARED_APPLICATION_ID) ||
+        marino_application_description[0] == '\0') {
         return;
     }
 
@@ -111,7 +111,7 @@ application_desktop_publish(void)
     }
 
     char *body = desktop_entry(executable, NULL);
-    char *desktop_name = g_strconcat(allwhither_application_id, ".desktop", NULL);
+    char *desktop_name = g_strconcat(marino_application_id, ".desktop", NULL);
     char *destination_dir = g_build_filename(g_get_user_data_dir(), "applications", NULL);
     char *destination = g_build_filename(destination_dir, desktop_name, NULL);
     char *existing = NULL;
@@ -202,9 +202,9 @@ gboolean
 application_desktop_claim_scheme(const char *scheme)
 {
     if (!scheme_is_safe(scheme) ||
-        allwhither_application_id[0] == '\0' ||
-        g_str_equal(allwhither_application_id, SHARED_APPLICATION_ID) ||
-        allwhither_application_description[0] == '\0') {
+        marino_application_id[0] == '\0' ||
+        g_str_equal(marino_application_id, SHARED_APPLICATION_ID) ||
+        marino_application_description[0] == '\0') {
         return FALSE;
     }
 
@@ -217,7 +217,7 @@ application_desktop_claim_scheme(const char *scheme)
     }
 
     char *body = desktop_entry(executable, scheme);
-    char *desktop_name = g_strconcat(allwhither_application_id, ".desktop", NULL);
+    char *desktop_name = g_strconcat(marino_application_id, ".desktop", NULL);
     char *destination_dir = g_build_filename(g_get_user_data_dir(), "applications", NULL);
     char *destination = g_build_filename(destination_dir, desktop_name, NULL);
     gboolean wrote = g_mkdir_with_parents(destination_dir, 0755) == 0 &&

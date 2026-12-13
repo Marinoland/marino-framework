@@ -1,6 +1,12 @@
 #include "control_renderer.h"
+#include "button_icons.h"
+#include "javascript_highlight.h"
 
+#include "marino_capabilities.h"
 #include "ui_config.h"
+#if MARINO_CAP_GRAPHICS
+#include "graphics_view.h"
+#endif
 
 #include <math.h>
 #include <string.h>
@@ -469,12 +475,35 @@ static void defer_action(ActionRuntime *runtime,
                          const char *control_id,
                          const char *event_type);
 
+void
+control_renderer_set_status(GtkWidget *status, const char *text)
+{
+    const char *source = text == NULL ? "" : text;
+    const char *end = source;
+    char *single;
+    char *cursor;
+    int chars = 0;
+    if (status == NULL) return;
+    while (*end != '\0' && chars < 240) {
+        end = g_utf8_next_char(end);
+        chars++;
+    }
+    single = g_strndup(source, (gsize) (end - source));
+    for (cursor = single; *cursor != '\0'; cursor++) {
+        if (*cursor == '\n' || *cursor == '\r' || *cursor == '\t') {
+            *cursor = ' ';
+        }
+    }
+    gtk_label_set_text(GTK_LABEL(status), single);
+    g_free(single);
+}
+
 static void
 set_status(StatusBinding *binding, const char *value)
 {
     if (binding->status != NULL) {
         char *message = g_strdup_printf("%s: %s", binding->label, value);
-        gtk_label_set_text(GTK_LABEL(binding->status), message);
+        control_renderer_set_status(binding->status, message);
         g_free(message);
     }
     if (binding->event_type != NULL) {
@@ -488,9 +517,7 @@ on_button_clicked(GtkButton *button, gpointer user_data)
 {
     ButtonBinding *binding = user_data;
     (void) button;
-    if (binding->status != NULL) {
-        gtk_label_set_text(GTK_LABEL(binding->status), binding->clicked_text);
-    }
+    control_renderer_set_status(binding->status, binding->clicked_text);
     defer_action(binding->runtime, binding->control_id, "click");
 }
 
@@ -516,7 +543,7 @@ on_entry_changed(GtkEditable *editable, gpointer user_data)
         StatusBinding *binding = user_data;
         if (binding->status != NULL) {
             char *message = g_strdup_printf("%s: hidden", binding->label);
-            gtk_label_set_text(GTK_LABEL(binding->status), message);
+            control_renderer_set_status(binding->status, message);
             g_free(message);
         }
         if (binding->event_type != NULL) {
@@ -567,6 +594,12 @@ on_entry_activated(GtkEntry *entry, gpointer user_data)
 static void
 on_text_buffer_changed(GtkTextBuffer *buffer, gpointer user_data)
 {
+    if (g_object_get_data(G_OBJECT(buffer), "marino-javascript") != NULL) {
+        javascript_highlight_buffer(buffer);
+    }
+    if (g_object_get_data(G_OBJECT(buffer), "marino-read-only") != NULL) {
+        return;
+    }
     GtkTextIter start;
     GtkTextIter end;
     gtk_text_buffer_get_bounds(buffer, &start, &end);
@@ -610,6 +643,15 @@ on_slider_changed(GtkRange *range, gpointer user_data)
     g_free(value);
 }
 
+/* Hide the dialog instead of destroying it, so it can open again. */
+static gboolean
+on_dialog_close_request(GtkWindow *window, gpointer user_data)
+{
+    (void) user_data;
+    gtk_widget_set_visible(GTK_WIDGET(window), FALSE);
+    return TRUE;
+}
+
 static void
 on_list_selected(GtkListBox *list_box, GtkListBoxRow *row, gpointer user_data)
 {
@@ -636,6 +678,75 @@ new_status_binding(GtkWidget *status,
     binding->control_id = g_strdup(control_id);
     binding->event_type = event_type;
     return binding;
+}
+
+/* The closed label is created when the dropdown is rooted, after the model
+ * is filled. Walking the tree at fill time misses that label, so the combo
+ * keeps the full option as its minimum width. The factory ellipsizes every
+ * closed label it creates. */
+static void
+combo_closed_setup(GtkSignalListItemFactory *factory,
+                   GtkListItem *item,
+                   gpointer user_data)
+{
+    GtkWidget *label = gtk_label_new(NULL);
+    gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+    gtk_label_set_xalign(GTK_LABEL(label), 0);
+    gtk_widget_set_hexpand(label, TRUE);
+    gtk_widget_set_halign(label, GTK_ALIGN_FILL);
+    gtk_list_item_set_child(item, label);
+    (void) factory;
+    (void) user_data;
+}
+
+static void
+combo_closed_bind(GtkSignalListItemFactory *factory,
+                  GtkListItem *item,
+                  gpointer user_data)
+{
+    GtkWidget *label = gtk_list_item_get_child(item);
+    GObject *object = gtk_list_item_get_item(item);
+    const char *text = "";
+    if (GTK_IS_STRING_OBJECT(object)) {
+        const char *value = gtk_string_object_get_string(GTK_STRING_OBJECT(object));
+        if (value != NULL) {
+            text = value;
+        }
+    }
+    gtk_label_set_text(GTK_LABEL(label), text);
+    (void) factory;
+    (void) user_data;
+}
+
+void
+control_renderer_ellipsize_combo(GtkWidget *combo)
+{
+    GtkDropDown *dropdown;
+    GtkListItemFactory *popup_factory;
+    GtkListItemFactory *closed_factory;
+    if (combo == NULL || !GTK_IS_DROP_DOWN(combo)) {
+        return;
+    }
+    if (g_object_get_data(G_OBJECT(combo), "marino-ellipsize-combo") != NULL) {
+        return;
+    }
+    g_object_set_data(G_OBJECT(combo), "marino-ellipsize-combo",
+                      GINT_TO_POINTER(1));
+    dropdown = GTK_DROP_DOWN(combo);
+    popup_factory = gtk_drop_down_get_factory(dropdown);
+    /* The popup keeps the default factory, so it can grow to the full
+     * option text. Sharing the closed factory would ellipsize that menu. */
+    if (gtk_drop_down_get_list_factory(dropdown) == NULL &&
+        popup_factory != NULL) {
+        gtk_drop_down_set_list_factory(dropdown, popup_factory);
+    }
+    closed_factory = gtk_signal_list_item_factory_new();
+    g_signal_connect(closed_factory, "setup",
+                     G_CALLBACK(combo_closed_setup), NULL);
+    g_signal_connect(closed_factory, "bind",
+                     G_CALLBACK(combo_closed_bind), NULL);
+    gtk_drop_down_set_factory(dropdown, closed_factory);
+    g_object_unref(closed_factory);
 }
 
 static GtkWidget *
@@ -703,7 +814,7 @@ password_toggle_button(GtkWidget *entry)
          child != NULL;
          child = gtk_widget_get_next_sibling(child)) {
         if (GTK_IS_BUTTON(child) &&
-            g_object_get_data(G_OBJECT(child), "allwhither-password-toggle") != NULL) {
+            g_object_get_data(G_OBJECT(child), "marino-password-toggle") != NULL) {
             return child;
         }
     }
@@ -719,7 +830,7 @@ sync_password_toggle(GtkEntry *entry)
     }
     gboolean shown = gtk_entry_get_visibility(entry);
     gboolean eye = GPOINTER_TO_INT(
-        g_object_get_data(G_OBJECT(button), "allwhither-password-toggle")) == 1;
+        g_object_get_data(G_OBJECT(button), "marino-password-toggle")) == 1;
     if (eye) {
         gtk_button_set_icon_name(
             GTK_BUTTON(button),
@@ -760,7 +871,7 @@ password_entry_row(GtkWidget *entry)
         ? gtk_button_new_from_icon_name("view-reveal-symbolic")
         : gtk_button_new_with_label("Show");
     g_object_set_data(
-        G_OBJECT(button), "allwhither-password-toggle", GINT_TO_POINTER(eye ? 1 : 2));
+        G_OBJECT(button), "marino-password-toggle", GINT_TO_POINTER(eye ? 1 : 2));
     control_renderer_use_pointing_hand(button);
     gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
     gtk_widget_set_hexpand(entry, TRUE);
@@ -854,7 +965,7 @@ control_renderer_style_widget(GtkWidget *widget,
         return;
     }
     static guint style_id;
-    char *class_name = g_strdup_printf("allwhither-color-%u", ++style_id);
+    char *class_name = g_strdup_printf("marino-color-%u", ++style_id);
     GString *css = g_string_new("");
     g_string_append_printf(css, ".%s {", class_name);
     if (background != NULL) {
@@ -862,8 +973,11 @@ control_renderer_style_widget(GtkWidget *widget,
             css, " background-color: %s; background-image: none;", background);
     }
     if (foreground != NULL) {
-        g_string_append_printf(
-            css, " color: %s; caret-color: %s;", foreground, foreground);
+        /* Leave caret-color unset. A dark caret-color inherits into a text
+         * view, and the theme draws that view with light text on a dark
+         * background without replacing the caret, so the caret disappears.
+         * An unset caret uses the text view's own color. */
+        g_string_append_printf(css, " color: %s;", foreground);
     }
     g_string_append(css, " }");
     if (background != NULL && foreground != NULL) {
@@ -891,7 +1005,7 @@ style_border(GtkWidget *widget, const char *style, int width, const char *color)
         return;
     }
     static guint border_id;
-    char *class_name = g_strdup_printf("allwhither-border-%u", ++border_id);
+    char *class_name = g_strdup_printf("marino-border-%u", ++border_id);
     char *css = g_strdup_printf(".%s { border: %dpx %s %s; }",
                                 class_name, width, style, color);
     GtkCssProvider *provider = gtk_css_provider_new();
@@ -910,7 +1024,7 @@ static void
 style_font(GtkWidget *widget, double font_size, gboolean points)
 {
     static guint font_id;
-    char *class_name = g_strdup_printf("allwhither-font-%u", ++font_id);
+    char *class_name = g_strdup_printf("marino-font-%u", ++font_id);
     char number[G_ASCII_DTOSTR_BUF_SIZE];
     g_ascii_formatd(number, G_ASCII_DTOSTR_BUF_SIZE, "%.6g", font_size);
     char *css = g_strdup_printf(".%s { font-size: %s%s; }",
@@ -931,7 +1045,7 @@ static void
 style_font_tree(GtkWidget *widget, double font_size, gboolean points, gboolean is_root)
 {
     if (!is_root &&
-        g_object_get_data(G_OBJECT(widget), "allwhither-control-root") != NULL) {
+        g_object_get_data(G_OBJECT(widget), "marino-control-root") != NULL) {
         return;
     }
     style_font(widget, font_size, points);
@@ -949,11 +1063,227 @@ remember_list_colors(GtkWidget *widget, const char *background, const char *fore
         return;
     }
     if (background != NULL) {
-        g_object_set_data_full(G_OBJECT(widget), "allwhither-bg", g_strdup(background), g_free);
+        g_object_set_data_full(G_OBJECT(widget), "marino-bg", g_strdup(background), g_free);
     }
     if (foreground != NULL) {
-        g_object_set_data_full(G_OBJECT(widget), "allwhither-fg", g_strdup(foreground), g_free);
+        g_object_set_data_full(G_OBJECT(widget), "marino-fg", g_strdup(foreground), g_free);
     }
+}
+
+/* A dark theme color painted onto a button or field matches the panel, so
+ * the control's own edges disappear. These classes lift that face and draw
+ * a border that stays visible against the panel. */
+typedef struct {
+    char *face;
+    char *edge;
+    gboolean installed;
+    char *css;
+} DarkFace;
+
+static gboolean
+parse_hex(const char *color, unsigned char out[3])
+{
+    int index;
+    if (color == NULL || color[0] != '#' || strlen(color) != 7) {
+        return FALSE;
+    }
+    for (index = 0; index < 3; index++) {
+        int high = g_ascii_xdigit_value(color[1 + index * 2]);
+        int low = g_ascii_xdigit_value(color[2 + index * 2]);
+        if (high < 0 || low < 0) {
+            return FALSE;
+        }
+        out[index] = (unsigned char) (high * 16 + low);
+    }
+    return TRUE;
+}
+
+static void
+format_mix(const char *from, const char *to, double amount, char out[8])
+{
+    unsigned char start[3];
+    unsigned char end[3];
+    int index;
+    if (!parse_hex(from, start) || !parse_hex(to, end)) {
+        g_strlcpy(out, "#000000", 8);
+        return;
+    }
+    out[0] = '#';
+    for (index = 0; index < 3; index++) {
+        int value = (int) (start[index] + (end[index] - start[index]) * amount + 0.5);
+        if (value < 0) {
+            value = 0;
+        }
+        if (value > 255) {
+            value = 255;
+        }
+        g_snprintf(out + 1 + index * 2, 3, "%02x", value);
+    }
+}
+
+static gboolean
+dark_control_fill(const char *background, char out[8])
+{
+    if (background == NULL ||
+        !g_str_equal(control_renderer_contrast_foreground(background), "#FFFFFF")) {
+        return FALSE;
+    }
+    format_mix(background, "#ffffff", 0.16, out);
+    return TRUE;
+}
+
+static DarkFace *
+dark_face_for(const char *background, const char *foreground)
+{
+    static GHashTable *faces = NULL;
+    static guint face_id = 0;
+    char fill[8];
+    char border[8];
+    char hover[8];
+    char line[8];
+    const char *ink;
+    char *key;
+    DarkFace *face;
+    GString *css;
+    if (!dark_control_fill(background, fill)) {
+        return NULL;
+    }
+    ink = (foreground != NULL && strlen(foreground) == 7) ? foreground : "#ffffff";
+    if (faces == NULL) {
+        faces = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    }
+    key = g_strdup_printf("%s|%s", background, ink);
+    face = g_hash_table_lookup(faces, key);
+    if (face != NULL) {
+        g_free(key);
+        return face;
+    }
+    format_mix(background, ink, 0.58, border);
+    format_mix(background, "#ffffff", 0.28, hover);
+    format_mix(background, ink, 0.34, line);
+    face = g_new0(DarkFace, 1);
+    face->face = g_strdup_printf("marino-face-%u", ++face_id);
+    face->edge = g_strdup_printf("marino-edge-%u", face_id);
+    css = g_string_new("");
+    g_string_append_printf(css,
+        "button.%s, entry.%s, dropdown.%s, textview.%s, list.%s {"
+        " background-color: %s; background-image: none; }",
+        face->face, face->face, face->face, face->face, face->face, fill);
+    g_string_append_printf(css,
+        "button.%s, entry.%s, dropdown.%s, scrolledwindow.%s {"
+        " border: 1px solid %s; border-radius: 4px; }",
+        face->edge, face->edge, face->edge, face->edge, border);
+    g_string_append_printf(css, "entry.%s { padding: 4px 8px; }", face->edge);
+    g_string_append_printf(css,
+        "button.%s:hover { background-color: %s; }",
+        face->edge, hover);
+    g_string_append_printf(css,
+        "checkbutton.%s check {"
+        " background-color: %s; border: 1px solid %s; border-radius: 3px;"
+        " min-width: 18px; min-height: 18px; }",
+        face->face, fill, border);
+    g_string_append_printf(css,
+        "checkbutton.%s radio {"
+        " background-color: %s; border: 1px solid %s; border-radius: 999px;"
+        " min-width: 18px; min-height: 18px; }",
+        face->face, fill, border);
+    g_string_append_printf(css,
+        "scale.%s trough {"
+        " background-color: %s; border: 1px solid %s;"
+        " min-height: 8px; border-radius: 4px; }",
+        face->face, fill, border);
+    g_string_append_printf(css,
+        "scale.%s slider {"
+        " background-color: %s; min-width: 18px; min-height: 18px;"
+        " border-radius: 9px; }",
+        face->face, border);
+    g_string_append_printf(css,
+        "list.%s row { border-bottom: 1px solid %s; padding: 2px 6px; }"
+        "list.%s row:selected { background-color: %s; }",
+        face->face, line, face->face, hover);
+    face->css = g_string_free(css, FALSE);
+    g_hash_table_insert(faces, key, face);
+    return face;
+}
+
+static void
+install_dark_face(GtkWidget *widget, DarkFace *face)
+{
+    GtkCssProvider *provider;
+    if (face == NULL || face->installed || widget == NULL) {
+        return;
+    }
+    provider = gtk_css_provider_new();
+    gtk_css_provider_load_from_string(provider, face->css);
+    gtk_style_context_add_provider_for_display(
+        gtk_widget_get_display(widget),
+        GTK_STYLE_PROVIDER(provider),
+        GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    g_object_unref(provider);
+    g_free(face->css);
+    face->css = NULL;
+    face->installed = TRUE;
+}
+
+static gboolean
+widget_wants_dark_face(GtkWidget *widget)
+{
+    GtkWidget *child;
+    if (GTK_IS_BUTTON(widget)) {
+        return gtk_widget_get_ancestor(widget, GTK_TYPE_DROP_DOWN) == NULL;
+    }
+    if (GTK_IS_ENTRY(widget) || GTK_IS_DROP_DOWN(widget) ||
+        GTK_IS_TEXT_VIEW(widget) || GTK_IS_CHECK_BUTTON(widget) ||
+        GTK_IS_SCALE(widget) || GTK_IS_LIST_BOX(widget)) {
+        return TRUE;
+    }
+    if (!GTK_IS_SCROLLED_WINDOW(widget)) {
+        return FALSE;
+    }
+    child = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(widget));
+    return child != NULL && (GTK_IS_TEXT_VIEW(child) || GTK_IS_LIST_BOX(child));
+}
+
+static void
+apply_dark_face(GtkWidget *widget, const char *background, const char *foreground)
+{
+    DarkFace *face;
+    gboolean edge;
+    if (!widget_wants_dark_face(widget)) {
+        return;
+    }
+    face = dark_face_for(background, foreground);
+    if (face == NULL) {
+        return;
+    }
+    install_dark_face(widget, face);
+    edge = g_object_get_data(G_OBJECT(widget), "marino-own-border") == NULL &&
+        (GTK_IS_BUTTON(widget) || GTK_IS_ENTRY(widget) ||
+         GTK_IS_DROP_DOWN(widget) || GTK_IS_SCROLLED_WINDOW(widget));
+    if (!GTK_IS_SCROLLED_WINDOW(widget)) {
+        gtk_widget_add_css_class(widget, face->face);
+    }
+    if (edge) {
+        gtk_widget_add_css_class(widget, face->edge);
+    }
+}
+
+static gboolean
+paint_control_fill(GtkWidget *widget, gboolean is_root)
+{
+    if (is_root) {
+        return TRUE;
+    }
+    /* A label or icon inside a button must stay transparent, or it covers
+     * the lifted face with the panel color. */
+    if (GTK_IS_LABEL(widget) || GTK_IS_IMAGE(widget)) {
+        return FALSE;
+    }
+    if (gtk_widget_get_ancestor(widget, GTK_TYPE_BUTTON) != NULL ||
+        gtk_widget_get_ancestor(widget, GTK_TYPE_DROP_DOWN) != NULL) {
+        return FALSE;
+    }
+    return TRUE;
 }
 
 static void
@@ -962,11 +1292,16 @@ style_control_tree(GtkWidget *widget,
                    const char *foreground,
                    gboolean is_root)
 {
-    if (!is_root && g_object_get_data(G_OBJECT(widget), "allwhither-control-root") != NULL) {
+    char fill[8];
+    const char *row_background = background;
+    if (!is_root && g_object_get_data(G_OBJECT(widget), "marino-control-root") != NULL) {
         return;
     }
+    if (dark_control_fill(background, fill)) {
+        row_background = fill;
+    }
     if (GTK_IS_LIST_BOX_ROW(widget)) {
-        control_renderer_style_widget(widget, background, foreground);
+        control_renderer_style_widget(widget, row_background, foreground);
         for (GtkWidget *child = gtk_widget_get_first_child(widget);
              child != NULL;
              child = gtk_widget_get_next_sibling(child)) {
@@ -974,8 +1309,15 @@ style_control_tree(GtkWidget *widget,
         }
         return;
     }
-    control_renderer_style_widget(widget, background, foreground);
-    remember_list_colors(widget, background, foreground);
+    control_renderer_style_widget(
+        widget,
+        paint_control_fill(widget, is_root) ? background : NULL,
+        foreground);
+    apply_dark_face(widget, background, foreground);
+    remember_list_colors(
+        widget,
+        GTK_IS_LIST_BOX(widget) ? row_background : background,
+        foreground);
     for (GtkWidget *child = gtk_widget_get_first_child(widget);
          child != NULL;
          child = gtk_widget_get_next_sibling(child)) {
@@ -988,7 +1330,7 @@ remove_overlay_class(GtkWidget *widget, const char *class_name, gboolean is_root
 {
     if (class_name == NULL) return;
     if (!is_root &&
-        g_object_get_data(G_OBJECT(widget), "allwhither-control-root") != NULL) {
+        g_object_get_data(G_OBJECT(widget), "marino-control-root") != NULL) {
         return;
     }
     gtk_widget_remove_css_class(widget, class_name);
@@ -1003,7 +1345,7 @@ static void
 add_overlay_class(GtkWidget *widget, const char *class_name, gboolean is_root)
 {
     if (!is_root &&
-        g_object_get_data(G_OBJECT(widget), "allwhither-control-root") != NULL) {
+        g_object_get_data(G_OBJECT(widget), "marino-control-root") != NULL) {
         return;
     }
     gtk_widget_add_css_class(widget, class_name);
@@ -1028,16 +1370,16 @@ control_renderer_overlay_color(GtkWidget *widget,
     const char *previous_class;
     GtkCssProvider *previous_provider;
     if (widget == NULL) return;
-    previous_background = g_object_get_data(G_OBJECT(widget), "allwhither-overlay-bg");
-    previous_foreground = g_object_get_data(G_OBJECT(widget), "allwhither-overlay-fg");
+    previous_background = g_object_get_data(G_OBJECT(widget), "marino-overlay-bg");
+    previous_foreground = g_object_get_data(G_OBJECT(widget), "marino-overlay-fg");
     next_background = set_background
         ? (background != NULL ? g_strdup(background) : NULL)
         : g_strdup(previous_background);
     next_foreground = set_foreground
         ? (foreground != NULL ? g_strdup(foreground) : NULL)
         : g_strdup(previous_foreground);
-    previous_class = g_object_get_data(G_OBJECT(widget), "allwhither-overlay-class");
-    previous_provider = g_object_get_data(G_OBJECT(widget), "allwhither-overlay-provider");
+    previous_class = g_object_get_data(G_OBJECT(widget), "marino-overlay-class");
+    previous_provider = g_object_get_data(G_OBJECT(widget), "marino-overlay-provider");
     if (previous_class != NULL) {
         char *class_copy = g_strdup(previous_class);
         remove_overlay_class(widget, class_copy, TRUE);
@@ -1048,15 +1390,15 @@ control_renderer_overlay_color(GtkWidget *widget,
             gtk_widget_get_display(widget),
             GTK_STYLE_PROVIDER(previous_provider));
     }
-    g_object_set_data_full(G_OBJECT(widget), "allwhither-overlay-bg",
+    g_object_set_data_full(G_OBJECT(widget), "marino-overlay-bg",
                            next_background, g_free);
-    g_object_set_data_full(G_OBJECT(widget), "allwhither-overlay-fg",
+    g_object_set_data_full(G_OBJECT(widget), "marino-overlay-fg",
                            next_foreground, g_free);
-    g_object_set_data_full(G_OBJECT(widget), "allwhither-overlay-class", NULL, g_free);
-    g_object_set_data_full(G_OBJECT(widget), "allwhither-overlay-provider", NULL, g_object_unref);
+    g_object_set_data_full(G_OBJECT(widget), "marino-overlay-class", NULL, g_free);
+    g_object_set_data_full(G_OBJECT(widget), "marino-overlay-provider", NULL, g_object_unref);
     if (next_background == NULL && next_foreground == NULL) return;
     static guint overlay_id;
-    char *class_name = g_strdup_printf("allwhither-overlay-%u", ++overlay_id);
+    char *class_name = g_strdup_printf("marino-overlay-%u", ++overlay_id);
     GString *css = g_string_new("");
     g_string_append_printf(css, ".%s {", class_name);
     if (next_background != NULL) {
@@ -1064,8 +1406,8 @@ control_renderer_overlay_color(GtkWidget *widget,
                                next_background);
     }
     if (next_foreground != NULL) {
-        g_string_append_printf(css, " color: %s; caret-color: %s;",
-                               next_foreground, next_foreground);
+        /* Same as control_renderer_style_widget: do not set caret-color. */
+        g_string_append_printf(css, " color: %s;", next_foreground);
     }
     g_string_append(css, " }");
     GtkCssProvider *provider = gtk_css_provider_new();
@@ -1075,9 +1417,9 @@ control_renderer_overlay_color(GtkWidget *widget,
         GTK_STYLE_PROVIDER(provider),
         GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
     add_overlay_class(widget, class_name, TRUE);
-    g_object_set_data_full(G_OBJECT(widget), "allwhither-overlay-class",
+    g_object_set_data_full(G_OBJECT(widget), "marino-overlay-class",
                            class_name, g_free);
-    g_object_set_data_full(G_OBJECT(widget), "allwhither-overlay-provider",
+    g_object_set_data_full(G_OBJECT(widget), "marino-overlay-provider",
                            provider, g_object_unref);
     g_string_free(css, TRUE);
 }
@@ -1188,11 +1530,23 @@ apply_layout(ResponsiveBox *entry)
     if (json_object_has_member(entry->layout, "spread")) {
         ui_read_boolean(entry->layout, "spread", &spread);
     }
+    gboolean align_set = FALSE;
+    const char *align = "center";
+    if (json_object_has_member(entry->layout, "align") &&
+        ui_read_string(entry->layout, "align", &align)) {
+        align_set = TRUE;
+    }
+    GtkAlign cross = GTK_ALIGN_CENTER;
+    if (g_str_equal(align, "start")) {
+        cross = GTK_ALIGN_START;
+    } else if (g_str_equal(align, "end")) {
+        cross = GTK_ALIGN_END;
+    }
     /* A packed row keeps each child at its own width instead of equal columns. */
     gboolean pack = horizontal && !spread;
     gtk_orientable_set_orientation(GTK_ORIENTABLE(entry->box),
         horizontal ? GTK_ORIENTATION_HORIZONTAL : GTK_ORIENTATION_VERTICAL);
-    if (g_object_get_data(G_OBJECT(entry->box), "allwhither-aspect-tree") != NULL) {
+    if (g_object_get_data(G_OBJECT(entry->box), "marino-aspect-tree") != NULL) {
         gtk_box_set_spacing(GTK_BOX(entry->box), 0);
         gtk_box_set_homogeneous(GTK_BOX(entry->box), TRUE);
         for (GtkWidget *child = gtk_widget_get_first_child(entry->box);
@@ -1208,19 +1562,19 @@ apply_layout(ResponsiveBox *entry)
     for (GtkWidget *child = gtk_widget_get_first_child(entry->box);
          child != NULL; child = gtk_widget_get_next_sibling(child)) {
         has_fixed_width_child |= gtk_widget_get_visible(child) &&
-            g_object_get_data(G_OBJECT(child), "allwhither-fixed-width") != NULL;
+            g_object_get_data(G_OBJECT(child), "marino-fixed-width") != NULL;
     }
     gtk_box_set_homogeneous(GTK_BOX(entry->box),
                             horizontal && spread && !has_fixed_width_child);
     for (GtkWidget *child = gtk_widget_get_first_child(entry->box);
          child != NULL; child = gtk_widget_get_next_sibling(child)) {
         gboolean automatic =
-            g_object_get_data(G_OBJECT(child), "allwhither-auto-hexpand") != NULL;
+            g_object_get_data(G_OBJECT(child), "marino-auto-hexpand") != NULL;
         gboolean fixed_width =
-            g_object_get_data(G_OBJECT(child), "allwhither-fixed-width") != NULL;
+            g_object_get_data(G_OBJECT(child), "marino-fixed-width") != NULL;
         if (pack) {
             gtk_widget_set_hexpand(child, FALSE);
-            g_object_set_data(G_OBJECT(child), "allwhither-auto-hexpand", NULL);
+            g_object_set_data(G_OBJECT(child), "marino-auto-hexpand", NULL);
             if (gtk_widget_get_halign(child) != GTK_ALIGN_CENTER) {
                 gtk_widget_set_halign(child, GTK_ALIGN_START);
             }
@@ -1228,17 +1582,23 @@ apply_layout(ResponsiveBox *entry)
             gtk_widget_set_hexpand(child, !horizontal);
         } else if (horizontal && !gtk_widget_get_hexpand(child)) {
             gtk_widget_set_hexpand(child, TRUE);
-            g_object_set_data(G_OBJECT(child), "allwhither-auto-hexpand", GINT_TO_POINTER(1));
+            g_object_set_data(G_OBJECT(child), "marino-auto-hexpand", GINT_TO_POINTER(1));
         } else if (!horizontal && automatic) {
             gtk_widget_set_hexpand(child, FALSE);
-            g_object_set_data(G_OBJECT(child), "allwhither-auto-hexpand", NULL);
+            g_object_set_data(G_OBJECT(child), "marino-auto-hexpand", NULL);
         }
         if (horizontal || automatic) {
             /* A child that expands vertically keeps the row's full height.
-             * Start alignment would leave a percent-height list at its minimum. */
+             * End alignment would leave a percent-height list at its minimum. */
             gboolean fill_height = widget_fills_height(child);
             gtk_widget_set_valign(child,
-                horizontal && !fill_height ? GTK_ALIGN_CENTER : GTK_ALIGN_FILL);
+                horizontal && !fill_height ? cross : GTK_ALIGN_FILL);
+        }
+        if (!horizontal && align_set &&
+            !gtk_widget_get_hexpand(child) &&
+            !G_TYPE_CHECK_INSTANCE_TYPE(child, percent_width_get_type()) &&
+            gtk_widget_get_halign(child) != GTK_ALIGN_CENTER) {
+            gtk_widget_set_halign(child, cross);
         }
     }
 }
@@ -1350,7 +1710,7 @@ track_aspect_fit(GtkWidget *widget, JsonObject *spec, double ratio)
             entry->margin = margin;
         }
     }
-    g_object_set_data(G_OBJECT(widget), "allwhither-aspect-fit", GINT_TO_POINTER(1));
+    g_object_set_data(G_OBJECT(widget), "marino-aspect-fit", GINT_TO_POINTER(1));
     g_ptr_array_add(aspect_fits, entry);
 }
 
@@ -1369,7 +1729,7 @@ ensure_flex_button_css(GtkWidget *widget)
     GtkCssProvider *provider = gtk_css_provider_new();
     gtk_css_provider_load_from_string(
         provider,
-        "button.allwhither-flex-button, button.allwhither-flex-button label {"
+        "button.marino-flex-button, button.marino-flex-button label {"
         " min-width: 0; min-height: 0; padding: 0; }");
     gtk_style_context_add_provider_for_display(
         gtk_widget_get_display(widget),
@@ -1732,6 +2092,12 @@ append_control(GtkWidget *parent,
     if (has_height) {
         ui_read_dimension(spec, "height", &height_is_percent, &height_value);
     }
+    /* A pixel width is a fixed column. The max-width wrapper keeps that width
+     * while a horizontal parent gives the leftover to children without one. */
+    if (has_width && !width_is_percent && !has_max_width) {
+        has_max_width = TRUE;
+        max_width = (int) width_value;
+    }
     int requested_width = has_width && !width_is_percent ? (int) width_value : -1;
     int requested_height = has_height && !height_is_percent ? (int) height_value : -1;
     if (has_max_width && requested_width > max_width) {
@@ -1798,6 +2164,10 @@ append_control(GtkWidget *parent,
         ui_read_string(spec, "borderStyle", &style);
         ui_read_string(spec, "borderColor", &color);
         ui_read_integer(spec, "borderWidth", &border_width);
+        if (style != NULL && !g_str_equal(style, "none")) {
+            g_object_set_data(G_OBJECT(control), "marino-own-border",
+                              GINT_TO_POINTER(1));
+        }
         style_border(control, style, border_width, color);
     }
     double font_size = 0;
@@ -1806,14 +2176,14 @@ append_control(GtkWidget *parent,
         style_font_tree(control, font_size, font_points, TRUE);
     }
     resolve_control_colors(spec, &background, &foreground);
-    g_object_set_data(G_OBJECT(control), "allwhither-control-root", GINT_TO_POINTER(1));
+    g_object_set_data(G_OBJECT(control), "marino-control-root", GINT_TO_POINTER(1));
     if (background != NULL || foreground != NULL) {
         style_control_tree(control, background, foreground, TRUE);
     }
     action_runtime_register(runtime, control_id, control);
     GtkWidget *rendered = control;
     GtkWidget *max_width_widget = NULL;
-    AspectFit *aspect = g_object_get_data(G_OBJECT(control), "allwhither-aspect-fit")
+    AspectFit *aspect = g_object_get_data(G_OBJECT(control), "marino-aspect-fit")
         == NULL ? NULL : aspect_fit_for(control);
     if (width_is_percent && aspect == NULL) {
         rendered = percent_width_new(control, width_value, centered);
@@ -1825,7 +2195,7 @@ append_control(GtkWidget *parent,
         rendered = max_width_widget;
         gtk_widget_set_hexpand(rendered, TRUE);
         gtk_widget_set_halign(rendered, GTK_ALIGN_FILL);
-        g_object_set_data(G_OBJECT(rendered), "allwhither-fixed-width",
+        g_object_set_data(G_OBJECT(rendered), "marino-fixed-width",
                           GINT_TO_POINTER(1));
         /* This widget does not forward a child's expand flag, so copy it.
          * Fill alignment lets a horizontal parent pass its row height down. */
@@ -1851,7 +2221,7 @@ append_control(GtkWidget *parent,
         gtk_widget_set_hexpand(slot, !has_max_width);
         gtk_widget_set_halign(rendered, GTK_ALIGN_FILL);
         if (has_max_width) {
-            g_object_set_data(G_OBJECT(slot), "allwhither-fixed-width",
+            g_object_set_data(G_OBJECT(slot), "marino-fixed-width",
                               GINT_TO_POINTER(1));
         }
         if (widget_fills_height(rendered)) {
@@ -1874,13 +2244,303 @@ append_control(GtkWidget *parent,
             rendered, json_object_get_array_member(spec, "media"));
     }
     /* Percent tracking would overwrite the square on the next tick. */
-    if (g_object_get_data(G_OBJECT(control), "allwhither-aspect-fit") == NULL &&
+    if (g_object_get_data(G_OBJECT(control), "marino-aspect-fit") == NULL &&
         (width_is_percent || height_is_percent || has_max_width)) {
         track_responsive_size(control, size_parent,
                               has_width, requested_width, width_is_percent, width_value,
                               has_height, requested_height, height_is_percent, height_value,
                               has_max_width, max_width, max_width_widget);
     }
+}
+
+typedef struct {
+    double x;
+    double y;
+    double w;
+    double h;
+    char *text;
+    gboolean hot;
+} WireBox;
+
+typedef struct {
+    double width;
+    double height;
+    GPtrArray *boxes;
+} WirePicture;
+
+static void
+wire_box_free(gpointer data)
+{
+    WireBox *box = data;
+    g_free(box->text);
+    g_free(box);
+}
+
+static void
+wire_picture_free(gpointer data)
+{
+    WirePicture *picture = data;
+    if (picture == NULL) return;
+    if (picture->boxes != NULL) g_ptr_array_free(picture->boxes, TRUE);
+    g_free(picture);
+}
+
+static gboolean
+wire_blank(const char *json)
+{
+    const char *cursor;
+    if (json == NULL) return TRUE;
+    for (cursor = json; *cursor != '\0'; cursor++) {
+        if (!g_ascii_isspace(*cursor)) return FALSE;
+    }
+    return TRUE;
+}
+
+static gboolean
+wire_number(JsonObject *object, const char *key, double *out, gboolean required)
+{
+    JsonNode *node;
+    GType type;
+    if (!json_object_has_member(object, key)) return !required;
+    node = json_object_get_member(object, key);
+    if (node == NULL || !JSON_NODE_HOLDS_VALUE(node)) return FALSE;
+    type = json_node_get_value_type(node);
+    if (type == G_TYPE_INT64) {
+        *out = (double) json_node_get_int(node);
+    } else if (type == G_TYPE_DOUBLE) {
+        *out = json_node_get_double(node);
+    } else {
+        return FALSE;
+    }
+    return isfinite(*out);
+}
+
+static void
+wire_rgb(cairo_t *cr, int red, int green, int blue)
+{
+    cairo_set_source_rgb(cr, red / 255.0, green / 255.0, blue / 255.0);
+}
+
+static char *
+wire_fit_text(cairo_t *cr, const char *text, double max_width)
+{
+    cairo_text_extents_t extents;
+    glong length;
+    glong keep;
+    const char *end;
+    char *prefix;
+    char *candidate;
+    if (text == NULL || text[0] == '\0' || max_width <= 0) return g_strdup("");
+    cairo_text_extents(cr, text, &extents);
+    if (extents.x_advance <= max_width) return g_strdup(text);
+    length = g_utf8_strlen(text, -1);
+    for (keep = length - 1; keep > 0; keep--) {
+        end = text;
+        for (glong index = 0; index < keep && *end != '\0'; index++) {
+            end = g_utf8_next_char(end);
+        }
+        prefix = g_strndup(text, (gsize) (end - text));
+        candidate = g_strconcat(prefix, "...", NULL);
+        g_free(prefix);
+        cairo_text_extents(cr, candidate, &extents);
+        if (extents.x_advance <= max_width) return candidate;
+        g_free(candidate);
+    }
+    return g_strdup("");
+}
+
+static void
+wire_draw(GtkDrawingArea *area,
+          cairo_t *cr,
+          int width,
+          int height,
+          gpointer user_data)
+{
+    WirePicture *picture = g_object_get_data(G_OBJECT(area), "marino-wire");
+    double canvas_width = picture != NULL && picture->width > 0 ? picture->width : 800;
+    double canvas_height = picture != NULL && picture->height > 0 ? picture->height : 600;
+    double scale;
+    double origin_x;
+    double origin_y;
+    guint index;
+    (void) user_data;
+    if (width <= 0 || height <= 0) return;
+    wire_rgb(cr, 247, 249, 252);
+    cairo_paint(cr);
+    scale = MIN((double) width / canvas_width, (double) height / canvas_height);
+    if (!isfinite(scale) || scale <= 0) return;
+    origin_x = ((double) width - canvas_width * scale) / 2.0;
+    origin_y = ((double) height - canvas_height * scale) / 2.0;
+    wire_rgb(cr, 255, 255, 255);
+    cairo_rectangle(cr, origin_x, origin_y, canvas_width * scale, canvas_height * scale);
+    cairo_fill(cr);
+    cairo_set_line_width(cr, 1);
+    wire_rgb(cr, 208, 215, 226);
+    cairo_rectangle(cr, origin_x + 0.5, origin_y + 0.5,
+                    canvas_width * scale - 1, canvas_height * scale - 1);
+    cairo_stroke(cr);
+    if (picture == NULL || picture->boxes == NULL) return;
+    for (index = 0; index < picture->boxes->len; index++) {
+        WireBox *box = g_ptr_array_index(picture->boxes, index);
+        double rx = floor(origin_x + box->x * scale);
+        double ry = floor(origin_y + box->y * scale);
+        double rw = floor(box->w * scale);
+        double rh = floor(box->h * scale);
+        cairo_font_extents_t font;
+        char *shown;
+        if (rw < 2 || rh < 2) continue;
+        wire_rgb(cr, 255, 255, 255);
+        cairo_rectangle(cr, rx, ry, rw, rh);
+        cairo_fill(cr);
+        cairo_set_line_width(cr, box->hot ? 2 : 1);
+        if (box->hot) wire_rgb(cr, 42, 111, 219);
+        else wire_rgb(cr, 107, 124, 144);
+        cairo_rectangle(cr, rx + 0.5, ry + 0.5, rw - 1, rh - 1);
+        cairo_stroke(cr);
+        if (box->text == NULL || box->text[0] == '\0' || rh < 14) continue;
+        cairo_save(cr);
+        cairo_rectangle(cr, rx + 2, ry + 2, rw - 4, rh - 4);
+        cairo_clip(cr);
+        cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+        cairo_set_font_size(cr, rh < 18 ? 10 : 12);
+        cairo_font_extents(cr, &font);
+        wire_rgb(cr, 28, 36, 48);
+        shown = wire_fit_text(cr, box->text, rw - 8);
+        cairo_move_to(cr, rx + 4, ry + 4 + font.ascent);
+        cairo_show_text(cr, shown);
+        g_free(shown);
+        cairo_restore(cr);
+    }
+}
+
+static WirePicture *
+wire_parse(const char *json, const char **error)
+{
+    WirePicture *picture = g_new0(WirePicture, 1);
+    JsonParser *parser;
+    GError *parse_error = NULL;
+    JsonNode *root;
+    JsonObject *object;
+    JsonArray *boxes;
+    guint count;
+    guint index;
+    double width = 800;
+    double height = 600;
+    picture->width = 800;
+    picture->height = 600;
+    picture->boxes = g_ptr_array_new_with_free_func(wire_box_free);
+    if (wire_blank(json)) return picture;
+    parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, json, -1, &parse_error)) {
+        g_clear_error(&parse_error);
+        g_object_unref(parser);
+        wire_picture_free(picture);
+        *error = "setWireframe requires a JSON picture.";
+        return NULL;
+    }
+    root = json_parser_get_root(parser);
+    if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root)) {
+        g_object_unref(parser);
+        wire_picture_free(picture);
+        *error = "setWireframe requires a JSON picture.";
+        return NULL;
+    }
+    object = json_node_get_object(root);
+    if (json_object_has_member(object, "width") &&
+        (!wire_number(object, "width", &width, TRUE) || width <= 0 || width > 100000)) {
+        g_object_unref(parser);
+        wire_picture_free(picture);
+        *error = "setWireframe requires a JSON picture.";
+        return NULL;
+    }
+    if (json_object_has_member(object, "height") &&
+        (!wire_number(object, "height", &height, TRUE) || height <= 0 || height > 100000)) {
+        g_object_unref(parser);
+        wire_picture_free(picture);
+        *error = "setWireframe requires a JSON picture.";
+        return NULL;
+    }
+    picture->width = json_object_has_member(object, "width") ? width : 800;
+    picture->height = json_object_has_member(object, "height") ? height : 600;
+    if (json_object_has_member(object, "boxes") &&
+        !JSON_NODE_HOLDS_ARRAY(json_object_get_member(object, "boxes"))) {
+        g_object_unref(parser);
+        wire_picture_free(picture);
+        *error = "setWireframe requires a JSON picture.";
+        return NULL;
+    }
+    if (!json_object_has_member(object, "boxes")) {
+        g_object_unref(parser);
+        return picture;
+    }
+    boxes = json_object_get_array_member(object, "boxes");
+    count = json_array_get_length(boxes);
+    for (index = 0; index < count && picture->boxes->len < 400; index++) {
+        JsonNode *node = json_array_get_element(boxes, index);
+        JsonObject *box_object;
+        double x = 0;
+        double y = 0;
+        double box_width = 0;
+        double box_height = 0;
+        WireBox *box;
+        const char *text;
+        if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) continue;
+        box_object = json_node_get_object(node);
+        if (!wire_number(box_object, "x", &x, TRUE) ||
+            !wire_number(box_object, "y", &y, TRUE) ||
+            !wire_number(box_object, "w", &box_width, TRUE) ||
+            !wire_number(box_object, "h", &box_height, TRUE) ||
+            box_width <= 0 || box_height <= 0 ||
+            box_width > 100000 || box_height > 100000) {
+            continue;
+        }
+        box = g_new0(WireBox, 1);
+        box->x = x;
+        box->y = y;
+        box->w = box_width;
+        box->h = box_height;
+        text = "";
+        if (json_object_has_member(box_object, "text") &&
+            JSON_NODE_HOLDS_VALUE(json_object_get_member(box_object, "text")) &&
+            json_node_get_value_type(json_object_get_member(box_object, "text")) == G_TYPE_STRING) {
+            const char *raw = json_object_get_string_member(box_object, "text");
+            const char *end = raw != NULL ? raw : "";
+            glong kept = 0;
+            while (*end != '\0' && kept < 80) {
+                end = g_utf8_next_char(end);
+                kept++;
+            }
+            box->text = g_strndup(raw != NULL ? raw : "", (gsize) (end - (raw != NULL ? raw : "")));
+        } else {
+            box->text = g_strdup(text);
+        }
+        {
+            JsonNode *hot_node = json_object_get_member(box_object, "hot");
+            box->hot = hot_node != NULL && JSON_NODE_HOLDS_VALUE(hot_node) &&
+                json_node_get_value_type(hot_node) == G_TYPE_BOOLEAN &&
+                json_node_get_boolean(hot_node);
+        }
+        g_ptr_array_add(picture->boxes, box);
+    }
+    g_object_unref(parser);
+    return picture;
+}
+
+gboolean
+control_renderer_set_wireframe(GtkWidget *widget, const char *json, const char **error)
+{
+    WirePicture *picture;
+    if (error != NULL) *error = NULL;
+    if (widget == NULL || !GTK_IS_DRAWING_AREA(widget) ||
+        g_object_get_data(G_OBJECT(widget), "marino-wireframe") == NULL) {
+        if (error != NULL) *error = "Control does not display a wireframe.";
+        return FALSE;
+    }
+    picture = wire_parse(json, error);
+    if (picture == NULL) return FALSE;
+    g_object_set_data_full(G_OBJECT(widget), "marino-wire", picture, wire_picture_free);
+    gtk_widget_queue_draw(widget);
+    return TRUE;
 }
 
 gboolean
@@ -1913,17 +2573,23 @@ control_renderer_render(const char *control_id,
         if (json_object_has_member(spec, "icon")) {
             ui_read_string(spec, "icon", &icon);
         }
-        gboolean edit_icon = icon != NULL && g_str_equal(icon, "edit");
-        GtkWidget *button = edit_icon
-            ? gtk_button_new_from_icon_name("document-edit-symbolic")
+        const char *gtk_icon = button_icon_gtk_name(icon);
+        gboolean use_icon = FALSE;
+        if (gtk_icon != NULL) {
+            GtkIconTheme *theme = gtk_icon_theme_get_for_display(
+                gtk_widget_get_display(parent));
+            use_icon = gtk_icon_theme_has_icon(theme, gtk_icon);
+        }
+        GtkWidget *button = use_icon
+            ? gtk_button_new_from_icon_name(gtk_icon)
             : gtk_button_new_with_label(text);
-        if (edit_icon) {
+        if (use_icon) {
             gtk_widget_set_tooltip_text(button, text);
             gtk_accessible_update_property(
                 GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_PROPERTY_LABEL, text, -1);
         }
         ButtonBinding *binding = g_new0(ButtonBinding, 1);
-        binding->keep_icon = edit_icon;
+        binding->keep_icon = use_icon;
         binding->status = status;
         binding->clicked_text = g_strdup(clicked_text);
         binding->runtime = runtime;
@@ -1933,7 +2599,7 @@ control_renderer_render(const char *control_id,
         control_renderer_use_pointing_hand(button);
         gtk_widget_set_halign(button, GTK_ALIGN_START);
         gboolean flex_button =
-            g_object_get_data(G_OBJECT(parent), "allwhither-aspect-tree") != NULL;
+            g_object_get_data(G_OBJECT(parent), "marino-aspect-tree") != NULL;
         if (!flex_button && json_object_has_member(spec, "padding")) {
             int padding = -1;
             if (ui_read_integer(spec, "padding", &padding) && padding == 0 &&
@@ -1944,7 +2610,7 @@ control_renderer_render(const char *control_id,
         }
         if (flex_button) {
             ensure_flex_button_css(button);
-            gtk_widget_add_css_class(button, "allwhither-flex-button");
+            gtk_widget_add_css_class(button, "marino-flex-button");
             gtk_widget_set_hexpand(button, TRUE);
             gtk_widget_set_vexpand(button, TRUE);
             gtk_widget_set_halign(button, GTK_ALIGN_FILL);
@@ -1968,6 +2634,8 @@ control_renderer_render(const char *control_id,
         /* gtk_drop_down_new() takes ownership of the model. */
         GtkWidget *combo = gtk_drop_down_new(G_LIST_MODEL(options), NULL);
         gtk_drop_down_set_selected(GTK_DROP_DOWN(combo), (guint) selected_index);
+        control_renderer_ellipsize_combo(combo);
+        gtk_widget_set_hexpand(combo, TRUE);
         StatusBinding *binding =
             new_status_binding(status, label, runtime, control_id, "change");
         g_signal_connect_data(combo, "notify::selected", G_CALLBACK(on_combo_changed),
@@ -1976,9 +2644,11 @@ control_renderer_render(const char *control_id,
         return TRUE;
     }
     if (g_str_equal(type, "textField")) {
-        const char *label;
+        const char *label = NULL;
         const char *value;
-        ui_read_string(spec, "label", &label);
+        if (json_object_has_member(spec, "label")) {
+            ui_read_string(spec, "label", &label);
+        }
         ui_read_string_value(spec, "value", &value);
         const char *placeholder = "";
         if (json_object_has_member(spec, "placeholder")) {
@@ -1988,25 +2658,29 @@ control_renderer_render(const char *control_id,
         if (json_object_has_member(spec, "password")) {
             ui_read_boolean(spec, "password", &password);
         }
+        const char *status_label = label != NULL ? label : control_id;
         GtkWidget *entry = gtk_entry_new();
         gtk_editable_set_text(GTK_EDITABLE(entry), value);
         gtk_entry_set_placeholder_text(GTK_ENTRY(entry), placeholder);
         gtk_entry_set_visibility(GTK_ENTRY(entry), !password);
         StatusBinding *binding =
-            new_status_binding(status, label, runtime, control_id, "input");
+            new_status_binding(status, status_label, runtime, control_id, "input");
         g_signal_connect_data(entry, "changed", G_CALLBACK(on_entry_changed),
                               binding, free_status_binding, 0);
         JsonNode *actions_node = json_object_get_member(spec, "actions");
         if (actions_node != NULL && JSON_NODE_HOLDS_OBJECT(actions_node) &&
             json_object_has_member(json_node_get_object(actions_node), "enter")) {
             StatusBinding *enter_binding =
-                new_status_binding(status, label, runtime, control_id, NULL);
+                new_status_binding(status, status_label, runtime, control_id, NULL);
             g_signal_connect_data(entry, "activate",
                                   G_CALLBACK(on_entry_activated),
                                   enter_binding, free_status_binding, 0);
         }
         GtkWidget *field = password ? password_entry_row(entry) : entry;
-        append_control(parent, labeled_control(label, field), spec, control_id, runtime);
+        if (label != NULL) {
+            field = labeled_control(label, field);
+        }
+        append_control(parent, field, spec, control_id, runtime);
         return TRUE;
     }
     if (g_str_equal(type, "textArea")) {
@@ -2018,17 +2692,84 @@ control_renderer_render(const char *control_id,
         gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(text_view), GTK_WRAP_WORD_CHAR);
         gtk_text_buffer_set_text(
             gtk_text_view_get_buffer(GTK_TEXT_VIEW(text_view)), value, -1);
+        gboolean highlight_javascript = FALSE;
+        if (json_object_has_member(spec, "highlight")) {
+            const char *highlight = NULL;
+            ui_read_string(spec, "highlight", &highlight);
+            highlight_javascript = highlight != NULL &&
+                                   g_str_equal(highlight, "javascript");
+        }
+        if (json_object_has_member(spec, "readOnly") &&
+            json_object_get_boolean_member(spec, "readOnly")) {
+            GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(text_view));
+            gtk_text_view_set_editable(GTK_TEXT_VIEW(text_view), FALSE);
+            gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(text_view), FALSE);
+            gtk_text_view_set_monospace(GTK_TEXT_VIEW(text_view), TRUE);
+            g_object_set_data(G_OBJECT(buffer), "marino-read-only",
+                              GINT_TO_POINTER(1));
+        }
+        if (highlight_javascript) {
+            GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(text_view));
+            gtk_text_view_set_monospace(GTK_TEXT_VIEW(text_view), TRUE);
+            gtk_text_view_set_left_margin(GTK_TEXT_VIEW(text_view), 4);
+            gtk_text_view_set_right_margin(GTK_TEXT_VIEW(text_view), 4);
+            gtk_text_view_set_top_margin(GTK_TEXT_VIEW(text_view), 4);
+            g_object_set_data(G_OBJECT(buffer), "marino-javascript",
+                              GINT_TO_POINTER(1));
+        }
         GtkWidget *scroll = gtk_scrolled_window_new();
-        gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), 96);
+        gboolean height_is_percent = FALSE;
+        double height_value = 0;
+        gboolean has_area_height = json_object_has_member(spec, "height") &&
+            ui_read_dimension(spec, "height", &height_is_percent, &height_value);
+        gtk_scrolled_window_set_min_content_height(
+            GTK_SCROLLED_WINDOW(scroll),
+            has_area_height && !height_is_percent && height_value > 96
+                ? (int) height_value : 96);
         gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
                                        GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+        if (has_area_height && height_is_percent) {
+            gtk_widget_set_hexpand(scroll, TRUE);
+            gtk_widget_set_vexpand(scroll, TRUE);
+            gtk_widget_set_halign(scroll, GTK_ALIGN_FILL);
+            gtk_widget_set_valign(scroll, GTK_ALIGN_FILL);
+        }
         gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), text_view);
+        GtkWidget *field = scroll;
+        if (highlight_javascript) {
+            GtkWidget *column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+            GtkWidget *error = gtk_label_new("");
+            gtk_label_set_xalign(GTK_LABEL(error), 0);
+            gtk_label_set_wrap(GTK_LABEL(error), TRUE);
+            gtk_label_set_wrap_mode(GTK_LABEL(error), PANGO_WRAP_WORD_CHAR);
+            gtk_label_set_max_width_chars(GTK_LABEL(error), 80);
+            gtk_widget_set_halign(error, GTK_ALIGN_FILL);
+            gtk_widget_set_visible(error, FALSE);
+            PangoAttrList *attrs = pango_attr_list_new();
+            pango_attr_list_insert(attrs, pango_attr_foreground_new(
+                0xD3 * 257, 0x2F * 257, 0x2F * 257));
+            gtk_label_set_attributes(GTK_LABEL(error), attrs);
+            pango_attr_list_unref(attrs);
+            gtk_box_append(GTK_BOX(column), scroll);
+            gtk_box_append(GTK_BOX(column), error);
+            GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(text_view));
+            g_object_set_data(G_OBJECT(buffer), "marino-javascript-error", error);
+            if (has_area_height && height_is_percent) {
+                gtk_widget_set_hexpand(column, TRUE);
+                gtk_widget_set_vexpand(column, TRUE);
+                gtk_widget_set_halign(column, GTK_ALIGN_FILL);
+                gtk_widget_set_valign(column, GTK_ALIGN_FILL);
+            }
+            javascript_highlight_buffer(buffer);
+            javascript_indent_attach(GTK_TEXT_VIEW(text_view));
+            field = column;
+        }
         StatusBinding *binding =
             new_status_binding(status, label, runtime, control_id, "input");
         g_signal_connect_data(gtk_text_view_get_buffer(GTK_TEXT_VIEW(text_view)),
                               "changed", G_CALLBACK(on_text_buffer_changed),
                               binding, free_status_binding, 0);
-        append_control(parent, labeled_control(label, scroll), spec, control_id, runtime);
+        append_control(parent, labeled_control(label, field), spec, control_id, runtime);
         return TRUE;
     }
     if (g_str_equal(type, "checkbox")) {
@@ -2132,6 +2873,9 @@ control_renderer_render(const char *control_id,
             new_status_binding(status, label, runtime, control_id, "change");
         g_signal_connect_data(list, "row-selected", G_CALLBACK(on_list_selected),
                               binding, free_status_binding, 0);
+        /* A click on the selected row emits row-activated and not row-selected. */
+        g_signal_connect_data(list, "row-activated", G_CALLBACK(on_list_selected),
+                              binding, NULL, 0);
         append_control(parent, labeled_control(label, scroll), spec, control_id, runtime);
         return TRUE;
     }
@@ -2179,7 +2923,7 @@ control_renderer_render(const char *control_id,
         JsonArray *children;
         ui_read_array(spec, "children", &children);
         gboolean parent_aspect =
-            g_object_get_data(G_OBJECT(parent), "allwhither-aspect-tree") != NULL;
+            g_object_get_data(G_OBJECT(parent), "marino-aspect-tree") != NULL;
         double aspect_ratio = 0;
         gboolean own_aspect = json_object_has_member(spec, "aspectRatio") &&
             read_aspect_ratio(spec, &aspect_ratio);
@@ -2187,7 +2931,7 @@ control_renderer_render(const char *control_id,
         GtkWidget *box = gtk_box_new(
             GTK_ORIENTATION_VERTICAL, aspect_tree ? 0 : 12);
         if (aspect_tree) {
-            g_object_set_data(G_OBJECT(box), "allwhither-aspect-tree",
+            g_object_set_data(G_OBJECT(box), "marino-aspect-tree",
                               GINT_TO_POINTER(1));
         }
         if (own_aspect) {
@@ -2227,5 +2971,94 @@ control_renderer_render(const char *control_id,
         append_control(parent, box, spec, control_id, runtime);
         return TRUE;
     }
+    if (g_str_equal(type, "dialog")) {
+        const char *label = "Dialog";
+        JsonArray *children;
+        GtkWidget *dialog;
+        GtkWidget *box;
+        ui_read_string(spec, "label", &label);
+        ui_read_array(spec, "children", &children);
+        dialog = gtk_window_new();
+        gtk_window_set_title(GTK_WINDOW(dialog), label);
+        gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
+        gtk_window_set_transient_for(GTK_WINDOW(dialog), action_runtime_window(runtime));
+        gtk_window_set_destroy_with_parent(GTK_WINDOW(dialog), TRUE);
+        gtk_window_set_resizable(GTK_WINDOW(dialog), FALSE);
+        gtk_window_set_default_size(GTK_WINDOW(dialog), 320, -1);
+        g_signal_connect(dialog, "close-request", G_CALLBACK(on_dialog_close_request), NULL);
+        box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+        gtk_widget_set_margin_top(box, 16);
+        gtk_widget_set_margin_bottom(box, 16);
+        gtk_widget_set_margin_start(box, 16);
+        gtk_widget_set_margin_end(box, 16);
+        for (guint index = 0; index < json_array_get_length(children); index++) {
+            const char *child_id =
+                json_node_get_string(json_array_get_element(children, index));
+            JsonNode *child_node = json_object_get_member(controls, child_id);
+            if (!control_renderer_render(child_id, json_node_get_object(child_node),
+                                         controls, box, status, runtime)) {
+                gtk_window_destroy(GTK_WINDOW(dialog));
+                return FALSE;
+            }
+        }
+        gtk_window_set_child(GTK_WINDOW(dialog), box);
+        {
+            const char *background = NULL;
+            const char *foreground = NULL;
+            resolve_control_colors(spec, &background, &foreground);
+            if (background != NULL || foreground != NULL) {
+                control_renderer_style_widget(dialog, background, foreground);
+                control_renderer_style_widget(box, background, foreground);
+            }
+        }
+        gtk_widget_set_visible(dialog, FALSE);
+        action_runtime_register(runtime, control_id, dialog);
+        return TRUE;
+    }
+    if (g_str_equal(type, "wireframe")) {
+        GtkWidget *area = gtk_drawing_area_new();
+        gtk_widget_set_hexpand(area, TRUE);
+        gtk_widget_set_halign(area, GTK_ALIGN_FILL);
+        gtk_widget_set_vexpand(area, TRUE);
+        gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(area), 120);
+        gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(area), 80);
+        gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), wire_draw, NULL, NULL);
+        g_object_set_data(G_OBJECT(area), "marino-wireframe", GINT_TO_POINTER(1));
+        append_control(parent, area, spec, control_id, runtime);
+        return TRUE;
+    }
+    if (g_str_equal(type, "image")) {
+        GtkWidget *picture = gtk_picture_new();
+        gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_CONTAIN);
+        gtk_picture_set_can_shrink(GTK_PICTURE(picture), TRUE);
+        gtk_widget_set_hexpand(picture, TRUE);
+        gtk_widget_set_halign(picture, GTK_ALIGN_FILL);
+        append_control(parent, picture, spec, control_id, runtime);
+        return TRUE;
+    }
+#if MARINO_CAP_GRAPHICS
+    if (g_str_equal(type, "graphics")) {
+        const char *background = NULL;
+        double aspect_ratio = 0;
+        GtkWidget *area;
+        if (json_object_has_member(spec, "backgroundColor")) {
+            ui_read_string(spec, "backgroundColor", &background);
+        }
+        area = graphics_view_new(control_id, background);
+        if (json_object_has_member(spec, "scene")) {
+            const char *scene = NULL;
+            GraphicsView *graphics = graphics_view_lookup(control_id);
+            if (ui_read_string(spec, "scene", &scene) && graphics != NULL) {
+                graphics_view_set_scene(graphics, scene);
+            }
+        }
+        if (json_object_has_member(spec, "aspectRatio") &&
+            read_aspect_ratio(spec, &aspect_ratio)) {
+            track_aspect_fit(area, spec, aspect_ratio);
+        }
+        append_control(parent, area, spec, control_id, runtime);
+        return TRUE;
+    }
+#endif
     return FALSE;
 }

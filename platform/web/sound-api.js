@@ -1,3 +1,5 @@
+import { normalizeResourcePath } from "./resource-codec.js";
+
 const SOUNDS = {
   tap: [[740, 0.05]],
   place: [[523, 0.045], [784, 0.075]],
@@ -9,31 +11,99 @@ const SOUNDS = {
 };
 
 export class SoundApi {
-  constructor() {
+  constructor(resources) {
     this.context = null;
     this.warned = false;
+    this.resources = resources || null;
+    this.clips = new Map();
+    this.playing = null;
+  }
+
+  ensureContext() {
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (AudioContext === undefined) {
+      throw new Error("Web Audio is unavailable.");
+    }
+    if (this.context === null) {
+      this.context = new AudioContext();
+    }
+    if (this.context.state === "suspended" && this.resumePending !== true) {
+      this.resumePending = true;
+      this.context.resume().then(() => {
+        this.resumePending = false;
+      }).catch(() => {
+        this.resumePending = false;
+      });
+    }
+    return this.context;
+  }
+
+  playClip(name) {
+    const path = normalizeResourcePath(name);
+    if (this.resources === null || typeof this.resources.readBytes !== "function") {
+      throw new Error(`Embedded resource '${path}' was not found.`);
+    }
+    const bytes = this.resources.readBytes(path);
+    const audio = this.ensureContext();
+    const start = (buffer) => {
+      if (this.playing !== null) {
+        try {
+          this.playing.stop();
+        } catch (error) {
+          this.playing = null;
+        }
+      }
+      const source = audio.createBufferSource();
+      source.buffer = buffer;
+      source.connect(audio.destination);
+      source.start();
+      this.playing = source;
+      source.onended = () => {
+        if (this.playing === source) this.playing = null;
+      };
+    };
+    const cached = this.clips.get(path);
+    if (cached instanceof AudioBuffer) {
+      start(cached);
+      return;
+    }
+    if (cached !== undefined) return;
+    const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    const pending = audio.decodeAudioData(copy).then((buffer) => {
+      this.clips.set(path, buffer);
+      start(buffer);
+    }).catch((error) => {
+      this.clips.delete(path);
+      if (!this.warned) {
+        console.warn("Sounds will be silent.", error);
+        this.warned = true;
+      }
+    });
+    this.clips.set(path, pending);
   }
 
   play(name) {
     if (typeof name !== "string" || name === "") {
       throw new Error("sound.play requires a sound name.");
     }
+    if (name.length >= 4 && name.slice(-4).toLowerCase() === ".wav") {
+      try {
+        this.playClip(name);
+      } catch (error) {
+        if (String(error && error.message).indexOf("Embedded resource") === 0) throw error;
+        if (!this.warned) {
+          console.warn("Sounds will be silent.", error);
+          this.warned = true;
+        }
+      }
+      return;
+    }
     const notes = SOUNDS[name];
     if (notes === undefined) {
       throw new Error(`Unknown sound '${name}'.`);
     }
     try {
-      const AudioContext = window.AudioContext || window.webkitAudioContext;
-      if (AudioContext === undefined) {
-        throw new Error("Web Audio is unavailable.");
-      }
-      if (this.context === null) {
-        this.context = new AudioContext();
-      }
-      const audio = this.context;
-      if (audio.state === "suspended") {
-        audio.resume().catch(() => {});
-      }
+      const audio = this.ensureContext();
       let when = audio.currentTime;
       for (const note of notes) {
         const frequency = note[0];

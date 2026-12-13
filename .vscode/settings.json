@@ -1,4 +1,4 @@
 {
     "cmake.sourceDirectory": "${workspaceFolder}/platform/linux",
-    "C_Cpp.default.compileCommands": "${workspaceFolder}/build/example/linux/compile_commands.json"
+    "C_Cpp.default.compileCommands": "${env:HOME}/code/marino_apps/studio/build/linux/compile_commands.json"
 }

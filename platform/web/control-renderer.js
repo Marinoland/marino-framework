@@ -1,5 +1,6 @@
-import { effectiveColors } from "./colors.js";
-import { resolveControlVisibility, resolveLayoutType } from "./ui-config.js";
+import { controlFace, effectiveColors } from "./colors.js";
+import { mountJavascriptEditor } from "./javascript-highlight.js";
+import { buttonIconNames, resolveControlVisibility, resolveLayoutType } from "./ui-config.js";
 
 function labeledControl(label, control) {
   const wrapper = document.createElement("label");
@@ -10,18 +11,85 @@ function labeledControl(label, control) {
   return wrapper;
 }
 
-function editIcon() {
+function iconShape(svg, tag, attrs) {
+  const node = document.createElementNS(svg.namespaceURI, tag);
+  node.setAttribute("fill", "none");
+  node.setAttribute("stroke", "currentColor");
+  node.setAttribute("stroke-width", "2");
+  node.setAttribute("stroke-linecap", "round");
+  node.setAttribute("stroke-linejoin", "round");
+  for (const [key, value] of Object.entries(attrs)) {
+    node.setAttribute(key, value);
+  }
+  svg.append(node);
+}
+
+function buttonIcon(name) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("focusable", "false");
-  const body = document.createElementNS(svg.namespaceURI, "path");
-  body.setAttribute("d", "M4 16.2V20h3.8L18.2 9.6 14.4 5.8 4 16.2z");
-  body.setAttribute("fill", "none");
-  body.setAttribute("stroke", "currentColor");
-  body.setAttribute("stroke-width", "2");
-  body.setAttribute("stroke-linejoin", "round");
-  svg.append(body);
+  const shape = (tag, attrs) => iconShape(svg, tag, attrs);
+  switch (name) {
+    case "edit":
+      shape("path", { d: "M4 16.2V20h3.8L18.2 9.6 14.4 5.8 4 16.2z" });
+      break;
+    case "design":
+      shape("rect", { x: "3", y: "3", width: "7", height: "7", rx: "1" });
+      shape("rect", { x: "14", y: "3", width: "7", height: "7", rx: "1" });
+      shape("rect", { x: "3", y: "14", width: "7", height: "7", rx: "1" });
+      shape("rect", { x: "14", y: "14", width: "7", height: "7", rx: "1" });
+      break;
+    case "preview":
+      shape("path", { d: "M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z" });
+      shape("circle", { cx: "12", cy: "12", r: "3" });
+      break;
+    case "script":
+      shape("rect", { x: "5", y: "3", width: "14", height: "18", rx: "1" });
+      shape("path", { d: "M8 8h8M8 12h8M8 16h5" });
+      break;
+    case "assets":
+      shape("rect", { x: "3", y: "5", width: "18", height: "14", rx: "1" });
+      shape("circle", { cx: "8", cy: "9", r: "1.5" });
+      shape("path", { d: "M5 16l5-5 4 4 5-5" });
+      break;
+    case "save":
+      shape("path", { d: "M5 19h14M5 15v4M19 15v4M12 4v10M8 10l4 4 4-4" });
+      break;
+    case "add":
+      shape("path", { d: "M12 5v14M5 12h14" });
+      break;
+    case "open":
+      shape("path", { d: "M3 7h6l2 2h10v9H3z" });
+      break;
+    case "back":
+      shape("path", { d: "M19 12H5M10 7l-5 5 5 5" });
+      break;
+    case "up":
+      shape("path", { d: "M6 14l6-6 6 6" });
+      break;
+    case "down":
+      shape("path", { d: "M6 10l6 6 6-6" });
+      break;
+    case "delete":
+      shape("path", { d: "M4 7h16M10 4h4v3M6 7h12v13H6zM10 11v6M14 11v6" });
+      break;
+    case "apply":
+      shape("path", { d: "M5 12l5 5L19 7" });
+      break;
+    case "import":
+      shape("path", { d: "M12 3v10M8 9l4 4 4-4M4 16v4h16v-4" });
+      break;
+    case "embed":
+      shape("path", { d: "M14 5c-3 0-4 2-4 4v8c0 2 2 3 4 2M14 9c-1 0-2 1-2 2v5" });
+      break;
+    case "settings":
+      shape("circle", { cx: "12", cy: "12", r: "3" });
+      shape("path", { d: "M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" });
+      break;
+    default:
+      return null;
+  }
   return svg;
 }
 
@@ -83,15 +151,44 @@ function passwordField(input) {
 }
 
 function paintColors(element, background, foreground, isRoot) {
-  if (!isRoot && element.dataset.allwhitherControl === "true") {
+  if (!isRoot && element.dataset.marinoControl === "true") {
     return;
   }
-  if (background) {
-    element.style.backgroundColor = background;
+  const tag = element.tagName;
+  const type = element.getAttribute?.("type") ?? "";
+  const nativeMark = tag === "INPUT" &&
+    (type === "checkbox" || type === "radio" || type === "range");
+  const codeText = tag === "TEXTAREA" && element.closest(".code-editor");
+  const face = controlFace(background, foreground);
+  const raised = face && !nativeMark && !codeText && (
+    tag === "BUTTON" || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" ||
+    element.classList?.contains("code-highlight") ||
+    element.classList?.contains("code-editor")
+  );
+  // A button's fill lives on the class so :hover can replace it. An inline
+  // background would freeze the face and hide that hover.
+  if (background && tag !== "svg" && !nativeMark && !codeText &&
+      !(tag === "BUTTON" && face)) {
+    element.style.backgroundColor = raised ? face.fill : background;
   }
-  if (foreground) {
+  if (raised && !element.classList?.contains("code-editor")) {
+    element.style.border = `1px solid ${face.edge}`;
+    element.style.borderRadius = "4px";
+  }
+  if (tag === "BUTTON" && face) {
+    element.classList.add("marino-face");
+    element.style.setProperty("--marino-face", face.fill);
+    element.style.setProperty("--marino-face-hover", face.hover);
+    element.style.setProperty("--marino-edge", face.edge);
+  }
+  if (nativeMark && face) {
+    element.style.accentColor = face.edge;
+  }
+  if (foreground && !codeText) {
     element.style.color = foreground;
-    element.style.caretColor = foreground;
+    if (tag === "TEXTAREA" || tag === "INPUT") {
+      element.style.caretColor = foreground;
+    }
   }
   for (const child of element.children) {
     paintColors(child, background, foreground, false);
@@ -154,7 +251,7 @@ export function renderControl(controlId, controls, status, actionRuntime, dom, t
       element.dataset.aspectHeightPercent = control.height.slice(0, -1);
     }
   }
-  element.dataset.allwhitherControl = "true";
+  element.dataset.marinoControl = "true";
   dom.register(controlId, element);
   if (control.media !== undefined) {
     trackResponsiveVisibility(element, control.media);
@@ -162,8 +259,8 @@ export function renderControl(controlId, controls, status, actionRuntime, dom, t
   const colors = effectiveColors(control, theme);
   if (colors.background || colors.foreground) {
     if (colors.foreground) {
-      element.style.setProperty("--allwhither-placeholder", colors.foreground);
-      element.classList.add("allwhither-colored");
+      element.style.setProperty("--marino-placeholder", colors.foreground);
+      element.classList.add("marino-colored");
     }
     paintColors(element, colors.background, colors.foreground, true);
   }
@@ -211,8 +308,19 @@ function actionTargets(type, element) {
   );
 }
 
+export function clampStatus(text) {
+  const raw = String(text ?? "");
+  const limit = raw.length < 240 ? raw.length : 240;
+  let out = "";
+  for (let index = 0; index < limit; index += 1) {
+    const ch = raw[index];
+    out += ch === "\n" || ch === "\r" || ch === "\t" ? " " : ch;
+  }
+  return out;
+}
+
 function writeStatus(status, text) {
-  if (status) status.textContent = text;
+  if (status) status.textContent = clampStatus(text);
 }
 
 function renderControlContent(controlId, controls, status, actionRuntime, dom, theme) {
@@ -227,9 +335,10 @@ function renderControlContent(controlId, controls, status, actionRuntime, dom, t
     case "button": {
       const button = document.createElement("button");
       button.type = "button";
-      if (control.icon === "edit") {
+      const icon = buttonIconNames.has(control.icon) ? buttonIcon(control.icon) : null;
+      if (icon) {
         button.className = "icon-button";
-        button.append(editIcon());
+        button.append(icon);
         button.setAttribute("aria-label", control.text);
         button.title = control.text;
         button.addEventListener("click", () => {
@@ -258,6 +367,7 @@ function renderControlContent(controlId, controls, status, actionRuntime, dom, t
     }
     case "textField": {
       const input = document.createElement("input");
+      const caption = control.label ?? controlId;
       input.type = control.password ? "password" : "text";
       input.value = control.value;
       input.placeholder = control.placeholder ?? "";
@@ -266,22 +376,34 @@ function renderControlContent(controlId, controls, status, actionRuntime, dom, t
       }
       input.addEventListener("input", () => {
         writeStatus(status, input.type === "password"
-          ? `${control.label}: hidden`
-          : `${control.label}: ${input.value}`);
+          ? `${caption}: hidden`
+          : `${caption}: ${input.value}`);
       });
-      return labeledControl(
-        control.label,
-        control.password ? passwordField(input) : input,
-      );
+      const field = control.password ? passwordField(input) : input;
+      return control.label ? labeledControl(control.label, field) : field;
     }
     case "textArea": {
       const input = document.createElement("textarea");
       input.value = control.value;
       input.rows = 4;
-      input.addEventListener("input", () => {
-        writeStatus(status, `${control.label}: ${input.value}`);
-      });
-      return labeledControl(control.label, input);
+      if (control.readOnly === true) {
+        input.readOnly = true;
+        input.style.fontFamily = "ui-monospace, monospace";
+      }
+      if (typeof control.height === "number") {
+        input.style.minHeight = "0";
+        input.style.resize = "none";
+        input.style.overflowY = "auto";
+      }
+      const field = control.highlight === "javascript"
+        ? mountJavascriptEditor(input)
+        : input;
+      if (control.readOnly !== true) {
+        input.addEventListener("input", () => {
+          writeStatus(status, `${control.label}: ${input.value}`);
+        });
+      }
+      return labeledControl(control.label, field);
     }
     case "checkbox": {
       const label = document.createElement("label");
@@ -346,6 +468,17 @@ function renderControlContent(controlId, controls, status, actionRuntime, dom, t
       select.addEventListener("change", () => {
         writeStatus(status, `${control.label}: ${select.value}`);
       });
+      // A click on the row that is already selected does not fire change.
+      let indexBeforePress = select.selectedIndex;
+      select.addEventListener("mousedown", () => {
+        indexBeforePress = select.selectedIndex;
+      });
+      select.addEventListener("click", (event) => {
+        const option = event.target;
+        if (!(option instanceof HTMLOptionElement)) return;
+        if (option.index !== indexBeforePress) return;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      });
       return labeledControl(control.label, select);
     }
     case "panel": {
@@ -364,6 +497,25 @@ function renderControlContent(controlId, controls, status, actionRuntime, dom, t
       panel.append(children);
       return panel;
     }
+    case "dialog": {
+      const dialog = document.createElement("dialog");
+      dialog.className = "marino-dialog";
+      const heading = document.createElement("h2");
+      heading.textContent = control.label;
+      const children = document.createElement("div");
+      children.className = "control-list";
+      control.children.forEach((childId) => {
+        children.append(renderControl(
+          childId, controls, status, actionRuntime, dom, theme,
+        ));
+      });
+      dialog.append(heading, children);
+      dialog.addEventListener("cancel", (event) => {
+        event.preventDefault();
+        dialog.close();
+      });
+      return dialog;
+    }
     case "group": {
       const group = document.createElement("div");
       group.className = "control-list control-group";
@@ -377,6 +529,29 @@ function renderControlContent(controlId, controls, status, actionRuntime, dom, t
       });
       trackResponsiveLayout(group, control.layout ?? { type: "vertical" });
       return group;
+    }
+    case "image": {
+      const image = document.createElement("img");
+      image.className = "control-image";
+      image.alt = "";
+      return image;
+    }
+    case "wireframe": {
+      const canvas = document.createElement("canvas");
+      canvas.className = "wireframe-surface";
+      return canvas;
+    }
+    case "graphics": {
+      const canvas = document.createElement("canvas");
+      canvas.className = "graphics-surface";
+      canvas.dataset.graphicsId = controlId;
+      if (typeof control.backgroundColor === "string") {
+        canvas.dataset.graphicsBackground = control.backgroundColor;
+      }
+      if (typeof control.scene === "string" && control.scene !== "") {
+        canvas.dataset.graphicsScene = control.scene;
+      }
+      return canvas;
     }
     case "scrollPanel": {
       const panel = document.createElement("section");
@@ -440,6 +615,9 @@ function applyResponsiveLayout({ element, layout }, width) {
   const type = resolveLayoutType(layout, width);
   element.classList.toggle("horizontal", type === "horizontal");
   element.classList.toggle("centered", type === "center");
+  element.classList.toggle("align-start", layout.align === "start");
+  element.classList.toggle("align-center", layout.align === "center");
+  element.classList.toggle("align-end", layout.align === "end");
   for (const child of element.children) {
     if (child.dataset.centerControl !== "true") continue;
     child.style.alignSelf = type === "horizontal" ? "" : "center";
@@ -584,7 +762,39 @@ export function updateResponsiveLayouts() {
   applyAspectFit();
 }
 
-export function renderMenus(menus, status, menuBar) {
+export function renderMenus(menus, status, menuBar, actionRuntime, dom) {
+  function renderItems(items, parent, topDropdown) {
+    items.forEach((item) => {
+      if (Array.isArray(item.items)) {
+        const nested = document.createElement("details");
+        nested.className = "menu";
+        const summary = document.createElement("summary");
+        summary.textContent = item.text;
+        const nestedItems = document.createElement("div");
+        nestedItems.className = "menu-items";
+        renderItems(item.items, nestedItems, topDropdown);
+        nested.append(summary, nestedItems);
+        parent.append(nested);
+        return;
+      }
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = item.text;
+      if (item.group && dom) {
+        button.setAttribute("role", "menuitemradio");
+        button.setAttribute("aria-checked", "false");
+        dom.registerMenuItem(item.group, item.text, button);
+      }
+      button.addEventListener("click", () => {
+        writeStatus(status, item.message);
+        if (item.group && dom) dom.setMenuChoice(item.group, item.text);
+        if (item.action && actionRuntime) actionRuntime.invokeAction(item.action);
+        topDropdown.open = false;
+      });
+      parent.append(button);
+    });
+  }
+
   menus.forEach((menu) => {
     const dropdown = document.createElement("details");
     dropdown.className = "menu";
@@ -592,16 +802,7 @@ export function renderMenus(menus, status, menuBar) {
     summary.textContent = menu.label;
     const items = document.createElement("div");
     items.className = "menu-items";
-    menu.items.forEach((item) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = item.text;
-      button.addEventListener("click", () => {
-        writeStatus(status, item.message);
-        dropdown.open = false;
-      });
-      items.append(button);
-    });
+    renderItems(menu.items, items, dropdown);
     dropdown.append(summary, items);
     menuBar.append(dropdown);
   });

@@ -1,8 +1,4 @@
-import { HttpClient } from "./http-client.js";
-import { FileApi } from "./file-api.js";
-import { CryptoApi } from "./crypto-api.js";
-import { OauthBrowser } from "./oauth-browser.js";
-import { SoundApi } from "./sound-api.js";
+import { installCapabilities } from "./capability-modules.js";
 
 let messageBoxSerial = 0;
 let busyDialog = null;
@@ -116,38 +112,12 @@ function showMessageBox(title, message) {
 }
 
 export class NativeApi {
-  constructor() {
+  constructor(resources) {
+    this.resources = resources || null;
     this.readyHandlers = [];
     this.keyHandlers = [];
     this.readyNotified = false;
-    const cryptoInstance = new CryptoApi();
-    Object.defineProperty(this, "http", {
-      value: new HttpClient(),
-      writable: false,
-      enumerable: true,
-    });
-    Object.defineProperty(this, "file", {
-      value: new FileApi(),
-      writable: false,
-      enumerable: true,
-    });
-    Object.defineProperty(this, "crypto", {
-      value: cryptoInstance,
-      writable: false,
-      enumerable: true,
-    });
-    Object.defineProperty(this, "oauth", {
-      value: new OauthBrowser(),
-      writable: false,
-      enumerable: true,
-    });
-    Object.defineProperty(this, "sound", {
-      value: new SoundApi(),
-      writable: false,
-      enumerable: true,
-    });
-    this.encrypt = (plaintext, password) => cryptoInstance.encrypt(plaintext, password);
-    this.decrypt = (ciphertext, password) => cryptoInstance.decrypt(ciphertext, password);
+    installCapabilities(this);
   }
 
   platform() {
@@ -191,6 +161,10 @@ export class NativeApi {
 
   setBusy(message) {
     setBusyMessage(message);
+  }
+
+  quit() {
+    window.close();
   }
 
   messageBox(title, message) {

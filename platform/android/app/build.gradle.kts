@@ -3,40 +3,67 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val allwhitherProject = providers.gradleProperty("allwhitherProject").orElse("example").get()
+val marinoProjectProperty = providers.gradleProperty("marinoProject")
+val marinoProject = if (marinoProjectProperty.isPresent) {
+    marinoProjectProperty.get()
+} else {
+    throw GradleException("Pass -PmarinoProject with the project directory name.")
+}
 val repoDir = rootProject.layout.projectDirectory.dir("../..")
+val marinoProjectDir = providers.gradleProperty("marinoProjectDir").orNull
+    ?: throw GradleException("Pass -PmarinoProjectDir with the project path.")
+val projectDirectory = File(marinoProjectDir).canonicalFile
 val pythonExe = if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
-val projectEntry = repoDir.file("apps/$allwhitherProject/$allwhitherProject.json").asFile
-require(allwhitherProject.matches(Regex("^[A-Za-z0-9][A-Za-z0-9._-]*$"))) {
-    "allwhitherProject must be a project directory name."
+val projectEntry = File(projectDirectory, "$marinoProject.mfproj")
+require(marinoProject.matches(Regex("^[A-Za-z0-9][A-Za-z0-9._-]*$"))) {
+    "marinoProject must be a project directory name."
 }
 require(projectEntry.isFile) {
     "Missing ${projectEntry.path}."
 }
+val capabilityScript = repoDir.file("tools/capabilities.py").asFile
+val enabledCapabilities = run {
+    val process = ProcessBuilder(
+        pythonExe,
+        capabilityScript.absolutePath,
+        "--project-dir",
+        projectDirectory.absolutePath
+    ).start()
+    val text = process.inputStream.bufferedReader().readText()
+    val errors = process.errorStream.bufferedReader().readText().trim()
+    val code = process.waitFor()
+    if (code != 0) {
+        throw GradleException(errors.ifBlank { "Could not read components." })
+    }
+    text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+}
+
+fun capabilityEnabled(name: String) = name in enabledCapabilities
+
 val generateEmbeddedResources = tasks.register<Exec>("generateEmbeddedResources") {
     val embedScript = repoDir.file("tools/embed_resources.py")
-    val projectDirectory = repoDir.dir("apps/$allwhitherProject")
     val generatedFile = layout.buildDirectory.file(
-        "generated/allwhitherEmbedded/org/allwhither/starter/EmbeddedResourceData.kt")
+        "generated/marinoEmbedded/org/marino/starter/EmbeddedResourceData.kt")
     inputs.file(embedScript)
-    inputs.dir(projectDirectory)
+    inputs.files(fileTree(projectDirectory) {
+        exclude("build/**")
+    })
     outputs.file(generatedFile)
     doFirst {
         generatedFile.get().asFile.parentFile.mkdirs()
-        layout.buildDirectory.dir("generated/allwhitherAssets").get().asFile.deleteRecursively()
+        layout.buildDirectory.dir("generated/marinoAssets").get().asFile.deleteRecursively()
     }
     commandLine(
         pythonExe,
         embedScript.asFile.absolutePath,
         "--platform", "kotlin",
-        "--project-dir", projectDirectory.asFile.absolutePath,
+        "--project-dir", projectDirectory.absolutePath,
         "--output", generatedFile.get().asFile.absolutePath
     )
 }
 
 val applicationIdentifier = run {
     val script = repoDir.file("tools/make_icon.py").asFile
-    val projectDirectory = repoDir.dir("apps/$allwhitherProject").asFile
     val process = ProcessBuilder(
         pythonExe,
         script.absolutePath,
@@ -53,8 +80,10 @@ val applicationIdentifier = run {
     text
 }
 
-val androidOauthClientId = run {
-    val file = repoDir.file("apps/$allwhitherProject/oauth-client.js").asFile
+val androidOauthClientId = if (!capabilityEnabled("oauth")) {
+    ""
+} else run {
+    val file = File(projectDirectory, "oauth-client.js")
     if (!file.isFile) {
         ""
     } else {
@@ -77,7 +106,6 @@ val oauthRedirectUri = if (oauthRedirectScheme.isEmpty()) {
 
 val hasLauncherIcon = run {
     val script = repoDir.file("tools/make_icon.py").asFile
-    val projectDirectory = repoDir.dir("apps/$allwhitherProject").asFile
     val process = ProcessBuilder(
         pythonExe,
         script.absolutePath,
@@ -96,26 +124,27 @@ val hasLauncherIcon = run {
 
 val generateLauncherIcon = tasks.register<Exec>("generateLauncherIcon") {
     val script = repoDir.file("tools/make_icon.py")
-    val projectDirectory = repoDir.dir("apps/$allwhitherProject")
-    val generatedDir = layout.buildDirectory.dir("generated/allwhitherIcons")
+    val generatedDir = layout.buildDirectory.dir("generated/marinoIcons")
     inputs.file(script)
-    inputs.dir(projectDirectory)
+    inputs.files(fileTree(projectDirectory) {
+        exclude("build/**")
+    })
     inputs.property("oauthRedirectScheme", oauthRedirectScheme)
     outputs.dir(generatedDir)
     if (hasLauncherIcon) {
         outputs.file(layout.buildDirectory.file(
-            "generated/allwhitherIconManifest/AndroidManifest.xml"))
+            "generated/marinoIconManifest/AndroidManifest.xml"))
     }
     commandLine(
         pythonExe,
         script.asFile.absolutePath,
         "--platform", "android",
-        "--project-dir", projectDirectory.asFile.absolutePath,
+        "--project-dir", projectDirectory.absolutePath,
         "--output", generatedDir.get().asFile.absolutePath
     )
     doLast {
         val manifestDir = layout.buildDirectory.dir(
-            "generated/allwhitherIconManifest").get().asFile
+            "generated/marinoIconManifest").get().asFile
         val manifest = manifestDir.resolve("AndroidManifest.xml")
         if (hasLauncherIcon) {
             manifestDir.mkdirs()
@@ -124,7 +153,7 @@ val generateLauncherIcon = tasks.register<Exec>("generateLauncherIcon") {
             } else {
                 """
         <activity
-            android:name="org.allwhither.starter.MainActivity"
+            android:name="org.marino.starter.MainActivity"
             android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -151,10 +180,29 @@ $oauthActivity    </application>
     }
 }
 
+val generateCapabilities = tasks.register<Exec>("generateCapabilities") {
+    val generatedFile = layout.buildDirectory.file(
+        "generated/marinoCapabilities/org/marino/starter/EnabledNativeApi.kt")
+    inputs.file(capabilityScript)
+    inputs.files(fileTree(projectDirectory) {
+        exclude("build/**")
+    })
+    outputs.file(generatedFile)
+    doFirst {
+        generatedFile.get().asFile.parentFile.mkdirs()
+    }
+    commandLine(
+        pythonExe,
+        capabilityScript.absolutePath,
+        "--project-dir", projectDirectory.absolutePath,
+        "--kotlin", generatedFile.get().asFile.absolutePath
+    )
+}
+
 val generateOauthRedirect = tasks.register("generateOauthRedirect") {
     val manifest = layout.buildDirectory.file(
-        "generated/allwhitherOauthManifest/AndroidManifest.xml")
-    val clientFile = repoDir.file("apps/$allwhitherProject/oauth-client.js").asFile
+        "generated/marinoOauthManifest/AndroidManifest.xml")
+    val clientFile = File(projectDirectory, "oauth-client.js")
     if (clientFile.isFile) inputs.file(clientFile)
     outputs.file(manifest)
     doLast {
@@ -170,7 +218,7 @@ val generateOauthRedirect = tasks.register("generateOauthRedirect") {
             <manifest xmlns:android="http://schemas.android.com/apk/res/android">
                 <application>
                     <activity
-                        android:name="org.allwhither.starter.MainActivity"
+                        android:name="org.marino.starter.MainActivity"
                         android:launchMode="singleTask">
                         <intent-filter>
                             <action android:name="android.intent.action.VIEW" />
@@ -188,11 +236,12 @@ val generateOauthRedirect = tasks.register("generateOauthRedirect") {
 
 val generateAppName = tasks.register<Exec>("generateAppName") {
     val embedScript = repoDir.file("tools/embed_resources.py")
-    val projectDirectory = repoDir.dir("apps/$allwhitherProject")
     val generatedFile = layout.buildDirectory.file(
-        "generated/allwhitherRes/values/strings.xml")
+        "generated/marinoRes/values/strings.xml")
     inputs.file(embedScript)
-    inputs.dir(projectDirectory)
+    inputs.files(fileTree(projectDirectory) {
+        exclude("build/**")
+    })
     outputs.file(generatedFile)
     doFirst {
         generatedFile.get().asFile.parentFile.mkdirs()
@@ -201,13 +250,13 @@ val generateAppName = tasks.register<Exec>("generateAppName") {
         pythonExe,
         embedScript.asFile.absolutePath,
         "--platform", "android",
-        "--project-dir", projectDirectory.asFile.absolutePath,
+        "--project-dir", projectDirectory.absolutePath,
         "--output", generatedFile.get().asFile.absolutePath
     )
 }
 
 android {
-    namespace = "org.allwhither.starter"
+    namespace = "org.marino.starter"
     compileSdk = 35
 
     kotlinOptions {
@@ -220,11 +269,11 @@ android {
 
     defaultConfig {
         applicationId = applicationIdentifier
-        minSdk = 23
+        minSdk = if (capabilityEnabled("ads")) 24 else 23
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
-        buildConfigField("String", "ALLWHITHER_PROJECT", "\"$allwhitherProject\"")
+        buildConfigField("String", "MARINO_PROJECT", "\"$marinoProject\"")
         buildConfigField("String", "OAUTH_REDIRECT_URI", "\"$oauthRedirectUri\"")
     }
 
@@ -232,7 +281,7 @@ android {
     // uses that slot and includes the redirect filter when this project has both.
     if (oauthRedirectScheme.isNotEmpty() && !hasLauncherIcon) {
         val oauthManifest = layout.buildDirectory.file(
-            "generated/allwhitherOauthManifest/AndroidManifest.xml")
+            "generated/marinoOauthManifest/AndroidManifest.xml")
         listOf("debug", "release").forEach { buildType ->
             sourceSets.getByName(buildType).manifest.srcFile(oauthManifest.get().asFile)
         }
@@ -240,7 +289,7 @@ android {
 
     if (hasLauncherIcon) {
         val iconManifest = layout.buildDirectory.file(
-            "generated/allwhitherIconManifest/AndroidManifest.xml")
+            "generated/marinoIconManifest/AndroidManifest.xml")
         listOf("debug", "release").forEach { buildType ->
             sourceSets.getByName(buildType).manifest.srcFile(iconManifest.get().asFile)
         }
@@ -248,29 +297,46 @@ android {
 
     sourceSets {
         getByName("main") {
-            java.srcDir(layout.buildDirectory.dir("generated/allwhitherEmbedded"))
-            res.srcDir(layout.buildDirectory.dir("generated/allwhitherRes"))
-            res.srcDir(layout.buildDirectory.dir("generated/allwhitherIcons"))
+            java.srcDir(layout.buildDirectory.dir("generated/marinoEmbedded"))
+            java.srcDir(layout.buildDirectory.dir("generated/marinoCapabilities"))
+            if (capabilityEnabled("crypto")) java.srcDir("src/crypto/java")
+            if (capabilityEnabled("file")) java.srcDir("src/file/java")
+            if (capabilityEnabled("http")) java.srcDir("src/http/java")
+            if (capabilityEnabled("oauth")) java.srcDir("src/oauth/java")
+            if (capabilityEnabled("sound")) java.srcDir("src/sound/java")
+            if (capabilityEnabled("accelerometer")) java.srcDir("src/accelerometer/java")
+            if (capabilityEnabled("ads")) java.srcDir("src/ads/java")
+            if (capabilityEnabled("graphics")) java.srcDir("src/graphics/java")
+            if (capabilityEnabled("workspace")) java.srcDir("src/workspace/java")
+            res.srcDir(layout.buildDirectory.dir("generated/marinoRes"))
+            res.srcDir(layout.buildDirectory.dir("generated/marinoIcons"))
         }
     }
 
 }
 
 tasks.named("preBuild").configure {
-    dependsOn(generateEmbeddedResources, generateAppName, generateLauncherIcon, generateOauthRedirect)
+    dependsOn(
+        generateEmbeddedResources,
+        generateAppName,
+        generateLauncherIcon,
+        generateOauthRedirect,
+        generateCapabilities
+    )
 }
 
 tasks.configureEach {
     if (name != "generateEmbeddedResources" &&
         name != "generateAppName" &&
+        name != "generateCapabilities" &&
         (name.contains("Kotlin") || name.contains("JavaCompile"))
     ) {
-        dependsOn(generateEmbeddedResources, generateAppName)
+        dependsOn(generateEmbeddedResources, generateAppName, generateCapabilities)
     }
 }
 
 android.applicationVariants.configureEach {
-    val projectOutputName = "$allwhitherProject-${name}.apk"
+    val projectOutputName = "$marinoProject-${name}.apk"
     outputs.configureEach {
         (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl).outputFileName =
             projectOutputName
@@ -279,4 +345,7 @@ android.applicationVariants.configureEach {
 
 dependencies {
     implementation("org.mozilla:rhino:1.7.15")
+    if (capabilityEnabled("ads")) {
+        implementation("com.google.android.libraries.ads.mobile.sdk:ads-mobile-sdk:1.7.0")
+    }
 }

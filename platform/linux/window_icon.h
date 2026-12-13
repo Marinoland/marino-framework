@@ -1,5 +1,5 @@
-#ifndef ALLWHITHER_WINDOW_ICON_H
-#define ALLWHITHER_WINDOW_ICON_H
+#ifndef MARINO_WINDOW_ICON_H
+#define MARINO_WINDOW_ICON_H
 
 #include <gtk/gtk.h>
 

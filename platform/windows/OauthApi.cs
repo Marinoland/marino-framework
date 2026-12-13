@@ -7,7 +7,7 @@ using Jint;
 using Jint.Native;
 using Jint.Runtime;
 
-namespace Allwhither.Windows;
+namespace Marino.Windows;
 
 public sealed class OauthApi
 {
@@ -110,7 +110,7 @@ public sealed class OauthApi
                     }
                 }
             }
-            const string page = "<!DOCTYPE html><html><body><p>Key Viper is signed in. You can close this window.</p></body></html>";
+            const string page = "<!DOCTYPE html><html><body><p>Signed in. You can close this window.</p></body></html>";
             byte[] body = Encoding.UTF8.GetBytes(page);
             string headers = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: " + body.Length + "\r\n\r\n";
             await stream.WriteAsync(Encoding.UTF8.GetBytes(headers + page), cancel.Token);
@@ -182,7 +182,7 @@ public sealed class OauthThenable
     public static OauthThenable Failed(Engine engine, string message, SynchronizationContext? context) =>
         new(engine, Task.FromException<JsValue>(new InvalidOperationException(message)), context);
 
-    public static OauthThenable Running(Engine engine, Task<OauthApi.OauthCallback> task, SynchronizationContext? context)
+    internal static OauthThenable Running(Engine engine, Task<OauthApi.OauthCallback> task, SynchronizationContext? context)
     {
         var source = new TaskCompletionSource<JsValue>();
         task.ContinueWith(completed =>

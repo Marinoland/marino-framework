@@ -1,5 +1,5 @@
-#ifndef ALLWHITHER_OAUTH_CLIENT_H
-#define ALLWHITHER_OAUTH_CLIENT_H
+#ifndef MARINO_OAUTH_CLIENT_H
+#define MARINO_OAUTH_CLIENT_H
 
 #include <JavaScriptCore/JavaScript.h>
 

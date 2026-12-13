@@ -1,5 +1,7 @@
 #include "sound_player.h"
 
+#include "embedded_resources.h"
+
 #include <gio/gio.h>
 #include <math.h>
 #include <string.h>
@@ -96,7 +98,7 @@ render_wav(const SoundNote *notes, gsize count)
 static char *
 cached_wav(const char *name, const SoundNote *notes, gsize count, GError **error)
 {
-    char *dir = g_build_filename(g_get_user_cache_dir(), "allwhither", "sounds", NULL);
+    char *dir = g_build_filename(g_get_user_cache_dir(), "marino", "sounds", NULL);
     if (g_mkdir_with_parents(dir, 0700) != 0) {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
                     "Could not create the sound cache.");
@@ -139,8 +141,46 @@ spawn_player(const char *path)
     return FALSE;
 }
 
+static gboolean
+name_is_clip(const char *name)
+{
+    gsize length = strlen(name);
+    return length >= 4 && g_ascii_strcasecmp(name + length - 4, ".wav") == 0;
+}
+
+static char *
+clip_cache(const char *name, GError **error)
+{
+    char *bytes;
+    gsize length = 0;
+    char *dir;
+    char *safe;
+    char *path;
+    bytes = marino_resource_read(name, &length, error);
+    if (bytes == NULL) return NULL;
+    dir = g_build_filename(g_get_user_cache_dir(), "marino", "sounds", NULL);
+    if (g_mkdir_with_parents(dir, 0700) != 0) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                    "Could not create the sound cache.");
+        g_free(bytes);
+        g_free(dir);
+        return NULL;
+    }
+    safe = g_strdelimit(g_strdup(name), "/", '_');
+    path = g_build_filename(dir, safe, NULL);
+    g_free(safe);
+    g_free(dir);
+    if (!g_file_set_contents(path, bytes, (gssize) length, error)) {
+        g_free(bytes);
+        g_free(path);
+        return NULL;
+    }
+    g_free(bytes);
+    return path;
+}
+
 gboolean
-allwhither_sound_play(const char *name, GError **error)
+marino_sound_play(const char *name, GError **error)
 {
     static gboolean warned = FALSE;
     gsize count = 0;
@@ -150,6 +190,16 @@ allwhither_sound_play(const char *name, GError **error)
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
                     "sound.play requires a sound name.");
         return FALSE;
+    }
+    if (name_is_clip(name)) {
+        path = clip_cache(name, error);
+        if (path == NULL) return FALSE;
+        if (!spawn_player(path) && !warned) {
+            g_warning("No WAV player is available. Sounds will be silent.");
+            warned = TRUE;
+        }
+        g_free(path);
+        return TRUE;
     }
     notes = notes_for(name, &count);
     if (notes == NULL) {

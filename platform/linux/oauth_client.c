@@ -260,7 +260,7 @@ on_accept(GSocket *socket, GIOCondition condition, gpointer data)
     char *state = parameter_value(buffer, "state");
     char *oauth_error = parameter_value(buffer, "error");
     char *picked = parameter_value(buffer, "picked_file_ids");
-    const char *page = "<!DOCTYPE html><html><body><p>Key Viper is signed in. You can close this window.</p></body></html>";
+    const char *page = "<!DOCTYPE html><html><body><p>Signed in. You can close this window.</p></body></html>";
     char *response = g_strdup_printf(
         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: %zu\r\n\r\n%s",
         strlen(page), page);
@@ -537,7 +537,7 @@ oauth_client_new(JSGlobalContextRef context)
     OauthClient *client = g_new0(OauthClient, 1);
     client->context = context;
     JSClassDefinition definition = kJSClassDefinitionEmpty;
-    definition.className = "AllwhitherOauth";
+    definition.className = "MarinoOauth";
     definition.staticFunctions = oauth_functions;
     JSClassRef klass = JSClassCreate(&definition);
     client->object = JSObjectMake(context, klass, client);

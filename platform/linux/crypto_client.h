@@ -1,5 +1,5 @@
-#ifndef ALLWHITHER_CRYPTO_CLIENT_H
-#define ALLWHITHER_CRYPTO_CLIENT_H
+#ifndef MARINO_CRYPTO_CLIENT_H
+#define MARINO_CRYPTO_CLIENT_H
 
 #include <JavaScriptCore/JavaScript.h>
 

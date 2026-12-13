@@ -1,3 +1,4 @@
+import { enabledCapabilities } from "./capability-modules.js";
 import { normalizeResourcePath, resolveResourcePath } from "./resource-codec.js";
 
 function requireString(value, name) {
@@ -13,6 +14,14 @@ function requireButtonText(value, name) {
   }
   return value;
 }
+
+export const buttonIconNames = new Set([
+  "add", "apply", "assets", "back", "delete", "design", "down",
+  "edit", "embed", "import", "open", "preview", "save", "script", "settings", "up",
+]);
+
+const buttonIconMessage =
+  "button.icon must be add, apply, assets, back, delete, design, down, edit, embed, import, open, preview, save, script, settings, or up.";
 
 function isInt32(value) {
   return Number.isInteger(value) && value >= -2147483648 && value <= 2147483647;
@@ -119,6 +128,9 @@ function validateControl(control) {
     case "button":
       requireButtonText(control.text, "button.text");
       requireButtonText(control.clickedText, "button.clickedText");
+      if (control.icon !== undefined && !buttonIconNames.has(control.icon)) {
+        throw new Error(buttonIconMessage);
+      }
       break;
     case "comboBox":
     case "radioGroup":
@@ -135,7 +147,9 @@ function validateControl(control) {
       break;
     }
     case "textField":
-      requireString(control.label, "textField.label");
+      if (control.label !== undefined) {
+        requireString(control.label, "textField.label");
+      }
       if (typeof control.value !== "string") {
         throw new Error("textField.value must be a string.");
       }
@@ -150,6 +164,15 @@ function validateControl(control) {
       requireString(control.label, "textArea.label");
       if (typeof control.value !== "string") {
         throw new Error("textArea.value must be a string.");
+      }
+      if (control.highlight !== undefined && control.highlight !== "javascript") {
+        throw new Error("textArea.highlight must be \"javascript\".");
+      }
+      if (control.readOnly !== undefined && typeof control.readOnly !== "boolean") {
+        throw new Error("textArea.readOnly must be a boolean.");
+      }
+      if (control.followEnd !== undefined && typeof control.followEnd !== "boolean") {
+        throw new Error("textArea.followEnd must be a boolean.");
       }
       break;
     case "checkbox":
@@ -169,6 +192,20 @@ function validateControl(control) {
         control.value > control.max
       ) {
         throw new Error("slider requires an integer value within its range.");
+      }
+      break;
+    case "image":
+    case "wireframe":
+      break;
+    case "graphics":
+      if (!enabledCapabilities.includes("graphics")) {
+        throw new Error("Unsupported control type: graphics");
+      }
+      if (control.scene !== undefined) {
+        if (typeof control.scene !== "string" || control.scene === "") {
+          throw new Error("graphics.scene must be a non-empty relative path.");
+        }
+        normalizeResourcePath(control.scene);
       }
       break;
     case "scrollPanel":
@@ -198,6 +235,15 @@ function validateControl(control) {
       );
       validateLayout(control.layout ?? { type: "vertical" }, ["vertical", "horizontal"], "group.layout");
       break;
+    case "dialog":
+      requireString(control.label, "dialog.label");
+      if (!Array.isArray(control.children)) {
+        throw new Error("dialog.children must be an array.");
+      }
+      control.children.forEach((id, index) =>
+        requireString(id, `dialog.children[${index}]`),
+      );
+      break;
     default:
       throw new Error(`Unsupported control type: ${control.type}`);
   }
@@ -210,6 +256,10 @@ export function validateLayout(layout, types, name) {
   }
   if (layout.spread !== undefined && typeof layout.spread !== "boolean") {
     throw new Error(`${name}.spread must be a boolean.`);
+  }
+  if (layout.align !== undefined &&
+      !["start", "center", "end"].includes(layout.align)) {
+    throw new Error(`${name}.align must be start, center, or end.`);
   }
   if (layout.media === undefined) return;
   if (layout.type === "center") {
@@ -282,6 +332,22 @@ export function resolveControlVisibility(media, width) {
   return visible;
 }
 
+function validateActionObject(action, label) {
+  if (action === null || typeof action !== "object" || Array.isArray(action)) {
+    throw new Error(`${label} must specify a file and function.`);
+  }
+  const file = requireString(action.file, `${label}.file`);
+  if (
+    !file.endsWith(".js") ||
+    file.startsWith("/") ||
+    /^[a-z]:/i.test(file) ||
+    file.replaceAll("\\", "/").split("/").includes("..")
+  ) {
+    throw new Error("Action files must be relative .js paths without parent segments.");
+  }
+  requireString(action.function, `${label}.function`);
+}
+
 function validateActions(control) {
   if (control.actions === undefined) {
     return;
@@ -308,19 +374,7 @@ function validateActions(control) {
     if (!eventTypes[control.type]?.includes(eventType)) {
       throw new Error(`${control.type} does not support the '${eventType}' action event.`);
     }
-    if (action === null || typeof action !== "object" || Array.isArray(action)) {
-      throw new Error(`${eventType} action must specify a file and function.`);
-    }
-    const file = requireString(action.file, `${eventType}.action.file`);
-    if (
-      !file.endsWith(".js") ||
-      file.startsWith("/") ||
-      /^[a-z]:/i.test(file) ||
-      file.replaceAll("\\", "/").split("/").includes("..")
-    ) {
-      throw new Error("Action files must be relative .js paths without parent segments.");
-    }
-    requireString(action.function, `${eventType}.action.function`);
+    validateActionObject(action, `${eventType} action`);
   }
 }
 
@@ -402,7 +456,7 @@ function validateControlTree(order, controls) {
     visiting.add(id);
     const control = controls[id];
     validateControl(control);
-    if (["scrollPanel", "panel", "group"].includes(control.type)) {
+    if (["scrollPanel", "panel", "group", "dialog"].includes(control.type)) {
       control.children.forEach(visit);
     }
     visiting.delete(id);
@@ -420,19 +474,48 @@ function validateControlTree(order, controls) {
   }
 }
 
+function validateMenuItems(items, groups) {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new Error("menu.items must contain at least one item.");
+  }
+  items.forEach((item) => {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error("menu item must be an object.");
+    }
+    requireString(item.text, "menu item.text");
+    if (item.items !== undefined) {
+      if (item.action !== undefined || item.group !== undefined) {
+        throw new Error("A submenu cannot have an action or a group.");
+      }
+      if (item.message !== undefined) requireString(item.message, "menu item.message");
+      validateMenuItems(item.items, groups);
+      return;
+    }
+    requireString(item.message, "menu item.message");
+    if (item.action !== undefined) validateActionObject(item.action, "menu action");
+    if (item.group !== undefined) {
+      const group = requireString(item.group, "menu item.group");
+      const seen = groups.get(group) ?? new Set();
+      if (seen.has(item.text)) {
+        throw new Error(`Menu group '${group}' repeats '${item.text}'.`);
+      }
+      seen.add(item.text);
+      groups.set(group, seen);
+    }
+  });
+}
+
 function validateMenus(menus) {
   if (!Array.isArray(menus)) {
     throw new Error("menus must be an array.");
   }
+  const groups = new Map();
   menus.forEach((menu) => {
-    requireString(menu.label, "menu.label");
-    if (!Array.isArray(menu.items) || menu.items.length === 0) {
-      throw new Error("menu.items must contain at least one item.");
+    if (menu === null || typeof menu !== "object" || Array.isArray(menu)) {
+      throw new Error("menu must be an object.");
     }
-    menu.items.forEach((item) => {
-      requireString(item.text, "menu item.text");
-      requireString(item.message, "menu item.message");
-    });
+    requireString(menu.label, "menu.label");
+    validateMenuItems(menu.items, groups);
   });
 }
 
@@ -482,6 +565,11 @@ export function validateUi(ui) {
   }
   if (ui.window.status !== undefined && typeof ui.window.status !== "boolean") {
     throw new Error("window.status must be a boolean.");
+  }
+  if (ui.window.orientation !== undefined &&
+      ui.window.orientation !== "landscape" &&
+      ui.window.orientation !== "portrait") {
+    throw new Error("window.orientation must be \"landscape\" or \"portrait\".");
   }
   validateOptionalColor(ui.window.backgroundColor, "window.backgroundColor");
   validateOptionalColor(ui.window.foregroundColor, "window.foregroundColor");

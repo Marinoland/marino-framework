@@ -21,7 +21,7 @@ function normalizeRelativePath(path) {
 
 class WebFileStorage {
   constructor() {
-    this.prefix = "allwhither_fs:";
+    this.prefix = "marino_fs:";
   }
 
   async read(path) {
