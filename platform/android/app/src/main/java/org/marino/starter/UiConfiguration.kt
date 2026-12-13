@@ -55,6 +55,7 @@ internal class UiConfiguration(
         val config = JSONObject(EmbeddedResources.readText(normalized))
         val merged = JSONObject()
         val scripts = JSONArray()
+        collectDeclaredScripts(scripts, config, normalized)
         if (config.has("includes")) {
             val includes = config.getJSONArray("includes")
             for (index in 0 until includes.length()) {
@@ -66,7 +67,6 @@ internal class UiConfiguration(
             }
         }
         mergeInto(merged, config)
-        collectDeclaredScripts(scripts, config, normalized)
         merged.put("scripts", scripts)
         includeStack.remove(normalized)
         return merged
@@ -514,14 +514,6 @@ internal class UiConfiguration(
     }
 
     private fun validateActionObject(action: JSONObject) {
-        val file = requiredString(action, "file")
-        val segments = file.replace('\\', '/').split('/')
-        if (!file.endsWith(".js", ignoreCase = true) ||
-            File(file).isAbsolute || file.matches(Regex("^[A-Za-z]:.*")) ||
-            ".." in segments) {
-            throw IllegalArgumentException(
-                "Action files must be relative .js paths without parent segments.")
-        }
         requiredString(action, "function")
     }
 

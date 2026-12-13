@@ -74,8 +74,7 @@ internal sealed class JavaScriptActionRuntime
             }
             foreach (JsonProperty action in actions.EnumerateObject())
             {
-                LoadAction(UiDefinition.GetString(action.Value, "file"),
-                    UiDefinition.GetString(action.Value, "function"));
+                LoadAction(UiDefinition.GetString(action.Value, "function"));
             }
         }
         if (menus is JsonElement menuList && menuList.ValueKind == JsonValueKind.Array)
@@ -97,15 +96,14 @@ internal sealed class JavaScriptActionRuntime
                 continue;
             }
             if (!item.TryGetProperty("action", out JsonElement action)) continue;
-            LoadAction(UiDefinition.GetString(action, "file"),
-                UiDefinition.GetString(action, "function"));
+            LoadAction(UiDefinition.GetString(action, "function"));
         }
     }
 
-    internal void InvokeAction(string file, string function)
+    internal void InvokeAction(string function)
     {
         if (invoking) return;
-        LoadAction(file, function);
+        LoadAction(function);
         var eventData = new JavaScriptActionEvent("menu", "", "", null, null);
         bool succeeded = false;
         dom.BeginAction();
@@ -157,9 +155,8 @@ internal sealed class JavaScriptActionRuntime
         {
             return;
         }
-        string file = UiDefinition.GetString(action, "file");
         string function = UiDefinition.GetString(action, "function");
-        LoadAction(file, function);
+        LoadAction(function);
         var eventData = new JavaScriptActionEvent(
             eventType,
             controlId,
@@ -239,13 +236,12 @@ internal sealed class JavaScriptActionRuntime
         public string key { get; }
     }
 
-    private void LoadAction(string file, string source)
+    private void LoadAction(string source)
     {
-        LoadScript(file, action: true);
-        CompileAction(source, file);
+        CompileAction(source);
     }
 
-    private JsValue CompileAction(string source, string file)
+    private JsValue CompileAction(string source)
     {
         try
         {
@@ -254,13 +250,13 @@ internal sealed class JavaScriptActionRuntime
         catch (JavaScriptException exception)
         {
             throw new InvalidDataException(
-                $"Action script in {file} is not valid JavaScript: {exception.Message}",
+                $"Action script is not valid JavaScript: {exception.Message}",
                 exception);
         }
         catch (Exception exception) when (exception.GetType().Name == "ParserException")
         {
             throw new InvalidDataException(
-                $"Action script in {file} is not valid JavaScript: {exception.Message}",
+                $"Action script is not valid JavaScript: {exception.Message}",
                 exception);
         }
     }

@@ -415,14 +415,12 @@ action_file_is_valid(const char *file)
 static gboolean
 validate_action_object(JsonObject *action)
 {
-    const char *file;
     const char *function;
     if (action == NULL ||
-        !ui_read_string(action, "file", &file) ||
         !ui_read_string(action, "function", &function)) {
         return FALSE;
     }
-    return action_file_is_valid(file);
+    return TRUE;
 }
 
 static gboolean
@@ -1050,6 +1048,9 @@ load_configuration_file(const char *path, GHashTable *include_stack, GError **er
     JsonObject *source = json_node_get_object(root_node);
     merged = json_object_new();
     scripts = json_array_new();
+    if (!collect_declared_scripts(scripts, source, full_path, error)) {
+        goto fail;
+    }
     if (json_object_has_member(source, "includes")) {
         JsonNode *includes_node = json_object_get_member(source, "includes");
         if (!JSON_NODE_HOLDS_ARRAY(includes_node)) {
@@ -1085,9 +1086,6 @@ load_configuration_file(const char *path, GHashTable *include_stack, GError **er
     }
 
     merge_json_object(merged, source);
-    if (!collect_declared_scripts(scripts, source, full_path, error)) {
-        goto fail;
-    }
     json_object_set_array_member(merged, "scripts", scripts);
     scripts = NULL;
     g_hash_table_remove(include_stack, full_path);

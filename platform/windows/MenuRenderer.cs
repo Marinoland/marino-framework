@@ -39,11 +39,9 @@ internal static class MenuRenderer
                 continue;
             }
             string message = UiDefinition.GetString(item, "message");
-            string? file = null;
             string? function = null;
             if (item.TryGetProperty("action", out JsonElement action))
             {
-                file = UiDefinition.GetString(action, "file");
                 function = UiDefinition.GetString(action, "function");
             }
             string? group = item.TryGetProperty("group", out _)
@@ -52,15 +50,14 @@ internal static class MenuRenderer
             var menuItem = new ToolStripMenuItem(text);
             if (group != null) dom.RegisterMenuItem(group, menuItem);
             string? capturedGroup = group;
-            string? capturedFile = file;
             string? capturedFunction = function;
             menuItem.Click += (_, _) =>
             {
                 if (capturedGroup != null) dom.setMenuChoice(capturedGroup, text);
                 if (status != null) status.Text = message;
-                if (capturedFile != null && capturedFunction != null)
+                if (capturedFunction != null)
                 {
-                    actions.InvokeAction(capturedFile, capturedFunction);
+                    actions.InvokeAction(capturedFunction);
                 }
             };
             parent.Add(menuItem);

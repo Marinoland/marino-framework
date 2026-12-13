@@ -268,7 +268,7 @@ find_framework_root(void)
     char *starts[2];
     int start_index;
     if (env != NULL && env[0] != '\0') {
-        char *script = g_build_filename(env, "bin", "marino_build", NULL);
+        char *script = g_build_filename(env, "bin", "marino", NULL);
         char *platform = g_build_filename(env, "platform", NULL);
         gboolean found = g_file_test(script, G_FILE_TEST_IS_REGULAR) &&
                          g_file_test(platform, G_FILE_TEST_IS_DIR);
@@ -291,7 +291,7 @@ find_framework_root(void)
         int depth;
         starts[start_index] = NULL;
         for (depth = 0; depth < 10 && dir != NULL; depth++) {
-            char *script = g_build_filename(dir, "bin", "marino_build", NULL);
+            char *script = g_build_filename(dir, "bin", "marino", NULL);
             char *platform = g_build_filename(dir, "platform", NULL);
             gboolean found = g_file_test(script, G_FILE_TEST_IS_REGULAR) &&
                              g_file_test(platform, G_FILE_TEST_IS_DIR);
@@ -542,12 +542,12 @@ starter_readme(const char *name)
         "From the framework directory:\n"
         "\n"
         "```sh\n"
-        "./bin/marino_build linux \"$HOME/code/marino_apps/%s\"\n"
-        "./bin/marino_run linux \"$HOME/code/marino_apps/%s\"\n"
+        "./bin/marino build \"$HOME/code/marino_apps/%s\" linux\n"
+        "./bin/marino run \"$HOME/code/marino_apps/%s\" linux\n"
         "```\n"
         "\n"
         "Use `windows`, `android`, or `web` in place of `linux`. On Windows, run "
-        "`bin\\marino_build.bat` and `bin\\marino_run.bat` the same way.\n",
+        "`bin\\marino.bat build` and `bin\\marino.bat run` the same way.\n",
         name, name, name, name, name, name, name, name, name);
 }
 
@@ -1379,6 +1379,7 @@ struct _BuildJob {
     gboolean then_run;
     gboolean is_run;
     gboolean is_stop;
+    gboolean is_preview;
     gboolean stdout_done;
     gboolean stderr_done;
     gboolean exited;
@@ -1433,7 +1434,7 @@ valid_platform_name(const char *platform)
 }
 
 static gboolean regular_script(const char *repo, const char *name);
-static GSubprocess *spawn_repo_script(const char *repo, const char *name, const char *platform,
+static GSubprocess *spawn_repo_script(const char *repo, const char *action, const char *platform,
                                       const char *project, const char *flag, GError **error);
 static void start_command_io(BuildJob *job, GSubprocess *process);
 static gboolean continue_with_run(BuildJob *job, const char *build_log);
@@ -1449,7 +1450,7 @@ regular_script(const char *repo, const char *name)
 }
 
 static GSubprocess *
-spawn_repo_script(const char *repo, const char *name, const char *platform,
+spawn_repo_script(const char *repo, const char *action, const char *platform,
                   const char *project, const char *flag, GError **error)
 {
     char *script;
@@ -1458,7 +1459,7 @@ spawn_repo_script(const char *repo, const char *name, const char *platform,
     const char *home;
     char *dotnet = NULL;
 
-    script = g_build_filename(repo, name, NULL);
+    script = g_build_filename(repo, "bin", "marino", NULL);
     launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE);
     g_subprocess_launcher_set_cwd(launcher, repo);
     home = g_get_home_dir();
@@ -1473,7 +1474,7 @@ spawn_repo_script(const char *repo, const char *name, const char *platform,
         }
         g_free(dotnet);
     }
-    process = g_subprocess_launcher_spawn(launcher, error, script, platform, project, flag, NULL);
+    process = g_subprocess_launcher_spawn(launcher, error, script, action, platform, project, flag, NULL);
     g_object_unref(launcher);
     g_free(script);
     return process;
@@ -1525,7 +1526,7 @@ continue_with_run(BuildJob *job, const char *build_log)
     g_free(job->build_output);
     job->build_output = stored;
     job->is_run = TRUE;
-    process = spawn_repo_script(job->repo, "bin/marino_run", job->platform, job->req->project,
+    process = spawn_repo_script(job->repo, "run", job->platform, job->req->project,
                                 "--detach", &spawn_error);
     if (process == NULL) {
         if (spawn_error != NULL) g_error_free(spawn_error);
@@ -1714,6 +1715,7 @@ maybe_finish(BuildJob *job)
             resolve_with(job->req, obj);
         } else {
             if (job->is_stop) label = "Stop failed.";
+            else if (job->is_preview) label = "Preview failed.";
             else if (job->is_run) label = "Run failed.";
             else label = "Build failed.";
             message = command_failure_message(label, output);
@@ -1726,16 +1728,28 @@ maybe_finish(BuildJob *job)
     free_build_job(job);
 }
 
+static gboolean
+ui_file_path(const char *path)
+{
+    gsize length;
+    if (path == NULL || path[0] == '\0' || g_path_is_absolute(path) || strstr(path, "..") != NULL) {
+        return FALSE;
+    }
+    length = strlen(path);
+    return length >= 3 && g_ascii_strcasecmp(path + length - 3, ".ui") == 0;
+}
+
 static JSValueRef
 workspace_command(JSContextRef context, JSObjectRef this_object,
                   size_t argument_count, const JSValueRef arguments[], JSValueRef *exception,
-                  gboolean then_run, gboolean stop_only)
+                  gboolean then_run, gboolean stop_only, gboolean preview)
 {
     WorkspaceClient *client = JSObjectGetPrivate(this_object);
     WorkspaceRequest *req = NULL;
     JSObjectRef promise;
     char *project;
     char *platform;
+    char *ui_path = NULL;
     char *checked;
     char *error = NULL;
     char *repo = NULL;
@@ -1746,61 +1760,79 @@ workspace_command(JSContextRef context, JSObjectRef this_object,
     promise = make_promise(client, exception, &req);
     if (promise == NULL) return JSValueMakeUndefined(context);
     project = trimmed_arg(context, argument_count, arguments, 0);
-    platform = trimmed_arg(context, argument_count, arguments, 1);
+    if (preview) {
+        ui_path = trimmed_arg(context, argument_count, arguments, 1);
+        platform = g_strdup("linux");
+    } else {
+        platform = trimmed_arg(context, argument_count, arguments, 1);
+    }
     checked = project_dir(client, project, &error);
     if (checked == NULL) {
         g_free(project);
         g_free(platform);
+        g_free(ui_path);
         reject_with(req, error);
         g_free(error);
         return promise;
     }
     g_free(project);
     req->project = checked;
+    if (preview && !ui_file_path(ui_path)) {
+        g_free(platform);
+        g_free(ui_path);
+        reject_with(req, "Select an interface.");
+        return promise;
+    }
     if (platform[0] == '\0') {
         g_free(platform);
+        g_free(ui_path);
         reject_with(req, "A platform is required.");
         return promise;
     }
     if (!valid_platform_name(platform)) {
         g_free(platform);
+        g_free(ui_path);
         reject_with(req, "Platform must be linux, windows, android, or web.");
         return promise;
     }
     if (client->framework_root == NULL) {
         g_free(platform);
+        g_free(ui_path);
         reject_with(req, "Marino Framework is unavailable. Set MARINO_FRAMEWORK_HOME.");
         return promise;
     }
     repo = g_strdup(client->framework_root);
-    if (!stop_only && !regular_script(repo, "bin/marino_build")) {
+    if (!regular_script(repo, "bin/marino")) {
+        const char *message = "Build is unavailable.";
         g_free(repo);
         g_free(platform);
-        reject_with(req, "Build is unavailable.");
-        return promise;
-    }
-    if ((then_run || stop_only) && !regular_script(repo, "bin/marino_run")) {
-        g_free(repo);
-        g_free(platform);
-        reject_with(req, "Run is unavailable.");
+        g_free(ui_path);
+        if (preview) message = "Preview is unavailable.";
+        else if (stop_only) message = "Run is unavailable.";
+        reject_with(req, message);
         return promise;
     }
     if (build_running) {
         g_free(repo);
         g_free(platform);
+        g_free(ui_path);
         reject_with(req, "A build is already running.");
         return promise;
     }
 
-    if (stop_only) {
-        process = spawn_repo_script(repo, "bin/marino_run", platform, req->project, "--stop", &spawn_error);
+    if (preview) {
+        process = spawn_repo_script(repo, "preview", platform, req->project, ui_path, &spawn_error);
+    } else if (stop_only) {
+        process = spawn_repo_script(repo, "run", platform, req->project, "--stop", &spawn_error);
     } else {
-        process = spawn_repo_script(repo, "bin/marino_build", platform, req->project, "--no-serve", &spawn_error);
+        process = spawn_repo_script(repo, "build", platform, req->project, "--no-serve", &spawn_error);
     }
+    g_free(ui_path);
     if (process == NULL) {
         g_free(repo);
         g_free(platform);
-        reject_with(req, stop_only ? "Run is unavailable." : "Build is unavailable.");
+        if (preview) reject_with(req, "Preview is unavailable.");
+        else reject_with(req, stop_only ? "Run is unavailable." : "Build is unavailable.");
         if (spawn_error != NULL) g_error_free(spawn_error);
         return promise;
     }
@@ -1813,6 +1845,7 @@ workspace_command(JSContextRef context, JSObjectRef this_object,
     job->repo = repo;
     job->then_run = then_run;
     job->is_stop = stop_only;
+    job->is_preview = preview;
     job->abandoned = FALSE;
     job->live = g_string_new("");
     if (argument_count >= 3 &&
@@ -1838,7 +1871,7 @@ workspace_build(JSContextRef context, JSObjectRef function, JSObjectRef this_obj
                 size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
 {
     (void) function;
-    return workspace_command(context, this_object, argument_count, arguments, exception, FALSE, FALSE);
+    return workspace_command(context, this_object, argument_count, arguments, exception, FALSE, FALSE, FALSE);
 }
 
 static JSValueRef
@@ -1846,7 +1879,7 @@ workspace_run(JSContextRef context, JSObjectRef function, JSObjectRef this_objec
               size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
 {
     (void) function;
-    return workspace_command(context, this_object, argument_count, arguments, exception, TRUE, FALSE);
+    return workspace_command(context, this_object, argument_count, arguments, exception, TRUE, FALSE, FALSE);
 }
 
 static JSValueRef
@@ -1854,7 +1887,15 @@ workspace_stop(JSContextRef context, JSObjectRef function, JSObjectRef this_obje
                size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
 {
     (void) function;
-    return workspace_command(context, this_object, argument_count, arguments, exception, FALSE, TRUE);
+    return workspace_command(context, this_object, argument_count, arguments, exception, FALSE, TRUE, FALSE);
+}
+
+static JSValueRef
+workspace_preview(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+                  size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    (void) function;
+    return workspace_command(context, this_object, argument_count, arguments, exception, FALSE, FALSE, TRUE);
 }
 
 static JSStaticFunction workspace_functions[] = {
@@ -1870,6 +1911,7 @@ static JSStaticFunction workspace_functions[] = {
     { "build", workspace_build, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "run", workspace_run, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "stop", workspace_stop, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "preview", workspace_preview, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { NULL, NULL, 0 }
 };
 

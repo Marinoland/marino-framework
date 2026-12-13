@@ -46,11 +46,25 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
   process.exit(1);
 }
 
+let previewLastPing = 0;
+if (process.env.MARINO_PREVIEW === "1") {
+  const opened = Date.now();
+  const timer = setInterval(() => {
+    const now = Date.now();
+    if (previewLastPing === 0) {
+      if (now - opened > 45000) process.exit(0);
+      return;
+    }
+    if (now - previewLastPing > 7000) process.exit(0);
+  }, 1000);
+  if (typeof timer.unref === "function") timer.unref();
+}
+
 try {
   await fs.access(path.join(contentRoot, "payload.json"));
 } catch {
   console.error(`No payload.json in ${contentRoot}.`);
-  console.error("Build the web app with ./bin/marino_build web <project-path>.");
+  console.error("Build the web app with ./bin/marino build <project-path> web.");
   process.exit(1);
 }
 
@@ -75,11 +89,11 @@ function starterReadme(name) {
     "From the framework directory:",
     "",
     "```sh",
-    `./bin/marino_build linux "$HOME/code/marino_apps/${name}"`,
-    `./bin/marino_run linux "$HOME/code/marino_apps/${name}"`,
+    `./bin/marino build "$HOME/code/marino_apps/${name}" linux`,
+    `./bin/marino run "$HOME/code/marino_apps/${name}" linux`,
     "```",
     "",
-    "Use `windows`, `android`, or `web` in place of `linux`. On Windows, run `bin\\marino_build.bat` and `bin\\marino_run.bat` the same way.",
+    "Use `windows`, `android`, or `web` in place of `linux`. On Windows, run `bin\\marino.bat` with the same build or run action.",
     ""
   ].join("\n");
 }
@@ -578,14 +592,20 @@ function writeNdjson(response, value) {
 async function serveCommand(response, body, mode) {
   const isRun = mode === "run";
   const isStop = mode === "stop";
+  const isPreview = mode === "preview";
   const project = await projectDirectory(typeof body.project === "string" ? body.project : "");
-  const platform = platformName(body.platform);
+  const platform = isPreview ? "web" : platformName(body.platform);
+  const uiPath = isPreview ? relativePath(body.path, false) : "";
+  if (isPreview && !uiPath.toLowerCase().endsWith(".ui")) throw fail("Select an interface.");
   const repo = frameworkRoot;
-  const buildScript = isStop
+  const buildScript = isStop || isPreview
     ? null
-    : await requireScript(repo, "bin/marino_build", "Build is unavailable.");
+    : await requireScript(repo, "bin/marino", "Build is unavailable.");
   const runScript = isRun || isStop
-    ? await requireScript(repo, "bin/marino_run", "Run is unavailable.")
+    ? await requireScript(repo, "bin/marino", "Run is unavailable.")
+    : null;
+  const previewScript = isPreview
+    ? await requireScript(repo, "bin/marino", "Preview is unavailable.")
     : null;
   if (buildRunning) throw fail("A build is already running.");
   buildRunning = true;
@@ -606,8 +626,14 @@ async function serveCommand(response, body, mode) {
       }
     };
     let output = "";
-    if (!isStop) {
-      const built = await runCommand(repo, buildScript, [platform, project, "--no-serve"], {
+    if (isPreview) {
+      output = await runCommand(repo, previewScript, ["preview", "web", project, uiPath], {
+        unavailable: "Preview is unavailable.",
+        failed: "Preview failed.",
+        onChunk
+      });
+    } else if (!isStop) {
+      const built = await runCommand(repo, buildScript, ["build", project, platform, "--no-serve"], {
         unavailable: "Build is unavailable.",
         failed: "Build failed.",
         onChunk
@@ -615,7 +641,7 @@ async function serveCommand(response, body, mode) {
       output = built;
     }
     if (isRun) {
-      const launched = await runCommand(repo, runScript, [platform, project, "--detach"], {
+      const launched = await runCommand(repo, runScript, ["run", project, platform, "--detach"], {
         unavailable: "Run is unavailable.",
         failed: "Run failed.",
         stripServerPort: true,
@@ -624,7 +650,7 @@ async function serveCommand(response, body, mode) {
       output = joinOutput(output, launched);
     }
     if (isStop) {
-      output = await runCommand(repo, runScript, [platform, project, "--stop"], {
+      output = await runCommand(repo, runScript, ["run", project, platform, "--stop"], {
         unavailable: "Run is unavailable.",
         failed: "Stop failed.",
         onChunk
@@ -643,7 +669,7 @@ async function serveCommand(response, body, mode) {
     }
     const message = error && error.expose
       ? error.message
-      : (isStop ? "Stop failed." : isRun ? "Run failed." : "Build failed.");
+      : (isPreview ? "Preview failed." : isStop ? "Stop failed." : isRun ? "Run failed." : "Build failed.");
     try {
       send({ type: "error", message });
     } catch {
@@ -678,6 +704,10 @@ async function dispatchWorkspace(request, url, response) {
   }
   if (request.method === "POST" && route === `${WORKSPACE_PREFIX}/stop`) {
     await serveCommand(response, await jsonBody(request), "stop");
+    return STREAMED;
+  }
+  if (request.method === "POST" && route === `${WORKSPACE_PREFIX}/preview`) {
+    await serveCommand(response, await jsonBody(request), "preview");
     return STREAMED;
   }
   throw fail("Workspace is unavailable.");
@@ -718,6 +748,13 @@ const server = http.createServer(async (request, response) => {
     url = new URL(request.url, "http://localhost");
   } catch {
     response.writeHead(400);
+    response.end();
+    return;
+  }
+
+  if (process.env.MARINO_PREVIEW === "1" && url.pathname === "/__marino/preview-ping") {
+    previewLastPing = Date.now();
+    response.writeHead(204, { "Cache-Control": "no-store" });
     response.end();
     return;
   }

@@ -2109,7 +2109,6 @@ wrap_action_source(const char *source)
 
 static gboolean
 check_action_syntax(ActionRuntime *runtime,
-                    const char *file,
                     const char *source,
                     GError **error)
 {
@@ -2126,7 +2125,7 @@ check_action_syntax(ActionRuntime *runtime,
         ? js_string(runtime->context, exception)
         : g_strdup("invalid syntax");
     g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                "Action script in %s is not valid JavaScript: %s", file, message);
+                "Action script is not valid JavaScript: %s", message);
     g_free(message);
     return FALSE;
 }
@@ -2163,18 +2162,6 @@ call_action_source(ActionRuntime *runtime,
 }
 
 static gboolean
-load_action_file(ActionRuntime *runtime,
-                 const char *file,
-                 const char *source,
-                 GError **error)
-{
-    if (!evaluate_script(runtime, file, TRUE, error)) {
-        return FALSE;
-    }
-    return check_action_syntax(runtime, file, source, error);
-}
-
-static gboolean
 load_menu_actions(ActionRuntime *runtime, JsonArray *items, GError **error)
 {
     guint index;
@@ -2182,7 +2169,6 @@ load_menu_actions(ActionRuntime *runtime, JsonArray *items, GError **error)
     for (index = 0; index < json_array_get_length(items); index++) {
         JsonObject *item = json_node_get_object(json_array_get_element(items, index));
         JsonObject *action;
-        const char *file;
         const char *function;
         if (item == NULL) continue;
         if (json_object_has_member(item, "items")) {
@@ -2195,9 +2181,8 @@ load_menu_actions(ActionRuntime *runtime, JsonArray *items, GError **error)
         }
         if (!json_object_has_member(item, "action")) continue;
         action = json_object_get_object_member(item, "action");
-        file = json_object_get_string_member(action, "file");
         function = json_object_get_string_member(action, "function");
-        if (!load_action_file(runtime, file, function, error)) return FALSE;
+        if (!check_action_syntax(runtime, function, error)) return FALSE;
     }
     return TRUE;
 }
@@ -2343,9 +2328,8 @@ action_runtime_new(JsonObject *controls,
         GList *events = json_object_get_members(actions);
         for (GList *event = events; event != NULL; event = event->next) {
             JsonObject *action = json_object_get_object_member(actions, event->data);
-            const char *file = json_object_get_string_member(action, "file");
             const char *function = json_object_get_string_member(action, "function");
-            if (!load_action_file(runtime, file, function, error)) {
+            if (!check_action_syntax(runtime, function, error)) {
                 g_list_free(events);
                 g_list_free(ids);
                 action_runtime_free(runtime);

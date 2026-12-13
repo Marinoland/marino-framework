@@ -239,6 +239,13 @@ export class WorkspaceApi {
     }, onOutput);
   }
 
+  preview(project, uiPath, onOutput) {
+    return streamCall(`${PREFIX}/preview`, {
+      project,
+      path: uiPath == null ? "" : String(uiPath)
+    }, onOutput);
+  }
+
   importFile(project, directory) {
     return pickImport().then((picked) => {
       if (!picked || picked.canceled) return { ok: false, canceled: true };

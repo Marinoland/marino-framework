@@ -28,13 +28,13 @@ function menuActionReferences(menus) {
   return actions;
 }
 
-function compileAction(source, file) {
+function compileAction(source) {
   try {
     return new Function("event", source);
   } catch (error) {
     const message = error && error.message ? error.message : String(error);
     throw new Error(
-      `Action script in ${file} is not valid JavaScript: ${message}`,
+      `Action script is not valid JavaScript: ${message}`,
     );
   }
 }
@@ -61,11 +61,9 @@ export class ActionRuntime {
       this.loadFile(file, false);
     }
     for (const action of actionReferences(this.controls)) {
-      this.loadFile(action.file, true);
       this.actionHandler(action);
     }
     for (const action of menuActionReferences(menus)) {
-      this.loadFile(action.file, true);
       this.actionHandler(action);
     }
   }
@@ -155,10 +153,10 @@ export class ActionRuntime {
   }
 
   actionHandler(action) {
-    const key = `${action.file}\n${action.function}`;
+    const key = action.function;
     let handler = this.compiledActions.get(key);
     if (handler === undefined) {
-      handler = compileAction(action.function, action.file);
+      handler = compileAction(action.function);
       this.compiledActions.set(key, handler);
     }
     return handler;

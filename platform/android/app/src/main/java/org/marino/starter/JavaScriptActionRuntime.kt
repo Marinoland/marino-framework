@@ -17,7 +17,7 @@ internal class JavaScriptActionRuntime(
 ) {
     private val api = EnabledNativeApi(activity)
     private lateinit var scope: Scriptable
-    private val actions = mutableMapOf<Pair<String, String>, Function>()
+    private val actions = mutableMapOf<String, Function>()
     private val loadedFiles = mutableSetOf<String>()
     private var invoking = false
 
@@ -44,7 +44,7 @@ internal class JavaScriptActionRuntime(
                 val eventTypes = actionSet.keys()
                 while (eventTypes.hasNext()) {
                     val action = actionSet.getJSONObject(eventTypes.next())
-                    load(context, action.getString("file"), action.getString("function"))
+                    load(context, action.getString("function"))
                 }
             }
             for (menuIndex in 0 until menus.length()) {
@@ -60,9 +60,9 @@ internal class JavaScriptActionRuntime(
         api.notifyReady()
     }
 
-    fun invokeAction(file: String, source: String) {
+    fun invokeAction(source: String) {
         if (invoking) return
-        val function = actions[file to source] ?: return
+        val function = actions[source] ?: return
         val context = enterJavaScript()
         var succeeded = false
         dom.beginAction()
@@ -95,9 +95,8 @@ internal class JavaScriptActionRuntime(
         if (invoking || !dom.isRegistered(controlId)) return
         val control = controls.getJSONObject(controlId)
         val action = control.optJSONObject("actions")?.optJSONObject(eventType) ?: return
-        val file = action.getString("file")
         val source = action.getString("function")
-        val function = actions[file to source] ?: return
+        val function = actions[source] ?: return
         val context = enterJavaScript()
         var succeeded = false
         dom.beginAction()
@@ -172,24 +171,23 @@ internal class JavaScriptActionRuntime(
                 continue
             }
             val action = item.optJSONObject("action") ?: continue
-            load(context, action.getString("file"), action.getString("function"))
+            load(context, action.getString("function"))
         }
     }
 
-    private fun load(context: Context, file: String, source: String) {
-        if (actions.containsKey(file to source)) return
-        evaluate(context, file)
+    private fun load(context: Context, source: String) {
+        if (actions.containsKey(source)) return
         val wrapper = "(function(event) {\n$source\n})"
         val function = try {
-            context.evaluateString(scope, wrapper, file, 1, null) as? Function
+            context.evaluateString(scope, wrapper, "<action>", 1, null) as? Function
         } catch (exception: RhinoException) {
             throw IllegalArgumentException(
-                "Action script in $file is not valid JavaScript: ${exception.message}"
+                "Action script is not valid JavaScript: ${exception.message}"
             )
         } ?: throw IllegalArgumentException(
-            "Action script in $file is not valid JavaScript."
+            "Action script is not valid JavaScript."
         )
-        actions[file to source] = function
+        actions[source] = function
     }
 
     private fun evaluate(context: Context, file: String) {

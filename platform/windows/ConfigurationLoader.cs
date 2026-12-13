@@ -21,6 +21,8 @@ internal static class ConfigurationLoader
 
         var merged = new JsonObject();
         var scripts = new JsonArray();
+        config.TryGetPropertyValue("scripts", out JsonNode? declaredScripts);
+        AppendDeclaredScripts(scripts, declaredScripts, fullPath);
         if (config.TryGetPropertyValue("includes", out JsonNode? includeNode))
         {
             if (includeNode is not JsonArray includes)
@@ -42,8 +44,6 @@ internal static class ConfigurationLoader
             }
         }
         MergeInto(merged, config);
-        config.TryGetPropertyValue("scripts", out JsonNode? declaredScripts);
-        AppendDeclaredScripts(scripts, declaredScripts, fullPath);
         merged["scripts"] = scripts;
         includeStack.Remove(fullPath);
         return merged;

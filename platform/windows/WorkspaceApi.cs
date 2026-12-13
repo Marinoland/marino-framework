@@ -110,10 +110,7 @@ public sealed class WorkspaceApi
             projectText = ProjectDir(Text(project));
             platformText = RequirePlatform(Text(platform));
             repo = RequireFrameworkRoot();
-            string batch = Path.Combine(repo, "bin", "marino_build.bat");
-            string shell = Path.Combine(repo, "bin", "marino_build");
-            script = File.Exists(batch) ? batch : shell;
-            if (!File.Exists(script)) throw new InvalidOperationException("Build is unavailable.");
+            script = MarinoScript(repo, "Build is unavailable.");
             if (Interlocked.CompareExchange(ref buildRunning, 1, 0) != 0)
             {
                 throw new InvalidOperationException("A build is already running.");
@@ -161,18 +158,13 @@ public sealed class WorkspaceApi
         string projectText;
         string platformText;
         string script;
-        string runScript;
         string repo;
         try
         {
             projectText = ProjectDir(Text(project));
             platformText = RequirePlatform(Text(platform));
             repo = RequireFrameworkRoot();
-            string batch = Path.Combine(repo, "bin", "marino_build.bat");
-            string shell = Path.Combine(repo, "bin", "marino_build");
-            script = File.Exists(batch) ? batch : shell;
-            if (!File.Exists(script)) throw new InvalidOperationException("Build is unavailable.");
-            runScript = RunScript(repo);
+            script = MarinoScript(repo, "Build is unavailable.");
             if (Interlocked.CompareExchange(ref buildRunning, 1, 0) != 0)
             {
                 throw new InvalidOperationException("A build is already running.");
@@ -186,8 +178,8 @@ public sealed class WorkspaceApi
         var tcs = new TaskCompletionSource<JsValue>();
         Task.Run(() =>
         {
-            BuildOutcome built = RunCommand(repo, script, projectText, platformText, "--no-serve", "Build failed.", "Build is unavailable.", report);
-            BuildOutcome launched = RunCommand(repo, runScript, projectText, platformText, "--detach", "Run failed.", "Run is unavailable.", report);
+            BuildOutcome built = RunCommand(repo, script, "build", projectText, platformText, "--no-serve", "Build failed.", "Build is unavailable.", report);
+            BuildOutcome launched = RunCommand(repo, script, "run", projectText, platformText, "--detach", "Run failed.", "Run is unavailable.", report);
             return new BuildOutcome(projectText, platformText, Tail(MergeOutput(built.Output, launched.Output), 8000));
         }).ContinueWith(completed =>
         {
@@ -224,14 +216,14 @@ public sealed class WorkspaceApi
         Action<string>? report = OutputReporter(onOutput, context);
         string projectText;
         string platformText;
-        string runScript;
+        string script;
         string repo;
         try
         {
             projectText = ProjectDir(Text(project));
             platformText = RequirePlatform(Text(platform));
             repo = RequireFrameworkRoot();
-            runScript = RunScript(repo);
+            script = MarinoScript(repo, "Run is unavailable.");
             if (Interlocked.CompareExchange(ref buildRunning, 1, 0) != 0)
             {
                 throw new InvalidOperationException("A build is already running.");
@@ -243,7 +235,7 @@ public sealed class WorkspaceApi
         }
 
         var tcs = new TaskCompletionSource<JsValue>();
-        Task.Run(() => RunCommand(repo, runScript, projectText, platformText, "--stop", "Stop failed.", "Run is unavailable.", report))
+        Task.Run(() => RunCommand(repo, script, "run", projectText, platformText, "--stop", "Stop failed.", "Run is unavailable.", report))
             .ContinueWith(completed =>
         {
             void Deliver()
@@ -270,15 +262,74 @@ public sealed class WorkspaceApi
         return WorkspaceThenable.FromTask(engine, tcs.Task, context);
     }
 
-    private static string RunScript(string repo)
+    public WorkspaceThenable preview(JsValue project, JsValue uiPath) =>
+        preview(project, uiPath, JsValue.Undefined);
+
+    public WorkspaceThenable preview(JsValue project, JsValue uiPath, JsValue onOutput)
+    {
+        SynchronizationContext? context = SynchronizationContext.Current;
+        Action<string>? report = OutputReporter(onOutput, context);
+        string projectText;
+        string relative;
+        string script;
+        string repo;
+        try
+        {
+            projectText = ProjectDir(Text(project));
+            relative = Relative(Text(uiPath), false);
+            if (!relative.EndsWith(".ui", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("Select an interface.");
+            }
+            repo = RequireFrameworkRoot();
+            script = MarinoScript(repo, "Preview is unavailable.");
+            if (Interlocked.CompareExchange(ref buildRunning, 1, 0) != 0)
+            {
+                throw new InvalidOperationException("A build is already running.");
+            }
+        }
+        catch (Exception ex)
+        {
+            return WorkspaceThenable.Failed(engine, ex.Message, context);
+        }
+
+        var tcs = new TaskCompletionSource<JsValue>();
+        Task.Run(() => RunCommand(repo, script, "preview", projectText, "windows", relative, "Preview failed.", "Preview is unavailable.", report))
+            .ContinueWith(completed =>
+        {
+            void Deliver()
+            {
+                Interlocked.Exchange(ref buildRunning, 0);
+                if (completed.IsFaulted || completed.IsCanceled)
+                {
+                    string message = completed.Exception?.GetBaseException().Message ?? "Preview failed.";
+                    tcs.TrySetException(new InvalidOperationException(message));
+                    return;
+                }
+                BuildOutcome outcome = completed.Result;
+                var result = new JsObject(engine);
+                result.Set("ok", true);
+                result.Set("project", outcome.Project);
+                result.Set("platform", "windows");
+                result.Set("output", outcome.Output);
+                tcs.TrySetResult(result);
+            }
+
+            if (context != null) context.Post(_ => Deliver(), null);
+            else Deliver();
+        });
+        return WorkspaceThenable.FromTask(engine, tcs.Task, context);
+    }
+
+    private static string MarinoScript(string repo, string missing)
     {
         if (OperatingSystem.IsWindows())
         {
-            string batch = Path.Combine(repo, "bin", "marino_run.bat");
+            string batch = Path.Combine(repo, "bin", "marino.bat");
             if (File.Exists(batch)) return batch;
         }
-        string shell = Path.Combine(repo, "bin", "marino_run");
-        if (!File.Exists(shell)) throw new InvalidOperationException("Run is unavailable.");
+        string shell = Path.Combine(repo, "bin", "marino");
+        if (!File.Exists(shell)) throw new InvalidOperationException(missing);
         return shell;
     }
 
@@ -339,10 +390,10 @@ public sealed class WorkspaceApi
 
     private static BuildOutcome RunBuild(string repo, string script, string project, string platform, Action<string>? report)
     {
-        return RunCommand(repo, script, project, platform, "--no-serve", "Build failed.", "Build is unavailable.", report);
+        return RunCommand(repo, script, "build", project, platform, "--no-serve", "Build failed.", "Build is unavailable.", report);
     }
 
-    private static BuildOutcome RunCommand(string repo, string script, string project, string platform, string flag, string failedLabel, string unavailable, Action<string>? report)
+    private static BuildOutcome RunCommand(string repo, string script, string action, string project, string platform, string flag, string failedLabel, string unavailable, Action<string>? report)
     {
         bool batch = script.EndsWith(".bat", StringComparison.OrdinalIgnoreCase);
         var start = new ProcessStartInfo
@@ -360,6 +411,7 @@ public sealed class WorkspaceApi
             start.ArgumentList.Add("/c");
             start.ArgumentList.Add(script);
         }
+        start.ArgumentList.Add(action);
         start.ArgumentList.Add(platform);
         start.ArgumentList.Add(project);
         start.ArgumentList.Add(flag);
@@ -474,8 +526,8 @@ public sealed class WorkspaceApi
         if (!string.IsNullOrWhiteSpace(configured))
         {
             string path = Path.GetFullPath(configured);
-            return File.Exists(Path.Combine(path, "bin", "marino_build")) ||
-                   File.Exists(Path.Combine(path, "bin", "marino_build.bat"))
+            return File.Exists(Path.Combine(path, "bin", "marino")) ||
+                   File.Exists(Path.Combine(path, "bin", "marino.bat"))
                 ? path
                 : null;
         }
@@ -485,8 +537,8 @@ public sealed class WorkspaceApi
             DirectoryInfo? dir = new DirectoryInfo(start);
             for (int depth = 0; depth < 10 && dir != null; depth++)
             {
-                if ((File.Exists(Path.Combine(dir.FullName, "bin", "marino_build")) ||
-                     File.Exists(Path.Combine(dir.FullName, "bin", "marino_build.bat"))) &&
+                if ((File.Exists(Path.Combine(dir.FullName, "bin", "marino")) ||
+                     File.Exists(Path.Combine(dir.FullName, "bin", "marino.bat"))) &&
                     Directory.Exists(Path.Combine(dir.FullName, "platform")))
                 {
                     return dir.FullName;
@@ -814,12 +866,12 @@ public sealed class WorkspaceApi
                "From the framework directory:\n" +
                "\n" +
                "```sh\n" +
-               "./bin/marino_build linux \"$HOME/code/marino_apps/" + name + "\"\n" +
-               "./bin/marino_run linux \"$HOME/code/marino_apps/" + name + "\"\n" +
+               "./bin/marino build \"$HOME/code/marino_apps/" + name + "\" linux\n" +
+               "./bin/marino run \"$HOME/code/marino_apps/" + name + "\" linux\n" +
                "```\n" +
                "\n" +
                "Use `windows`, `android`, or `web` in place of `linux`. On Windows, run " +
-               "`bin\\marino_build.bat` and `bin\\marino_run.bat` the same way.\n";
+               "`bin\\marino.bat build` and `bin\\marino.bat run` the same way.\n";
     }
 
     private static string StarterProject(string name)

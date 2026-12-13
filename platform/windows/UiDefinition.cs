@@ -584,15 +584,7 @@ internal static class UiDefinition
     {
         if (action.ValueKind != JsonValueKind.Object)
         {
-            throw new InvalidDataException($"{label} must specify a file and function.");
-        }
-        string file = GetString(action, "file");
-        string[] segments = file.Replace('\\', '/').Split('/');
-        if (!file.EndsWith(".js", StringComparison.OrdinalIgnoreCase) ||
-            Path.IsPathRooted(file) || segments.Contains(".."))
-        {
-            throw new InvalidDataException(
-                "Action files must be relative .js paths without parent segments.");
+            throw new InvalidDataException($"{label} must specify a function.");
         }
         GetString(action, "function");
     }

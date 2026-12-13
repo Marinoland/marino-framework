@@ -334,16 +334,7 @@ export function resolveControlVisibility(media, width) {
 
 function validateActionObject(action, label) {
   if (action === null || typeof action !== "object" || Array.isArray(action)) {
-    throw new Error(`${label} must specify a file and function.`);
-  }
-  const file = requireString(action.file, `${label}.file`);
-  if (
-    !file.endsWith(".js") ||
-    file.startsWith("/") ||
-    /^[a-z]:/i.test(file) ||
-    file.replaceAll("\\", "/").split("/").includes("..")
-  ) {
-    throw new Error("Action files must be relative .js paths without parent segments.");
+    throw new Error(`${label} must specify a function.`);
   }
   requireString(action.function, `${label}.function`);
 }
@@ -602,6 +593,7 @@ export function loadConfiguration(store, resourcePath, includeStack = new Set())
 
   let merged = {};
   const scripts = [];
+  appendScripts(scripts, readScripts(config.scripts, normalizedPath));
   if (config.includes !== undefined) {
     if (!Array.isArray(config.includes)) {
       throw new Error("includes must be an array.");
@@ -618,7 +610,6 @@ export function loadConfiguration(store, resourcePath, includeStack = new Set())
     }
   }
   merged = mergeObjects(merged, config);
-  appendScripts(scripts, readScripts(config.scripts, normalizedPath));
   merged.scripts = scripts;
   return merged;
 }

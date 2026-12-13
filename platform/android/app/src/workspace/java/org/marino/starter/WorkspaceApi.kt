@@ -61,8 +61,7 @@ class WorkspaceApi(private val activity: MainActivity) {
         val projectDirectory = projectDir(text(project))
         val platformName = requirePlatform(text(platform))
         val repo = frameworkRoot()
-        val script = File(repo, "bin/marino_build")
-        if (!script.isFile) throw IllegalStateException("Build is unavailable.")
+        val script = marinoScript(repo, "Build is unavailable.")
         synchronized(buildLock) {
             if (buildRunning) throw IllegalStateException("A build is already running.")
             buildRunning = true
@@ -81,17 +80,14 @@ class WorkspaceApi(private val activity: MainActivity) {
         val platformName = requirePlatform(text(platform))
         val projectName = projectDirectory.absolutePath
         val repo = frameworkRoot()
-        val script = File(repo, "bin/marino_build")
-        if (!script.isFile) throw IllegalStateException("Build is unavailable.")
-        val launch = File(repo, "bin/marino_run")
-        if (!launch.isFile) throw IllegalStateException("Run is unavailable.")
+        val script = marinoScript(repo, "Build is unavailable.")
         synchronized(buildLock) {
             if (buildRunning) throw IllegalStateException("A build is already running.")
             buildRunning = true
         }
         try {
-            val built = runCommand(repo, script, projectName, platformName, "--no-serve", "Build failed.", "Build is unavailable.", onOutput)
-            val launched = runCommand(repo, launch, projectName, platformName, "--detach", "Run failed.", "Run is unavailable.", onOutput)
+            val built = runCommand(repo, script, "build", projectName, platformName, "--no-serve", "Build failed.", "Build is unavailable.", onOutput)
+            val launched = runCommand(repo, script, "run", projectName, platformName, "--detach", "Run failed.", "Run is unavailable.", onOutput)
             WorkspaceBuild(
                 ok = true,
                 project = projectName,
@@ -105,20 +101,56 @@ class WorkspaceApi(private val activity: MainActivity) {
 
     fun stop(project: Any?, platform: Any?): Any = stop(project, platform, null)
 
-    fun stop(project: Any?, platform: Any?, onOutput: Any?): Any = submit {
+    fun preview(project: Any?, uiPath: Any?): Any = preview(project, uiPath, null)
+
+    fun preview(project: Any?, uiPath: Any?, onOutput: Any?): Any = submit {
         val projectDirectory = projectDir(text(project))
-        val platformName = requirePlatform(text(platform))
-        val projectName = projectDirectory.absolutePath
+        val relative = relative(text(uiPath), false)
+        if (!relative.endsWith(".ui", ignoreCase = true)) {
+            throw IllegalArgumentException("Select an interface.")
+        }
         val repo = frameworkRoot()
-        val launch = File(repo, "bin/marino_run")
-        if (!launch.isFile) throw IllegalStateException("Run is unavailable.")
+        val script = marinoScript(repo, "Preview is unavailable.")
         synchronized(buildLock) {
             if (buildRunning) throw IllegalStateException("A build is already running.")
             buildRunning = true
         }
         try {
             val output = runCommand(
-                repo, launch, projectName, platformName, "--stop", "Stop failed.", "Run is unavailable.", onOutput
+                repo,
+                script,
+                "preview",
+                projectDirectory.absolutePath,
+                "android",
+                relative,
+                "Preview failed.",
+                "Preview is unavailable.",
+                onOutput
+            )
+            WorkspaceBuild(
+                ok = true,
+                project = projectDirectory.absolutePath,
+                platform = "android",
+                output = textTail(output, 8000)
+            )
+        } finally {
+            synchronized(buildLock) { buildRunning = false }
+        }
+    }
+
+    fun stop(project: Any?, platform: Any?, onOutput: Any?): Any = submit {
+        val projectDirectory = projectDir(text(project))
+        val platformName = requirePlatform(text(platform))
+        val projectName = projectDirectory.absolutePath
+        val repo = frameworkRoot()
+        val launch = marinoScript(repo, "Run is unavailable.")
+        synchronized(buildLock) {
+            if (buildRunning) throw IllegalStateException("A build is already running.")
+            buildRunning = true
+        }
+        try {
+            val output = runCommand(
+                repo, launch, "run", projectName, platformName, "--stop", "Stop failed.", "Run is unavailable.", onOutput
             )
             WorkspaceBuild(
                 ok = true,
@@ -260,7 +292,7 @@ class WorkspaceApi(private val activity: MainActivity) {
             throw IllegalStateException("Marino Framework is unavailable. Set MARINO_FRAMEWORK_HOME.")
         }
         val root = File(configured).canonicalFile
-        if (!File(root, "bin/marino_build").isFile) {
+        if (!File(root, "bin/marino").isFile) {
             throw IllegalStateException("Marino Framework is unavailable. Set MARINO_FRAMEWORK_HOME.")
         }
         return root
@@ -308,6 +340,12 @@ class WorkspaceApi(private val activity: MainActivity) {
         }
     }
 
+    private fun marinoScript(repo: File, missing: String): File {
+        val script = File(repo, "bin/marino")
+        if (!script.isFile) throw IllegalStateException(missing)
+        return script
+    }
+
     private fun runBuild(
         repo: File,
         script: File,
@@ -316,7 +354,7 @@ class WorkspaceApi(private val activity: MainActivity) {
         onOutput: Any?
     ): WorkspaceBuild {
         val output = runCommand(
-            repo, script, project, platform, "--no-serve", "Build failed.", "Build is unavailable.", onOutput
+            repo, script, "build", project, platform, "--no-serve", "Build failed.", "Build is unavailable.", onOutput
         )
         return WorkspaceBuild(ok = true, project = project, platform = platform, output = output)
     }
@@ -324,6 +362,7 @@ class WorkspaceApi(private val activity: MainActivity) {
     private fun runCommand(
         repo: File,
         script: File,
+        action: String,
         project: String,
         platform: String,
         flag: String,
@@ -332,7 +371,7 @@ class WorkspaceApi(private val activity: MainActivity) {
         onOutput: Any?
     ): String {
         val process = try {
-            ProcessBuilder(script.absolutePath, platform, project, flag)
+            ProcessBuilder(script.absolutePath, action, platform, project, flag)
                 .directory(repo)
                 .redirectErrorStream(true)
                 .apply {
@@ -599,11 +638,11 @@ class WorkspaceApi(private val activity: MainActivity) {
         From the framework directory:
 
         ```sh
-        ./bin/marino_build linux "${'$'}HOME/code/marino_apps/$name"
-        ./bin/marino_run linux "${'$'}HOME/code/marino_apps/$name"
+        ./bin/marino build "${'$'}HOME/code/marino_apps/$name" linux
+        ./bin/marino run "${'$'}HOME/code/marino_apps/$name" linux
         ```
 
-        Use `windows`, `android`, or `web` in place of `linux`. On Windows, run `bin\marino_build.bat` and `bin\marino_run.bat` the same way.
+        Use `windows`, `android`, or `web` in place of `linux`. On Windows, run `bin\marino.bat build` and `bin\marino.bat run` the same way.
     """.trimIndent() + "\n"
 
     private fun starterProject(name: String): String = """

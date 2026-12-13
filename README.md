@@ -333,38 +333,40 @@ screen. A call made after that runs `handler` immediately.
 
 A project may live anywhere. Its directory basename must match its entry file:
 `<project-path>/<basename>.mfproj`. By default, Studio lists projects under
-`~/code/marino_apps`; set `MARINO_APPS` to change that list. Build and run scripts
-find the framework using `MARINO_FRAMEWORK_HOME`, or use their own location.
+`~/code/marino_apps`; set `MARINO_APPS` to change that list. The marino script
+finds the framework using `MARINO_FRAMEWORK_HOME`, or uses its own location.
 
 ```sh
-./bin/marino_build linux "$HOME/code/marino_apps/<project>"
-./bin/marino_build windows "$HOME/code/marino_apps/<project>"
-./bin/marino_build android "$HOME/code/marino_apps/<project>"
-./bin/marino_build web "$HOME/code/marino_apps/<project>"
+./bin/marino build "$HOME/code/marino_apps/<project>" linux
+./bin/marino build "$HOME/code/marino_apps/<project>" windows
+./bin/marino build "$HOME/code/marino_apps/<project>" android
+./bin/marino build "$HOME/code/marino_apps/<project>" web
 ```
 
-Omit either argument to be prompted. Project paths may contain spaces.
+The project argument defaults to the current directory, and the platform
+defaults to the current host (`linux` on Linux/macOS, `windows` on Windows).
+Project paths may contain spaces.
 Converting `application.icon` requires Pillow for the Python used by the build.
-On Windows, use `bin\marino_build.bat` the same way, for example
-`bin\marino_build.bat windows "%USERPROFILE%\code\marino_apps\<project>"`.
+On Windows, use `bin\marino.bat build` the same way, for example
+`bin\marino.bat build "%USERPROFILE%\code\marino_apps\<project>" windows`.
 Each build is written to `<project-path>/build/<platform>/`, inside its project,
 so projects stay separate. A web build writes that directory and returns.
-`./bin/marino_build web "$HOME/code/marino_apps/<project>" --no-serve`
-and `bin\marino_build.bat web "%USERPROFILE%\code\marino_apps\<project>" --no-serve`
+`./bin/marino build "$HOME/code/marino_apps/<project>" web --no-serve`
+and `bin\marino.bat build "%USERPROFILE%\code\marino_apps\<project>" web --no-serve`
 do the same; the extra argument is accepted so older commands keep working.
-`./bin/marino_run <platform> <project-path>` launches the existing build.
-`./bin/marino_run <platform> <project-path> --detach` and
-`bin\marino_run.bat <platform> <project-path> --detach`
+`./bin/marino run <project-path> <platform>` launches the existing build.
+`./bin/marino run <project-path> <platform> --detach` and
+`bin\marino.bat run <project-path> <platform> --detach`
 start it and return. Detach stops the previous launch of that project and
 platform. The web launch serves `http://127.0.0.1:8080/` unless `PORT` is set,
 and tries to open that address in a browser. Set `PORT` to use another port.
-`./bin/marino_run <platform> <project-path> --stop` and
-`bin\marino_run.bat <platform> <project-path> --stop`
+`./bin/marino run <project-path> <platform> --stop` and
+`bin\marino.bat run <project-path> <platform> --stop`
 end that detached launch and return. Web stops the server. Android force-stops
 the app. If nothing is running, the script says so and returns.
-Serve an existing web build again with `./bin/marino_run web <project-path>` or
+Serve an existing web build again with `./bin/marino run <project-path> web` or
 `node platform/web/server.js "$HOME/code/marino_apps/<project>/build/web"`.
-Run `./bin/marino_clean` or `bin\marino_clean.bat` to remove generated build
+Run `./bin/marino clean` or `bin\marino.bat clean` to remove generated build
 directories under `MARINO_APPS` and the framework repository.
 
 ### Linux (Wayland)
@@ -374,24 +376,24 @@ Install GTK 4, JSON-GLib, JavaScriptCoreGTK, and libsoup development packages
 `libjavascriptcoregtk-4.1-dev`, and `libsoup-3.0-dev` on Debian/Ubuntu), then:
 
 ```sh
-./bin/marino_build linux "$HOME/code/marino_apps/<project>"
+./bin/marino build "$HOME/code/marino_apps/<project>" linux
 "$HOME/code/marino_apps/<project>/build/linux/<project>"
 ```
 
 ### Windows
 
-Install the .NET 8 SDK, then run `bin\marino_build.bat windows <project-path>`. The
+Install the .NET 8 SDK, then run `bin\marino.bat build <project-path> windows`. The
 executable is named after the project under `<project-path>/build/windows/`.
 
 ### Android
 
 Install the Android SDK, a compatible JDK, and Gradle, then run
-`./bin/marino_build android <project-path>`. Install the resulting APK from
+`./bin/marino build <project-path> android`. Install the resulting APK from
 `<project-path>/build/android/` on a device or emulator.
 
 ### Web
 
-Install Node.js 18 or newer, then run `./bin/marino_build web <project-path>` and
-`./bin/marino_run web <project-path>`. The page loads the payload in
+Install Node.js 18 or newer, then run `./bin/marino build <project-path> web` and
+`./bin/marino run <project-path> web`. The page loads the payload in
 `<project-path>/build/web`.
 Run serves that directory and tries to open it in a browser.

@@ -65,7 +65,7 @@ internal class MenuRenderer(
                 status?.text = message
                 if (group.isNotEmpty()) dom.setMenuChoice(group, text)
                 if (action != null) {
-                    actions.invokeAction(action.getString("file"), action.getString("function"))
+                    actions.invokeAction(action.getString("function"))
                 }
                 true
             }

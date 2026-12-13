@@ -60,7 +60,15 @@ def collect(project_dir: Path) -> list[tuple[str, bytes]]:
 
 def deep_merge(target: dict, source: dict) -> None:
     for key, value in source.items():
-        if key in ("includes", "scripts"):
+        if key == "includes":
+            continue
+        if key == "scripts" and isinstance(value, list):
+            target_scripts = target.setdefault("scripts", [])
+            if not isinstance(target_scripts, list):
+                continue
+            for script in value:
+                if script not in target_scripts:
+                    target_scripts.append(script)
             continue
         if isinstance(value, dict) and isinstance(target.get(key), dict):
             deep_merge(target[key], value)
@@ -100,7 +108,43 @@ def load_merged(root: Path, relative: str, stack: set[str]) -> dict:
                 parts.append(segment)
         included = load_merged(root, "/".join(parts), stack | {normalized})
         deep_merge(merged, included)
-    deep_merge(merged, {key: value for key, value in config.items() if key != "includes"})
+    scripts = config.get("scripts", [])
+    if scripts is not None and not isinstance(scripts, list):
+        raise SystemExit(f"scripts must be an array in {normalized}")
+    declared = []
+    for script in scripts or []:
+        if not isinstance(script, str) or not script.strip():
+            raise SystemExit(f"scripts must contain non-empty paths in {normalized}")
+        parent = normalized.rpartition("/")[0]
+        script_path = f"{parent}/{script}" if parent else script
+        parts = []
+        for segment in script_path.replace("\\", "/").split("/"):
+            if segment in ("", "."):
+                continue
+            if segment == "..":
+                if not parts:
+                    raise SystemExit(f"Script path escapes the project: {script_path}")
+                parts.pop()
+            else:
+                parts.append(segment)
+        resolved = "/".join(parts)
+        if not resolved.lower().endswith(".js"):
+            raise SystemExit(f"Script files must be relative .js paths in {normalized}")
+        if resolved not in declared:
+            declared.append(resolved)
+        if not (root / resolved).is_file():
+            raise SystemExit(f"Missing script file: {resolved}")
+    if declared:
+        existing = merged.setdefault("scripts", [])
+        merged_scripts = []
+        for script in declared:
+            if script not in merged_scripts:
+                merged_scripts.append(script)
+        for script in existing:
+            if script not in merged_scripts:
+                merged_scripts.append(script)
+        merged["scripts"] = merged_scripts
+    deep_merge(merged, {key: value for key, value in config.items() if key not in ("includes", "scripts")})
     return merged
 
 
