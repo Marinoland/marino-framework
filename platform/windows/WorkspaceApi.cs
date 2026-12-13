@@ -738,6 +738,7 @@ public sealed class WorkspaceApi
         File.WriteAllText(Path.Combine(dir, project + ".mfproj"), StarterProject(project));
         File.WriteAllText(Path.Combine(dir, "ui", project, project + ".ui"), StarterUi(project));
         File.WriteAllText(Path.Combine(dir, "ui", project, project + ".js"), StarterScript());
+        File.WriteAllText(Path.Combine(dir, "README.md"), StarterReadme(project));
         return Status(dir);
     }
 
@@ -793,6 +794,32 @@ public sealed class WorkspaceApi
                "api.onReady(function() {\n" +
                "  app.start();\n" +
                "});\n";
+    }
+
+    private static string StarterReadme(string name)
+    {
+        return "# " + name + "\n" +
+               "\n" +
+               name + " is a Marino Framework application. The window is `ui/" + name + "/" + name + ".ui` " +
+               "and its behavior starts in `ui/" + name + "/" + name + ".js`.\n" +
+               "\n" +
+               "## Building\n" +
+               "\n" +
+               "This repository describes the application. It does not contain a native " +
+               "toolkit. [Marino Framework](https://github.com/Marinoland/marino-framework) " +
+               "reads `" + name + ".mfproj` and builds the Linux, Windows, Android, and Web " +
+               "applications from these files. Clone that repository and set " +
+               "`MARINO_FRAMEWORK_HOME` to it.\n" +
+               "\n" +
+               "From the framework directory:\n" +
+               "\n" +
+               "```sh\n" +
+               "./bin/marino_build linux \"$HOME/code/marino_apps/" + name + "\"\n" +
+               "./bin/marino_run linux \"$HOME/code/marino_apps/" + name + "\"\n" +
+               "```\n" +
+               "\n" +
+               "Use `windows`, `android`, or `web` in place of `linux`. On Windows, run " +
+               "`bin\\marino_build.bat` and `bin\\marino_run.bat` the same way.\n";
     }
 
     private static string StarterProject(string name)

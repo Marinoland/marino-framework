@@ -522,6 +522,35 @@ starter_ui(const char *name)
         name, name, name);
 }
 
+static char *
+starter_readme(const char *name)
+{
+    return g_strdup_printf(
+        "# %s\n"
+        "\n"
+        "%s is a Marino Framework application. The window is `ui/%s/%s.ui` "
+        "and its behavior starts in `ui/%s/%s.js`.\n"
+        "\n"
+        "## Building\n"
+        "\n"
+        "This repository describes the application. It does not contain a native "
+        "toolkit. [Marino Framework](https://github.com/Marinoland/marino-framework) "
+        "reads `%s.mfproj` and builds the Linux, Windows, Android, and Web "
+        "applications from these files. Clone that repository and set "
+        "`MARINO_FRAMEWORK_HOME` to it.\n"
+        "\n"
+        "From the framework directory:\n"
+        "\n"
+        "```sh\n"
+        "./bin/marino_build linux \"$HOME/code/marino_apps/%s\"\n"
+        "./bin/marino_run linux \"$HOME/code/marino_apps/%s\"\n"
+        "```\n"
+        "\n"
+        "Use `windows`, `android`, or `web` in place of `linux`. On Windows, run "
+        "`bin\\marino_build.bat` and `bin\\marino_run.bat` the same way.\n",
+        name, name, name, name, name, name, name, name, name);
+}
+
 static JSObjectRef
 status_object(JSContextRef context, const char *path)
 {
@@ -1103,14 +1132,19 @@ workspace_create(JSContextRef context, JSObjectRef function, JSObjectRef this_ob
         char *ui_path = g_build_filename(root, "ui", name, ui_file, NULL);
         char *ui_text = starter_ui(name);
         char *script_path = g_build_filename(root, "ui", name, script_name, NULL);
+        char *readme_path = g_build_filename(root, "README.md", NULL);
+        char *readme_text = starter_readme(name);
         gboolean wrote = g_file_set_contents(json_path, json_text, -1, NULL) &&
                          g_file_set_contents(ui_path, ui_text, -1, NULL) &&
-                         g_file_set_contents(script_path, starter_script, -1, NULL);
+                         g_file_set_contents(script_path, starter_script, -1, NULL) &&
+                         g_file_set_contents(readme_path, readme_text, -1, NULL);
         g_free(json_path);
         g_free(ui_file);
         g_free(ui_path);
         g_free(ui_text);
         g_free(script_path);
+        g_free(readme_path);
+        g_free(readme_text);
         g_free(json_text);
         stored = g_strdup(root);
         g_free(root);

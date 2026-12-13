@@ -546,6 +546,7 @@ class WorkspaceApi(private val activity: MainActivity) {
         File(dir, "$project.mfproj").writeText(starterProject(project), StandardCharsets.UTF_8)
         File(interfaceDir, "$project.ui").writeText(starterUi(project), StandardCharsets.UTF_8)
         File(interfaceDir, "$project.js").writeText(STARTER_SCRIPT, StandardCharsets.UTF_8)
+        File(dir, "README.md").writeText(starterReadme(project), StandardCharsets.UTF_8)
         return WorkspaceStatus(ok = true, path = dir.canonicalPath)
     }
 
@@ -585,6 +586,25 @@ class WorkspaceApi(private val activity: MainActivity) {
         is String -> value
         else -> Context.toString(value) ?: ""
     }
+
+    private fun starterReadme(name: String): String = """
+        # $name
+
+        $name is a Marino Framework application. The window is `ui/$name/$name.ui` and its behavior starts in `ui/$name/$name.js`.
+
+        ## Building
+
+        This repository describes the application. It does not contain a native toolkit. [Marino Framework](https://github.com/Marinoland/marino-framework) reads `$name.mfproj` and builds the Linux, Windows, Android, and Web applications from these files. Clone that repository and set `MARINO_FRAMEWORK_HOME` to it.
+
+        From the framework directory:
+
+        ```sh
+        ./bin/marino_build linux "${'$'}HOME/code/marino_apps/$name"
+        ./bin/marino_run linux "${'$'}HOME/code/marino_apps/$name"
+        ```
+
+        Use `windows`, `android`, or `web` in place of `linux`. On Windows, run `bin\marino_build.bat` and `bin\marino_run.bat` the same way.
+    """.trimIndent() + "\n"
 
     private fun starterProject(name: String): String = """
         {

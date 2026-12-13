@@ -8,7 +8,9 @@ with native controls.
 
 Projects live outside the framework repository, by default in
 `~/code/marino_apps/`. Each project directory contains an entry file named after
-the directory, such as `~/code/marino_apps/example/example.mfproj`. Platform
+the directory, such as `~/code/marino_apps/example/example.mfproj`. A project
+created from Studio also includes `README.md`, which links here because this
+repository is what builds the application. Platform
 implementations live under `platform/`. An entry file may list `.ui` files in `includes`. Each interface file lives in
 its own directory under `ui/`, and the JavaScript for that interface lives in
 the same directory. Images and sounds belong in `assets`.

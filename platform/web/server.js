@@ -60,6 +60,30 @@ function fail(message) {
   return error;
 }
 
+function starterReadme(name) {
+  return [
+    `# ${name}`,
+    "",
+    `${name} is a Marino Framework application. The window is \`ui/${name}/${name}.ui\` and its behavior starts in \`ui/${name}/${name}.js\`.`,
+    "",
+    "## Building",
+    "",
+    "This repository describes the application. It does not contain a native toolkit. [Marino Framework](https://github.com/Marinoland/marino-framework) reads `" +
+      name +
+      ".mfproj` and builds the Linux, Windows, Android, and Web applications from these files. Clone that repository and set `MARINO_FRAMEWORK_HOME` to it.",
+    "",
+    "From the framework directory:",
+    "",
+    "```sh",
+    `./bin/marino_build linux "$HOME/code/marino_apps/${name}"`,
+    `./bin/marino_run linux "$HOME/code/marino_apps/${name}"`,
+    "```",
+    "",
+    "Use `windows`, `android`, or `web` in place of `linux`. On Windows, run `bin\\marino_build.bat` and `bin\\marino_run.bat` the same way.",
+    ""
+  ].join("\n");
+}
+
 function starterProject(name) {
   return `${JSON.stringify({
     application: { id: `org.marino.${name}`, name },
@@ -346,6 +370,7 @@ async function createProject(body) {
   await fs.writeFile(path.join(dir, `${name}.mfproj`), starterProject(name));
   await fs.writeFile(path.join(dir, "ui", name, `${name}.ui`), starterUi(name));
   await fs.writeFile(path.join(dir, "ui", name, `${name}.js`), STARTER_SCRIPT);
+  await fs.writeFile(path.join(dir, "README.md"), starterReadme(name));
   return { ok: true, path: dir };
 }
 
