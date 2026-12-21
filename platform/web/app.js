@@ -1,3 +1,4 @@
+import { plainKeysActive } from "./host-model.js";
 import { loadConfiguration, validateUi } from "./ui-config.js";
 import { chromeColors } from "./colors.js";
 import { renderControl, renderMenus, trackResponsiveLayout, updateResponsiveLayouts, watchAspectFit } from "./control-renderer.js";
@@ -74,12 +75,21 @@ async function startApplication() {
   actionRuntime.notifyReady();
   window.addEventListener("keydown", (event) => {
     const ctrl = event.ctrlKey && !event.altKey && !event.metaKey;
-    if (!ctrl) {
+    const alt = event.altKey && !event.ctrlKey && !event.metaKey;
+    if (!ctrl && !alt) {
       const target = event.target;
       if (target instanceof HTMLElement) {
         const tag = target.tagName;
         if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" ||
             target.isContentEditable) {
+          if (!event.ctrlKey && !event.altKey && !event.metaKey &&
+              plainKeysActive(dom.viKeys, dom.hasPlainKeys(dom.focused()))) {
+            const editor = editorKeyName(event);
+            if (editor !== null && actionRuntime.deliverKey(editor)) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          }
           return;
         }
       }
@@ -87,9 +97,12 @@ async function startApplication() {
     }
     const key = keyboardName(event);
     if (key === null) return;
-    const name = ctrl ? (event.shiftKey ? `ctrl+shift+${key}` : `ctrl+${key}`) : key;
+    let name = key;
+    if (ctrl) name = event.shiftKey ? `ctrl+shift+${key}` : `ctrl+${key}`;
+    else if (alt) name = event.shiftKey ? `alt+shift+${key}` : `alt+${key}`;
     if (actionRuntime.deliverKey(name)) event.preventDefault();
-  });
+  }, true);
+  watchHistoryButtons(actionRuntime);
   window.addEventListener("resize", updateResponsiveLayouts);
   watchAspectFit(windowElement);
   showSplash(application, ui, resources);
@@ -207,6 +220,37 @@ function lockOrientation(orientation) {
   } catch (error) {
     // The browser refuses the lock outside fullscreen or a user gesture.
   }
+}
+
+function watchHistoryButtons(actionRuntime) {
+  let consume = false;
+  const onMouse = (event) => {
+    const back = event.button === 3;
+    const forward = event.button === 4;
+    if (!back && !forward) return;
+    if (event.type === "mousedown") {
+      consume = actionRuntime.deliverKey(back ? "MouseBack" : "MouseForward");
+    }
+    if (consume) event.preventDefault();
+  };
+  window.addEventListener("mousedown", onMouse, true);
+  window.addEventListener("mouseup", onMouse, true);
+  window.addEventListener("auxclick", onMouse, true);
+}
+
+function editorKeyName(event) {
+  if (event.isComposing || event.key === "Dead" || event.key === "Process" ||
+      event.key === "Unidentified") {
+    return null;
+  }
+  if (event.key === "Escape" || event.key === "Backspace" || event.key === "Delete" ||
+      event.key === "Enter" || event.key === "Tab" ||
+      event.key === "ArrowLeft" || event.key === "ArrowRight" ||
+      event.key === "ArrowUp" || event.key === "ArrowDown") {
+    return event.key;
+  }
+  if (typeof event.key === "string" && event.key.length === 1) return event.key;
+  return null;
 }
 
 function keyboardName(event) {

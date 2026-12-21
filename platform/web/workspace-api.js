@@ -1,3 +1,5 @@
+import { listHidden } from "./host-model.js";
+
 const PREFIX = "/__marino/workspace";
 const IMPORT_ACCEPT = ".png,.jpg,.jpeg,.gif,.wav,.js,.json,.mfproj,.ui,.scene,.component";
 
@@ -182,8 +184,16 @@ export class WorkspaceApi {
     return call("GET", `${PREFIX}/projects`).then((payload) => payload.projects);
   }
 
-  list(project, path) {
-    return call("GET", `${PREFIX}/list?${query({ project, path })}`).then((payload) => payload.entries);
+  list(project, path, hidden) {
+    let showHidden = false;
+    try {
+      showHidden = listHidden(hidden);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    const params = { project, path };
+    if (showHidden) params.hidden = "1";
+    return call("GET", `${PREFIX}/list?${query(params)}`).then((payload) => payload.entries);
   }
 
   read(project, path) {
@@ -212,6 +222,14 @@ export class WorkspaceApi {
 
   remove(project, path) {
     return call("POST", `${PREFIX}/remove`, { project, path });
+  }
+
+  mkdir(project, path) {
+    return call("POST", `${PREFIX}/mkdir`, { project, path });
+  }
+
+  rename(project, from, to) {
+    return call("POST", `${PREFIX}/rename`, { project, from, to });
   }
 
   create(name) {

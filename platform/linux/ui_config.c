@@ -512,7 +512,8 @@ validate_actions(JsonObject *control, const char *type)
     for (GList *event = events; valid && event != NULL; event = event->next) {
         const char *name = event->data;
         gboolean supported =
-            (g_str_equal(type, "button") && g_str_equal(name, "click")) ||
+            ((g_str_equal(type, "button") || g_str_equal(type, "group")) &&
+             g_str_equal(name, "click")) ||
             ((g_str_equal(type, "comboBox") || g_str_equal(type, "checkbox") ||
               g_str_equal(type, "radioGroup") || g_str_equal(type, "list")) &&
              g_str_equal(name, "change")) ||
@@ -520,6 +521,12 @@ validate_actions(JsonObject *control, const char *type)
               g_str_equal(type, "slider")) && g_str_equal(name, "input"));
         supported = supported ||
             (g_str_equal(type, "textField") && g_str_equal(name, "enter"));
+        supported = supported ||
+            (g_str_equal(type, "list") && g_str_equal(name, "reorder"));
+        supported = supported ||
+            (g_str_equal(type, "list") && g_str_equal(name, "context"));
+        supported = supported ||
+            (g_str_equal(type, "tabs") && g_str_equal(name, "change"));
         JsonNode *action_node = json_object_get_member(actions, name);
         if (!supported || !JSON_NODE_HOLDS_OBJECT(action_node) ||
             !validate_action_object(json_node_get_object(action_node))) {
@@ -552,6 +559,12 @@ validate_control(JsonObject *control)
     if (json_object_has_member(control, "center") &&
         !ui_read_boolean(control, "center", &center)) {
         return FALSE;
+    }
+    if (json_object_has_member(control, "matchField")) {
+        gboolean match_field = FALSE;
+        if (!ui_read_boolean(control, "matchField", &match_field)) {
+            return FALSE;
+        }
     }
     if (json_object_has_member(control, "margin")) {
         int margin;
@@ -627,6 +640,26 @@ validate_control(JsonObject *control)
     if (!validate_actions(control, type)) {
         return FALSE;
     }
+    if (json_object_has_member(control, "title")) {
+        const char *title;
+        if (!ui_read_string(control, "title", &title)) {
+            return FALSE;
+        }
+    }
+    if (json_object_has_member(control, "contextMenu")) {
+        JsonArray *context_items;
+        GHashTable *group_texts;
+        gboolean context_valid;
+        if (!g_str_equal(type, "list") ||
+            !ui_read_array(control, "contextMenu", &context_items)) {
+            return FALSE;
+        }
+        group_texts = g_hash_table_new_full(
+            g_str_hash, g_str_equal, g_free, (GDestroyNotify) g_hash_table_unref);
+        context_valid = validate_menu_items(context_items, group_texts);
+        g_hash_table_unref(group_texts);
+        if (!context_valid) return FALSE;
+    }
 
     if (g_str_equal(type, "label")) {
         const char *text;
@@ -650,8 +683,15 @@ validate_control(JsonObject *control)
         const char *label;
         JsonArray *options;
         int selected_index;
-        return ui_read_string(control, "label", &label) &&
-               ui_read_array(control, "options", &options) &&
+        if (g_str_equal(type, "comboBox")) {
+            if (json_object_has_member(control, "label") &&
+                !ui_read_string(control, "label", &label)) {
+                return FALSE;
+            }
+        } else if (!ui_read_string(control, "label", &label)) {
+            return FALSE;
+        }
+        return ui_read_array(control, "options", &options) &&
                has_string_array(options) &&
                ui_read_integer(control, "selectedIndex", &selected_index) &&
                selected_index >= 0 &&
@@ -666,6 +706,10 @@ validate_control(JsonObject *control)
             if (!ui_read_string(control, "label", &label) || label == NULL) {
                 return FALSE;
             }
+        }
+        if (json_object_has_member(control, "plainKeys")) {
+            gboolean plain_keys = FALSE;
+            if (!ui_read_boolean(control, "plainKeys", &plain_keys)) return FALSE;
         }
         return ui_read_string_value(control, "value", &value) &&
                (!json_object_has_member(control, "placeholder") ||
@@ -693,6 +737,10 @@ validate_control(JsonObject *control)
         if (json_object_has_member(control, "followEnd")) {
             gboolean follow_end = FALSE;
             if (!ui_read_boolean(control, "followEnd", &follow_end)) return FALSE;
+        }
+        if (json_object_has_member(control, "plainKeys")) {
+            gboolean plain_keys = FALSE;
+            if (!ui_read_boolean(control, "plainKeys", &plain_keys)) return FALSE;
         }
         return TRUE;
     }
@@ -773,6 +821,44 @@ validate_control(JsonObject *control)
         }
         return TRUE;
     }
+    if (g_str_equal(type, "tabs")) {
+        JsonArray *children;
+        int selected_index;
+        if (!ui_read_array(control, "children", &children)) {
+            return FALSE;
+        }
+        guint length = json_array_get_length(children);
+        if (length == 0 ||
+            !ui_read_integer(control, "selectedIndex", &selected_index) ||
+            selected_index < 0 || (guint) selected_index >= length) {
+            return FALSE;
+        }
+        for (guint index = 0; index < length; index++) {
+            JsonNode *child = json_array_get_element(children, index);
+            if (!JSON_NODE_HOLDS_VALUE(child) ||
+                json_node_get_value_type(child) != G_TYPE_STRING ||
+                json_node_get_string(child) == NULL ||
+                *json_node_get_string(child) == '\0') {
+                return FALSE;
+            }
+        }
+        if (json_object_has_member(control, "leading")) {
+            JsonArray *leading;
+            if (!ui_read_array(control, "leading", &leading)) {
+                return FALSE;
+            }
+            for (guint index = 0; index < json_array_get_length(leading); index++) {
+                JsonNode *child = json_array_get_element(leading, index);
+                if (!JSON_NODE_HOLDS_VALUE(child) ||
+                    json_node_get_value_type(child) != G_TYPE_STRING ||
+                    json_node_get_string(child) == NULL ||
+                    *json_node_get_string(child) == '\0') {
+                    return FALSE;
+                }
+            }
+        }
+        return TRUE;
+    }
     if (g_str_equal(type, "image") || g_str_equal(type, "wireframe")) {
         return TRUE;
     }
@@ -819,7 +905,8 @@ visit_control(const char *id,
     const char *type;
     ui_read_string(control, "type", &type);
     if (g_str_equal(type, "scrollPanel") || g_str_equal(type, "panel") ||
-        g_str_equal(type, "group") || g_str_equal(type, "dialog")) {
+        g_str_equal(type, "group") || g_str_equal(type, "dialog") ||
+        g_str_equal(type, "tabs")) {
         JsonArray *children;
         ui_read_array(control, "children", &children);
         for (guint index = 0; index < json_array_get_length(children); index++) {
@@ -827,6 +914,18 @@ visit_control(const char *id,
             if (!visit_control(child_id, controls, visited, visiting)) {
                 g_hash_table_remove(visiting, id);
                 return FALSE;
+            }
+        }
+        if (g_str_equal(type, "tabs") && json_object_has_member(control, "leading")) {
+            JsonArray *leading;
+            ui_read_array(control, "leading", &leading);
+            for (guint index = 0; index < json_array_get_length(leading); index++) {
+                const char *child_id =
+                    json_node_get_string(json_array_get_element(leading, index));
+                if (!visit_control(child_id, controls, visited, visiting)) {
+                    g_hash_table_remove(visiting, id);
+                    return FALSE;
+                }
             }
         }
     }
@@ -1151,6 +1250,53 @@ json_node_nonempty_string(JsonNode *node, const char **value)
     return TRUE;
 }
 
+static gboolean register_control(JsonObject *flat, const char *id, JsonObject *spec);
+
+/* Turn inline child objects into ids. A missing list is left alone. */
+static gboolean
+flatten_control_list(JsonObject *flat, JsonObject *spec, const char *member)
+{
+    if (!json_object_has_member(spec, member)) {
+        return TRUE;
+    }
+    JsonNode *children_node = json_object_get_member(spec, member);
+    if (!JSON_NODE_HOLDS_ARRAY(children_node)) {
+        return FALSE;
+    }
+    JsonArray *children = json_node_get_array(children_node);
+    JsonArray *child_ids = json_array_new();
+    for (guint index = 0; index < json_array_get_length(children); index++) {
+        JsonNode *child = json_array_get_element(children, index);
+        const char *child_id = NULL;
+        if (json_node_nonempty_string(child, &child_id)) {
+            json_array_add_string_element(child_ids, child_id);
+            continue;
+        }
+        if (!JSON_NODE_HOLDS_OBJECT(child)) {
+            json_array_unref(child_ids);
+            return FALSE;
+        }
+        JsonObject *nested = clone_json_object(json_node_get_object(child));
+        if (nested == NULL || !ui_read_string(nested, "id", &child_id)) {
+            if (nested != NULL) {
+                json_object_unref(nested);
+            }
+            json_array_unref(child_ids);
+            return FALSE;
+        }
+        char *owned_id = g_strdup(child_id);
+        if (!register_control(flat, owned_id, nested)) {
+            g_free(owned_id);
+            json_array_unref(child_ids);
+            return FALSE;
+        }
+        json_array_add_string_element(child_ids, owned_id);
+        g_free(owned_id);
+    }
+    json_object_set_array_member(spec, member, child_ids);
+    return TRUE;
+}
+
 static gboolean
 register_control(JsonObject *flat, const char *id, JsonObject *spec)
 {
@@ -1168,46 +1314,10 @@ register_control(JsonObject *flat, const char *id, JsonObject *spec)
         }
         json_object_remove_member(spec, "id");
     }
-    if (json_object_has_member(spec, "children")) {
-        JsonNode *children_node = json_object_get_member(spec, "children");
-        if (!JSON_NODE_HOLDS_ARRAY(children_node)) {
-            json_object_unref(spec);
-            return FALSE;
-        }
-        JsonArray *children = json_node_get_array(children_node);
-        JsonArray *child_ids = json_array_new();
-        for (guint index = 0; index < json_array_get_length(children); index++) {
-            JsonNode *child = json_array_get_element(children, index);
-            const char *child_id = NULL;
-            if (json_node_nonempty_string(child, &child_id)) {
-                json_array_add_string_element(child_ids, child_id);
-                continue;
-            }
-            if (!JSON_NODE_HOLDS_OBJECT(child)) {
-                json_array_unref(child_ids);
-                json_object_unref(spec);
-                return FALSE;
-            }
-            JsonObject *nested = clone_json_object(json_node_get_object(child));
-            if (nested == NULL || !ui_read_string(nested, "id", &child_id)) {
-                if (nested != NULL) {
-                    json_object_unref(nested);
-                }
-                json_array_unref(child_ids);
-                json_object_unref(spec);
-                return FALSE;
-            }
-            char *owned_id = g_strdup(child_id);
-            if (!register_control(flat, owned_id, nested)) {
-                g_free(owned_id);
-                json_array_unref(child_ids);
-                json_object_unref(spec);
-                return FALSE;
-            }
-            json_array_add_string_element(child_ids, owned_id);
-            g_free(owned_id);
-        }
-        json_object_set_array_member(spec, "children", child_ids);
+    if (!flatten_control_list(flat, spec, "children") ||
+        !flatten_control_list(flat, spec, "leading")) {
+        json_object_unref(spec);
+        return FALSE;
     }
     if (json_object_has_member(flat, id)) {
         json_object_unref(spec);

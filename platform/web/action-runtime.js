@@ -16,15 +16,24 @@ function actionReferences(controls) {
   );
 }
 
+function collectItemActions(items, actions) {
+  for (const item of items ?? []) {
+    if (Array.isArray(item.items)) collectItemActions(item.items, actions);
+    else if (item.action) actions.push(item.action);
+  }
+}
+
 function menuActionReferences(menus) {
   const actions = [];
-  const walk = (items) => {
-    for (const item of items ?? []) {
-      if (Array.isArray(item.items)) walk(item.items);
-      else if (item.action) actions.push(item.action);
-    }
-  };
-  for (const menu of menus ?? []) walk(menu.items);
+  for (const menu of menus ?? []) collectItemActions(menu.items, actions);
+  return actions;
+}
+
+function contextMenuReferences(controls) {
+  const actions = [];
+  for (const control of Object.values(controls)) {
+    collectItemActions(control.contextMenu, actions);
+  }
   return actions;
 }
 
@@ -66,6 +75,9 @@ export class ActionRuntime {
     for (const action of menuActionReferences(menus)) {
       this.actionHandler(action);
     }
+    for (const action of contextMenuReferences(this.controls)) {
+      this.actionHandler(action);
+    }
   }
 
   notifyReady() {
@@ -92,6 +104,9 @@ export class ActionRuntime {
         text: "",
         value: null,
         checked: null,
+        from: -1,
+        index: -1,
+        place: "",
       });
       this.dom.endAction();
     } catch (error) {
@@ -106,14 +121,14 @@ export class ActionRuntime {
     }
   }
 
-  invoke(controlId, eventType) {
-    if (this.dom.updating) return;
+  invoke(controlId, eventType, detail) {
+    if (this.dom.updating) return false;
     const action = this.controls[controlId].actions?.[eventType];
-    if (!action) return;
+    if (!action) return false;
     const handler = this.actionHandler(action);
     this.dom.beginAction();
     try {
-      handler({
+      const result = handler({
         type: eventType,
         targetId: controlId,
         text: this.dom.getText(controlId),
@@ -121,9 +136,13 @@ export class ActionRuntime {
         checked: this.controls[controlId].type === "checkbox"
           ? this.dom.getChecked(controlId)
           : null,
+        from: detail && Number.isInteger(detail.from) ? detail.from : -1,
+        index: detail && Number.isInteger(detail.index) ? detail.index : -1,
+        place: detail && typeof detail.place === "string" ? detail.place : "",
       });
       if (eventType === "click") this.dom.finishClick(controlId);
       else this.dom.endAction();
+      return result === true;
     } catch (error) {
       this.dom.endAction();
       const message = `JavaScript action failed: ${error.message}`;
@@ -133,6 +152,7 @@ export class ActionRuntime {
         this.api.messageBox("Script", message);
       }
       console.error(error);
+      return false;
     }
   }
 

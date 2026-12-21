@@ -39,25 +39,36 @@ echo Run "marino.bat build --help", "marino.bat run --help", or "marino.bat clea
 exit /b 2
 
 :build_main
-set "PROJECT_PATH=%~1"
-set "PLATFORM=%~2"
+set "PROJECT_PATH="
+set "PLATFORM="
 set "PROJECT="
+set "RELEASE=0"
 
-if /I "%PROJECT_PATH%"=="--help" goto build_usage
-if /I "%PROJECT_PATH%"=="-h" goto build_usage
-if /I "%PROJECT_PATH%"=="--no-serve" set "PROJECT_PATH=."
-if /I "%PROJECT_PATH%"=="linux" set "LEGACY_ORDER=1"
-if /I "%PROJECT_PATH%"=="windows" set "LEGACY_ORDER=1"
-if /I "%PROJECT_PATH%"=="android" set "LEGACY_ORDER=1"
-if /I "%PROJECT_PATH%"=="web" set "LEGACY_ORDER=1"
-if defined LEGACY_ORDER (
-    set "PLATFORM=%PROJECT_PATH%"
-    set "PROJECT_PATH=%~2"
-)
+:build_parse_args
+if "%~1"=="" goto build_parse_done
+if /I "%~1"=="--help" goto build_usage
+if /I "%~1"=="-h" goto build_usage
+if /I "%~1"=="--no-serve" shift & goto build_parse_args
+if /I "%~1"=="--release" set "RELEASE=1" & shift & goto build_parse_args
+if /I "%~1"=="linux" goto build_take_platform
+if /I "%~1"=="windows" goto build_take_platform
+if /I "%~1"=="android" goto build_take_platform
+if /I "%~1"=="web" goto build_take_platform
+if "%~1:~0,1%"=="-" goto build_invalid_usage
+if defined PROJECT_PATH goto build_invalid_usage
+set "PROJECT_PATH=%~1"
+shift
+goto build_parse_args
+
+:build_take_platform
+if defined PLATFORM goto build_invalid_usage
+set "PLATFORM=%~1"
+shift
+goto build_parse_args
+
+:build_parse_done
 if not defined PROJECT_PATH set "PROJECT_PATH=."
 if not defined PLATFORM set "PLATFORM=windows"
-if not "%~3"=="" if /I not "%~3"=="--no-serve" goto build_invalid_usage
-if not "%~2"=="" if /I "%~2"=="--no-serve" set "PLATFORM=windows"
 
 if /I not "%PLATFORM%"=="linux" if /I not "%PLATFORM%"=="windows" if /I not "%PLATFORM%"=="android" if /I not "%PLATFORM%"=="web" goto build_invalid_platform
 for %%I in ("%PROJECT_PATH%") do (
@@ -77,38 +88,64 @@ if /I "%PLATFORM%"=="android" goto build_android
 goto build_web
 
 :build_linux
-set "EXPECTED_CMAKE_DIR=%PROJECT_DIR%\build\linux"
+set "LINUX_DIR=%PROJECT_DIR%\build\linux"
+set "CMAKE_BUILD_TYPE_ARG="
+if "%RELEASE%"=="1" set "LINUX_DIR=%PROJECT_DIR%\build\linux-release"
+if "%RELEASE%"=="1" set "CMAKE_BUILD_TYPE_ARG=-DCMAKE_BUILD_TYPE=Release"
+set "EXPECTED_CMAKE_DIR=%LINUX_DIR%"
 set "EXPECTED_CMAKE_DIR=%EXPECTED_CMAKE_DIR:\=/%"
 set "EXPECTED_CMAKE_SOURCE=%ROOT_DIR%platform\linux"
 set "EXPECTED_CMAKE_SOURCE=%EXPECTED_CMAKE_SOURCE:\=/%"
-if exist "%PROJECT_DIR%\build\linux\CMakeCache.txt" (
-    findstr /i /c:"CMAKE_CACHEFILE_DIR:INTERNAL=%EXPECTED_CMAKE_DIR%" "%PROJECT_DIR%\build\linux\CMakeCache.txt" >nul
-    if errorlevel 1 rmdir /s /q "%PROJECT_DIR%\build\linux"
+if exist "%LINUX_DIR%\CMakeCache.txt" (
+    findstr /i /c:"CMAKE_CACHEFILE_DIR:INTERNAL=%EXPECTED_CMAKE_DIR%" "%LINUX_DIR%\CMakeCache.txt" >nul
+    if errorlevel 1 rmdir /s /q "%LINUX_DIR%"
 )
-if exist "%PROJECT_DIR%\build\linux\CMakeCache.txt" (
-    findstr /i /c:"CMAKE_HOME_DIRECTORY:INTERNAL=%EXPECTED_CMAKE_SOURCE%" "%PROJECT_DIR%\build\linux\CMakeCache.txt" >nul
-    if errorlevel 1 rmdir /s /q "%PROJECT_DIR%\build\linux"
+if exist "%LINUX_DIR%\CMakeCache.txt" (
+    findstr /i /c:"CMAKE_HOME_DIRECTORY:INTERNAL=%EXPECTED_CMAKE_SOURCE%" "%LINUX_DIR%\CMakeCache.txt" >nul
+    if errorlevel 1 rmdir /s /q "%LINUX_DIR%"
 )
-cmake -S platform/linux -B "%PROJECT_DIR%\build\linux" -DMARINO_PROJECT=%PROJECT% "-DMARINO_PROJECT_DIR=%PROJECT_DIR%"
+cmake -S platform/linux -B "%LINUX_DIR%" -DMARINO_PROJECT=%PROJECT% "-DMARINO_PROJECT_DIR=%PROJECT_DIR%" %CMAKE_BUILD_TYPE_ARG%
 if errorlevel 1 goto build_failed
-cmake --build "%PROJECT_DIR%\build\linux"
+cmake --build "%LINUX_DIR%"
 if errorlevel 1 goto build_failed
-echo Built %PROJECT_DIR%\build\linux\%PROJECT%
+echo Built %LINUX_DIR%\%PROJECT%
 goto build_succeeded
 
 :build_windows
-dotnet build platform/windows/Marino.Windows.csproj --artifacts-path "%PROJECT_DIR%\build\windows" /p:EnableWindowsTargeting=true /p:MarinoProject=%PROJECT% "/p:MarinoProjectDir=%PROJECT_DIR%"
+set "WINDOWS_CONFIGURATION=Debug"
+if "%RELEASE%"=="1" set "WINDOWS_CONFIGURATION=Release"
+dotnet build platform/windows/Marino.Windows.csproj --artifacts-path "%PROJECT_DIR%\build\windows" -c %WINDOWS_CONFIGURATION% /p:EnableWindowsTargeting=true /p:MarinoProject=%PROJECT% "/p:MarinoProjectDir=%PROJECT_DIR%"
 if errorlevel 1 goto build_failed
-echo Built %PROJECT_DIR%\build\windows
+if "%RELEASE%"=="1" (
+    echo Built %PROJECT_DIR%\build\windows\bin\Marino.Windows\release
+) else (
+    echo Built %PROJECT_DIR%\build\windows
+)
 goto build_succeeded
 
 :build_android
 if not defined ANDROID_HOME if exist "%LOCALAPPDATA%\Android\Sdk\platforms" set "ANDROID_HOME=%LOCALAPPDATA%\Android\Sdk"
 if not defined ANDROID_HOME if exist "%USERPROFILE%\Android\Sdk\platforms" set "ANDROID_HOME=%USERPROFILE%\Android\Sdk"
 if not defined ANDROID_SDK_ROOT set "ANDROID_SDK_ROOT=%ANDROID_HOME%"
+if "%RELEASE%"=="1" goto build_android_release
 call platform\android\gradlew.bat -p platform\android assembleDebug -PmarinoProject=%PROJECT% "-PmarinoProjectDir=%PROJECT_DIR%"
 if errorlevel 1 goto build_failed
 echo Built %PROJECT_DIR%\build\android
+goto build_succeeded
+
+:build_android_release
+call :load_android_signing_file
+call :android_signing_ready
+if errorlevel 1 goto build_failed
+call platform\android\gradlew.bat -p platform\android assembleRelease bundleRelease -PmarinoProject=%PROJECT% "-PmarinoProjectDir=%PROJECT_DIR%"
+if errorlevel 1 goto build_failed
+if exist "%PROJECT_DIR%\build\android\app\outputs\apk\release\*.apk" (
+    for %%F in ("%PROJECT_DIR%\build\android\app\outputs\apk\release\*.apk") do echo Built %%~fF
+)
+if exist "%PROJECT_DIR%\build\android\app\outputs\bundle\release\*.aab" (
+    for %%F in ("%PROJECT_DIR%\build\android\app\outputs\bundle\release\*.aab") do echo Built %%~fF
+)
+if "%SIGNING_READY%"=="0" echo Android release artifacts are unsigned. Add android-signing.properties or set MARINO_ANDROID_KEYSTORE, MARINO_ANDROID_KEYSTORE_PASSWORD, MARINO_ANDROID_KEY_ALIAS, and MARINO_ANDROID_KEY_PASSWORD.
 goto build_succeeded
 
 :build_web
@@ -155,12 +192,68 @@ call :build_show_usage
 exit /b 0
 
 :build_show_usage
-echo Usage: marino.bat build [project-path] [linux^|windows^|android^|web] [--no-serve]
+echo Usage: marino.bat build [project-path] [linux^|windows^|android^|web] [--release] [--no-serve]
 echo A project path must contain an entry file named after its directory.
 echo If either argument is omitted, the script prompts for it.
 echo Each build is written to ^<project-path^>\build\^<platform^>.
 echo The web option writes that directory and returns. Run marino.bat run project-path web to serve it.
+echo --release selects the release configuration. The default build is a debug build.
+echo Linux release writes ^<project-path^>\build\linux-release.
+echo Windows release writes ^<project-path^>\build\windows\bin\Marino.Windows\release.
+echo Android release writes the release APK and app bundle under ^<project-path^>\build\android.
+echo Android signing is read from ^<project-path^>\android-signing.properties
+echo (storeFile, storePassword, keyAlias, and keyPassword). The same values can be
+echo set with MARINO_ANDROID_KEYSTORE, MARINO_ANDROID_KEYSTORE_PASSWORD,
+echo MARINO_ANDROID_KEY_ALIAS, and MARINO_ANDROID_KEY_PASSWORD. When neither is
+echo set, the artifacts are unsigned. The signed app bundle is the Play upload.
+echo Web release writes the same directory as the default web build.
 echo --no-serve is accepted and does not change the web build.
+exit /b 0
+
+:load_android_signing_file
+if defined MARINO_ANDROID_KEYSTORE goto :eof
+if defined MARINO_ANDROID_KEYSTORE_PASSWORD goto :eof
+if defined MARINO_ANDROID_KEY_ALIAS goto :eof
+if defined MARINO_ANDROID_KEY_PASSWORD goto :eof
+if not exist "%PROJECT_DIR%\android-signing.properties" goto :eof
+for /f "usebackq eol=# tokens=1,* delims==" %%A in ("%PROJECT_DIR%\android-signing.properties") do (
+    if /I "%%A"=="storeFile" call :signing_set_store "%%B"
+    if /I "%%A"=="storePassword" set "MARINO_ANDROID_KEYSTORE_PASSWORD=%%B"
+    if /I "%%A"=="keyAlias" set "MARINO_ANDROID_KEY_ALIAS=%%B"
+    if /I "%%A"=="keyPassword" set "MARINO_ANDROID_KEY_PASSWORD=%%B"
+)
+goto :eof
+
+:signing_set_store
+set "MARINO_ANDROID_KEYSTORE=%~1"
+if "%MARINO_ANDROID_KEYSTORE:~1,1%"==":" goto :eof
+if "%MARINO_ANDROID_KEYSTORE:~0,1%"=="\" goto :eof
+if "%MARINO_ANDROID_KEYSTORE:~0,1%"=="/" goto :eof
+set "MARINO_ANDROID_KEYSTORE=%PROJECT_DIR%\%MARINO_ANDROID_KEYSTORE%"
+goto :eof
+
+:android_signing_ready
+set "SIGNING_READY=1"
+set "SIGNING_ANY=0"
+if not defined MARINO_ANDROID_KEYSTORE set "SIGNING_READY=0"
+if not defined MARINO_ANDROID_KEYSTORE_PASSWORD set "SIGNING_READY=0"
+if not defined MARINO_ANDROID_KEY_ALIAS set "SIGNING_READY=0"
+if not defined MARINO_ANDROID_KEY_PASSWORD set "SIGNING_READY=0"
+if defined MARINO_ANDROID_KEYSTORE set "SIGNING_ANY=1"
+if defined MARINO_ANDROID_KEYSTORE_PASSWORD set "SIGNING_ANY=1"
+if defined MARINO_ANDROID_KEY_ALIAS set "SIGNING_ANY=1"
+if defined MARINO_ANDROID_KEY_PASSWORD set "SIGNING_ANY=1"
+if "%SIGNING_READY%"=="1" if "%MARINO_ANDROID_KEYSTORE%"=="" set "SIGNING_READY=0"
+if "%SIGNING_READY%"=="1" if "%MARINO_ANDROID_KEY_ALIAS%"=="" set "SIGNING_READY=0"
+if "%SIGNING_ANY%"=="0" exit /b 0
+if "%SIGNING_READY%"=="0" (
+    echo Android release signing needs storeFile, storePassword, keyAlias, and keyPassword in android-signing.properties, or MARINO_ANDROID_KEYSTORE, MARINO_ANDROID_KEYSTORE_PASSWORD, MARINO_ANDROID_KEY_ALIAS, and MARINO_ANDROID_KEY_PASSWORD. 1>&2
+    exit /b 1
+)
+if not exist "%MARINO_ANDROID_KEYSTORE%" (
+    echo Android keystore not found: %MARINO_ANDROID_KEYSTORE% 1>&2
+    exit /b 1
+)
 exit /b 0
 
 :build_validate_project
@@ -172,32 +265,39 @@ if not exist "%PROJECT_DIR%\%PROJECT%.mfproj" exit /b 1
 exit /b 0
 
 :run_main
-set "PROJECT_PATH=%~1"
-set "PLATFORM=%~2"
+set "PROJECT_PATH="
+set "PLATFORM="
 set "PROJECT="
 set "DETACH=0"
 set "STOP=0"
+set "RELEASE=0"
 
-if /I "%PROJECT_PATH%"=="--help" goto run_usage
-if /I "%PROJECT_PATH%"=="-h" goto run_usage
-if /I "%PROJECT_PATH%"=="--detach" set "PROJECT_PATH=."
-if /I "%PROJECT_PATH%"=="--stop" set "PROJECT_PATH=."
-if /I "%PROJECT_PATH%"=="linux" set "RUN_LEGACY_ORDER=1"
-if /I "%PROJECT_PATH%"=="windows" set "RUN_LEGACY_ORDER=1"
-if /I "%PROJECT_PATH%"=="android" set "RUN_LEGACY_ORDER=1"
-if /I "%PROJECT_PATH%"=="web" set "RUN_LEGACY_ORDER=1"
-if defined RUN_LEGACY_ORDER (
-    set "PLATFORM=%PROJECT_PATH%"
-    set "PROJECT_PATH=%~2"
-)
+:run_parse_args
+if "%~1"=="" goto run_parse_done
+if /I "%~1"=="--help" goto run_usage
+if /I "%~1"=="-h" goto run_usage
+if /I "%~1"=="--detach" set "DETACH=1" & shift & goto run_parse_args
+if /I "%~1"=="--stop" set "STOP=1" & shift & goto run_parse_args
+if /I "%~1"=="--release" set "RELEASE=1" & shift & goto run_parse_args
+if /I "%~1"=="linux" goto run_take_platform
+if /I "%~1"=="windows" goto run_take_platform
+if /I "%~1"=="android" goto run_take_platform
+if /I "%~1"=="web" goto run_take_platform
+if "%~1:~0,1%"=="-" goto run_invalid_usage
+if defined PROJECT_PATH goto run_invalid_usage
+set "PROJECT_PATH=%~1"
+shift
+goto run_parse_args
+
+:run_take_platform
+if defined PLATFORM goto run_invalid_usage
+set "PLATFORM=%~1"
+shift
+goto run_parse_args
+
+:run_parse_done
 if not defined PROJECT_PATH set "PROJECT_PATH=."
 if not defined PLATFORM set "PLATFORM=windows"
-if /I "%~3"=="--detach" set "DETACH=1"
-if /I "%~3"=="--stop" set "STOP=1"
-if /I "%~2"=="--detach" set "DETACH=1"
-if /I "%~2"=="--stop" set "STOP=1"
-if /I "%~2"=="--detach" set "PLATFORM=windows"
-if /I "%~2"=="--stop" set "PLATFORM=windows"
 
 if /I not "%PLATFORM%"=="linux" if /I not "%PLATFORM%"=="windows" if /I not "%PLATFORM%"=="android" if /I not "%PLATFORM%"=="web" goto run_invalid_platform
 if not defined PROJECT_PATH set /p "PROJECT_PATH=Marino Framework project path: "
@@ -219,6 +319,7 @@ goto run_web
 
 :run_linux
 set "APP=%PROJECT_DIR%\build\linux\%PROJECT%"
+if "%RELEASE%"=="1" set "APP=%PROJECT_DIR%\build\linux-release\%PROJECT%"
 if not exist "%APP%" goto run_missing_linux
 if "%DETACH%"=="1" (
     set "AW_WD=%CD%"
@@ -237,6 +338,7 @@ exit /b %RESULT%
 
 :run_windows
 set "WIN_BASE=%PROJECT_DIR%\build\windows\bin\Marino.Windows"
+if "%RELEASE%"=="1" goto run_windows_release
 if exist "%WIN_BASE%\debug\%PROJECT%.exe" (
     if "%DETACH%"=="1" (
         set "AW_WD=%CD%"
@@ -297,12 +399,60 @@ echo No windows build for "%PROJECT%" at %PROJECT_DIR%\build\windows. 1>&2
 echo Run marino.bat build "%PROJECT_DIR%" windows first. 1>&2
 goto run_failed_status
 
+:run_windows_release
+if exist "%WIN_BASE%\release\%PROJECT%.exe" (
+    if "%DETACH%"=="1" (
+        set "AW_WD=%CD%"
+        set "AW_EXE=%WIN_BASE%\release\%PROJECT%.exe"
+        set "AW_ARG1="
+        set "AW_ARG2="
+        set "AW_ARG3="
+        call :run_spawn_detached
+        if errorlevel 1 goto run_failed
+        goto run_finished
+    )
+    "%WIN_BASE%\release\%PROJECT%.exe"
+    goto run_finished
+)
+if exist "%WIN_BASE%\release\%PROJECT%.dll" (
+    if "%DETACH%"=="1" (
+        set "AW_WD=%CD%"
+        set "AW_EXE=dotnet"
+        set "AW_ARG1=%WIN_BASE%\release\%PROJECT%.dll"
+        set "AW_ARG2="
+        set "AW_ARG3="
+        call :run_spawn_detached
+        if errorlevel 1 goto run_failed
+        goto run_finished
+    )
+    dotnet "%WIN_BASE%\release\%PROJECT%.dll"
+    goto run_finished
+)
+echo No windows build for "%PROJECT%" at %WIN_BASE%\release. 1>&2
+echo Run marino.bat build "%PROJECT_DIR%" windows --release first. 1>&2
+goto run_failed_status
+
 :run_android
-set "APK=%PROJECT_DIR%\build\android\app\outputs\apk\debug\%PROJECT%-debug.apk"
+set "APK_VARIANT=debug"
+if "%RELEASE%"=="1" set "APK_VARIANT=release"
+set "APK=%PROJECT_DIR%\build\android\app\outputs\apk\%APK_VARIANT%\%PROJECT%-%APK_VARIANT%.apk"
+if not exist "%APK%" if "%RELEASE%"=="1" if exist "%PROJECT_DIR%\build\android\app\outputs\apk\release\%PROJECT%-release-unsigned.apk" set "APK=%PROJECT_DIR%\build\android\app\outputs\apk\release\%PROJECT%-release-unsigned.apk"
 if not exist "%APK%" (
-    echo No android build for "%PROJECT%" at %APK%. 1>&2
-    echo Run marino.bat build "%PROJECT_DIR%" android first. 1>&2
+    echo No android build for "%PROJECT%" at %PROJECT_DIR%\build\android\app\outputs\apk\%APK_VARIANT%\%PROJECT%-%APK_VARIANT%.apk. 1>&2
+    if "%RELEASE%"=="1" (
+        echo Run marino.bat build "%PROJECT_DIR%" android --release first. 1>&2
+    ) else (
+        echo Run marino.bat build "%PROJECT_DIR%" android first. 1>&2
+    )
     goto run_failed_status
+)
+if "%RELEASE%"=="1" (
+    python -c "import sys; data=open(sys.argv[1],'rb').read(); raise SystemExit(0 if b'APK Sig Block 42' in data else 1)" "%APK%"
+    if errorlevel 1 (
+        echo The release APK is unsigned: %APK% 1>&2
+        echo Add android-signing.properties or set MARINO_ANDROID_KEYSTORE, MARINO_ANDROID_KEYSTORE_PASSWORD, MARINO_ANDROID_KEY_ALIAS, and MARINO_ANDROID_KEY_PASSWORD, then build again. 1>&2
+        goto run_failed_status
+    )
 )
 call :run_find_adb
 if errorlevel 1 goto run_failed_status
@@ -422,8 +572,12 @@ popd
 exit /b 1
 
 :run_missing_linux
-echo No linux build for "%PROJECT%" at %PROJECT_DIR%\build\linux\%PROJECT%. 1>&2
-echo Run marino.bat build "%PROJECT_DIR%" linux first. 1>&2
+echo No linux build for "%PROJECT%" at %APP%. 1>&2
+if "%RELEASE%"=="1" (
+    echo Run marino.bat build "%PROJECT_DIR%" linux --release first. 1>&2
+) else (
+    echo Run marino.bat build "%PROJECT_DIR%" linux first. 1>&2
+)
 goto run_failed_status
 
 :run_find_adb
@@ -464,7 +618,7 @@ call :run_show_usage
 exit /b 0
 
 :run_show_usage
-echo Usage: marino.bat run [project-path] [linux^|windows^|android^|web] [--detach^|--stop]
+echo Usage: marino.bat run [project-path] [linux^|windows^|android^|web] [--release] [--detach^|--stop]
 echo A project path must contain an entry file named after its directory.
 echo If either argument is omitted, the script prompts for it.
 echo The script launches the existing build in ^<project-path^>\build\^<platform^>.
@@ -476,7 +630,8 @@ echo project and platform stops the previous one.
 echo --stop ends that detached launch and returns. It does not need a build.
 echo Web stops the server. Android force-stops the installed app. If nothing
 echo from that launch is running, the script says so and returns.
-echo The android option installs the debug APK and starts it.
+echo --release launches the release build. Android installs the signed release APK.
+echo Without --release, Android installs the debug APK.
 exit /b 0
 
 :run_validate_project

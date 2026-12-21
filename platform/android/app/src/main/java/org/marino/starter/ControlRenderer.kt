@@ -20,6 +20,7 @@ import android.util.TypedValue
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import android.view.GestureDetector
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -29,6 +30,7 @@ import android.view.inputmethod.EditorInfo
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
@@ -45,6 +47,43 @@ import android.widget.Spinner
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
+
+private class GroupLayout(context: android.content.Context) : LinearLayout(context) {
+    /**
+     * Vertical LinearLayout shrinks wrap-content parents to the widest non-MATCH_PARENT
+     * child when mixed with MATCH_PARENT children. Measure mixed MATCH_PARENT children
+     * at their natural width first, then re-measure at the resolved width.
+     */
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        if (orientation == VERTICAL && MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.EXACTLY) {
+            var visibleCount = 0
+            var matchChildren: MutableList<Pair<ViewGroup.LayoutParams, Int>>? = null
+            for (index in 0 until childCount) {
+                val child = getChildAt(index)
+                if (child.visibility == View.GONE) continue
+                visibleCount++
+                val params = child.layoutParams
+                if (params != null && params.width == ViewGroup.LayoutParams.MATCH_PARENT) {
+                    if (matchChildren == null) matchChildren = mutableListOf()
+                    matchChildren.add(params to params.width)
+                }
+            }
+            if (matchChildren != null && matchChildren.size < visibleCount) {
+                for ((params, _) in matchChildren) {
+                    params.width = ViewGroup.LayoutParams.WRAP_CONTENT
+                }
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+                for ((params, originalWidth) in matchChildren) {
+                    params.width = originalWidth
+                }
+                val resolvedWidth = MeasureSpec.makeMeasureSpec(measuredWidth, MeasureSpec.EXACTLY)
+                super.onMeasure(resolvedWidth, heightMeasureSpec)
+                return
+            }
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+}
 
 internal class ControlRenderer(
     private val activity: Activity,
@@ -76,6 +115,8 @@ internal class ControlRenderer(
         val maxWidth: Int?,
         val margin: Int,
         val fillsFromChildren: Boolean,
+        val matchField: Boolean = false,
+        var matchedSide: Int = 0,
         var baseWidth: Int = 0,
         var baseWeight: Float = 0f
     )
@@ -108,18 +149,39 @@ internal class ControlRenderer(
         )
     }
     private val packedParents = HashSet<LinearLayout>()
+    private val groupIcons = mutableMapOf<View, String>()
+    private class TabStrip(
+        val pages: List<View>,
+        val tabs: List<Button>,
+        var index: Int
+    )
+
+    private val buttonIconInk = mutableMapOf<ImageButton, Int>()
+    private val tabStrips = mutableMapOf<View, TabStrip>()
+    private val drawnGroupIcons = mutableMapOf<View, String>()
     private val groupedParents = HashSet<LinearLayout>()
     private val groupAlign = HashMap<LinearLayout, String>()
     private val centeredParents = HashSet<LinearLayout>()
     private val aspectGroups = HashSet<LinearLayout>()
     private val aspectTargets = HashMap<LinearLayout, Pair<Double, ChildLayoutSpec>>()
     private val aspectPosted = HashSet<View>()
+    private val aspectFitParentWidth = HashMap<View, Int>()
+    private val aspectFitReserve = HashMap<View, Int>()
+    private val aspectOverflow = HashMap<View, Int>()
+    private val aspectAppliedOverflow = HashMap<View, Int>()
     private val aspectViewportListening = HashSet<View>()
     private val responsiveGroups = mutableListOf<ResponsiveGroup>()
     private val childLayoutSpecs = mutableMapOf<LinearLayout, MutableList<ChildLayoutSpec>>()
     private val responsiveCallbacks = mutableListOf<Pair<String, () -> Unit>>()
     private val modalDialogs = HashMap<String, Dialog>()
     private var currentWidthDp = activity.resources.configuration.screenWidthDp
+
+    private fun showContextMenu(list: ListView, anchor: View) {
+        val items = ListContextMenus.items(list) ?: return
+        if (items.length() == 0) return
+        MenuRenderer(activity, status, uiConfiguration, dom, actionRuntime)
+            .showPopup(anchor, items)
+    }
 
     fun render(
         controlId: String,
@@ -142,7 +204,7 @@ internal class ControlRenderer(
             textColor != null -> OptionPalette(null, textColor, readableInk(Color.WHITE, textColor))
             else -> null
         }
-        val controlRoot = LinearLayout(activity).apply {
+        val controlRoot = GroupLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
         }
         val type = uiConfiguration.requiredString(control, "type")
@@ -229,8 +291,15 @@ internal class ControlRenderer(
                 }
             }
             "comboBox" -> {
-                val label = uiConfiguration.requiredString(control, "label")
-                controlRoot.addView(fieldLabel(label), matchWrap())
+                val label = if (control.has("label")) {
+                    uiConfiguration.requiredString(control, "label")
+                } else {
+                    ""
+                }
+                val statusLabel = if (label.isEmpty()) controlId else label
+                if (label.isNotEmpty()) {
+                    controlRoot.addView(fieldLabel(label), matchWrap())
+                }
                 val options = uiConfiguration.stringArray(control.getJSONArray("options"))
                 val fieldFill = palette?.background ?: Color.WHITE
                 val fieldInk = readableInk(fieldFill, palette?.foreground ?: textColor)
@@ -246,7 +315,7 @@ internal class ControlRenderer(
                     tag = fieldPalette
                     setSelection(uiConfiguration.requiredInt(control, "selectedIndex"))
                     onItemSelectedListener = itemListener { value ->
-                        status?.text = "$label: $value"
+                        status?.text = "$statusLabel: $value"
                         actionRuntime.invoke(controlId, "change")
                     }
                 }, matchWrap())
@@ -365,26 +434,38 @@ internal class ControlRenderer(
                         syntaxMessage = message
                         var latest = issue
                         var busy = false
+                        val codeEditor = editor as JavascriptEditor
                         fun publish(next: JavaScriptHighlight.SyntaxIssue?) {
                             val description = JavaScriptHighlight.describe(next)
                             message.text = description
                             message.visibility =
                                 if (description.isEmpty()) View.GONE else View.VISIBLE
                         }
-                        val recheck = Runnable {
-                            val editable = editor.text
-                            if (editable != null) {
-                                val next = JavaScriptHighlight.check(editable.toString())
-                                latest = next
+                        fun refresh() {
+                            val editable = codeEditor.text ?: return
+                            if (busy) return
+                            if (codeEditor.highlightLanguage != "javascript") {
                                 busy = true
                                 try {
-                                    JavaScriptHighlight.apply(editor, editable, next)
+                                    JavaScriptHighlight.apply(codeEditor, editable, null, false)
                                 } finally {
                                     busy = false
                                 }
-                                publish(next)
+                                publish(null)
+                                return
                             }
+                            val next = JavaScriptHighlight.check(editable.toString())
+                            latest = next
+                            busy = true
+                            try {
+                                JavaScriptHighlight.apply(codeEditor, editable, next)
+                            } finally {
+                                busy = false
+                            }
+                            publish(next)
                         }
+                        val recheck = Runnable { refresh() }
+                        codeEditor.refreshHighlight = { refresh() }
                         addTextChangedListener(object : TextWatcher {
                             override fun beforeTextChanged(
                                 s: CharSequence?, start: Int, count: Int, after: Int
@@ -399,14 +480,25 @@ internal class ControlRenderer(
                             }
                             override fun afterTextChanged(s: Editable?) {
                                 if (busy || s == null) return
+                                if (codeEditor.highlightLanguage != "javascript") {
+                                    busy = true
+                                    try {
+                                        JavaScriptHighlight.apply(codeEditor, s, null, false)
+                                    } finally {
+                                        busy = false
+                                    }
+                                    publish(null)
+                                    codeEditor.removeCallbacks(recheck)
+                                    return
+                                }
                                 busy = true
                                 try {
-                                    JavaScriptHighlight.apply(editor, s, latest)
+                                    JavaScriptHighlight.apply(codeEditor, s, latest)
                                 } finally {
                                     busy = false
                                 }
-                                editor.removeCallbacks(recheck)
-                                editor.postDelayed(recheck, 40)
+                                codeEditor.removeCallbacks(recheck)
+                                codeEditor.postDelayed(recheck, 40)
                             }
                         })
                     } else {
@@ -485,12 +577,21 @@ internal class ControlRenderer(
                 val fillsHeight = uiConfiguration.optionalDimension(control, "height") != null
                 val listHeight = if (fillsHeight) 0 else dp(160)
                 val listWeight = if (fillsHeight) 1f else 0f
+                val canReorder = control.optJSONObject("actions")?.has("reorder") == true
                 controlRoot.addView(ListView(activity).apply {
-                    adapter = optionAdapter(
-                        options,
-                        android.R.layout.simple_list_item_activated_1,
-                        optionPalette
-                    )
+                    if (canReorder) ListReorder.track(this)
+                    if (control.has("contextMenu")) {
+                        ListContextMenus.seed(this, control.getJSONArray("contextMenu"))
+                    }
+                    adapter = if (canReorder) {
+                        ReorderArrayAdapter(activity, options, optionPalette)
+                    } else {
+                        optionAdapter(
+                            options,
+                            android.R.layout.simple_list_item_activated_1,
+                            optionPalette
+                        )
+                    }
                     tag = optionPalette
                     choiceMode = ListView.CHOICE_MODE_SINGLE
                     setItemChecked(uiConfiguration.requiredInt(control, "selectedIndex"), true)
@@ -499,16 +600,71 @@ internal class ControlRenderer(
                         status?.text = "$label: $item"
                         actionRuntime.invoke(controlId, "change")
                     }
-                    // The window itself scrolls. A list still has to scroll its own
-                    // rows, or records below the viewport cannot be reached.
+                    val emptyPress = if (control.has("contextMenu")) {
+                        GestureDetector(activity, object : GestureDetector.SimpleOnGestureListener() {
+                            override fun onLongPress(event: MotionEvent) {
+                                val position = this@apply.pointToPosition(event.x.toInt(), event.y.toInt())
+                                if (position != AdapterView.INVALID_POSITION) return
+                                // Empty space stays index -1 and does not change the selected row.
+                                actionRuntime.invoke(controlId, "context", index = -1)
+                                showContextMenu(this@apply, this@apply)
+                            }
+                        })
+                    } else {
+                        null
+                    }
+                    if (control.has("contextMenu")) {
+                        setOnItemLongClickListener { _, view, position, _ ->
+                            setItemChecked(position, true)
+                            actionRuntime.invoke(controlId, "context", index = position)
+                            showContextMenu(this, view)
+                            true
+                        }
+                    }
+                    // The window itself scrolls. A list without reorder still has to
+                    // scroll its own rows, or records below the viewport cannot be
+                    // reached. A reorder list uses the drag to move a row instead.
                     setOnTouchListener { view, event ->
+                        val scrollingList = view as ListView
+                        val secondary = event.actionMasked == MotionEvent.ACTION_DOWN &&
+                            event.buttonState and MotionEvent.BUTTON_SECONDARY != 0
+                        if (secondary && control.has("contextMenu")) {
+                            val position = scrollingList.pointToPosition(
+                                event.x.toInt(), event.y.toInt())
+                            val index = if (position == AdapterView.INVALID_POSITION) -1 else position
+                            if (index >= 0) scrollingList.setItemChecked(index, true)
+                            actionRuntime.invoke(controlId, "context", index = index)
+                            val row = if (index >= 0) {
+                                scrollingList.getChildAt(index - scrollingList.firstVisiblePosition)
+                            } else {
+                                null
+                            }
+                            showContextMenu(scrollingList, row ?: scrollingList)
+                            return@setOnTouchListener true
+                        }
+                        if (emptyPress != null) emptyPress.onTouchEvent(event)
+                        if (canReorder) {
+                            return@setOnTouchListener ListReorder.onTouch(
+                                scrollingList, event, controlId, actionRuntime)
+                        }
                         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                            val scrollingList = view as ListView
                             val canScroll = scrollingList.canScrollVertically(1) ||
                                 scrollingList.canScrollVertically(-1)
                             scrollingList.parent?.requestDisallowInterceptTouchEvent(canScroll)
                         }
                         false
+                    }
+                    if (canReorder) {
+                        setOnKeyListener { _, keyCode, event ->
+                            if (keyCode == KeyEvent.KEYCODE_ESCAPE &&
+                                event.action == KeyEvent.ACTION_UP &&
+                                ListReorder.state(this)?.armed == true) {
+                                ListReorder.cancel(this, controlId, actionRuntime)
+                                true
+                            } else {
+                                false
+                            }
+                        }
                     }
                     if (fillsHeight) {
                         addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
@@ -520,6 +676,61 @@ internal class ControlRenderer(
                     listHeight,
                     listWeight
                 ))
+            }
+            "tabs" -> {
+                val header = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val pageBox = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                }
+                val pageViews = mutableListOf<View>()
+                val tabButtons = mutableListOf<Button>()
+                if (control.has("leading")) {
+                    val leading = control.getJSONArray("leading")
+                    for (index in 0 until leading.length()) {
+                        render(leading.getString(index), header, inheritedForeground = textColor)
+                    }
+                }
+                val children = control.getJSONArray("children")
+                for (index in 0 until children.length()) {
+                    val childId = children.getString(index)
+                    val title = tabTitle(controls.getJSONObject(childId), childId)
+                    val before = pageBox.childCount
+                    render(childId, pageBox, inheritedForeground = textColor)
+                    val page = if (pageBox.childCount > before) {
+                        pageBox.getChildAt(pageBox.childCount - 1)
+                    } else {
+                        View(activity).also { pageBox.addView(it, LinearLayout.LayoutParams(0, 0)) }
+                    }
+                    val tab = Button(activity).apply {
+                        text = title
+                        isAllCaps = false
+                        minWidth = 0
+                        minimumWidth = 0
+                        minHeight = 0
+                        minimumHeight = 0
+                        setPadding(dp(12), dp(6), dp(12), dp(6))
+                        setBackgroundColor(Color.TRANSPARENT)
+                        setOnClickListener {
+                            selectTab(controlRoot, index, true)
+                            status?.text = title
+                            actionRuntime.invoke(controlId, "change")
+                        }
+                    }
+                    header.addView(tab, wrapWrap())
+                    pageViews.add(page)
+                    tabButtons.add(tab)
+                }
+                controlRoot.addView(header, matchWrap())
+                controlRoot.addView(pageBox, matchWrap())
+                tabStrips[controlRoot] = TabStrip(pageViews, tabButtons, 0)
+                selectTab(
+                    controlRoot,
+                    uiConfiguration.requiredInt(control, "selectedIndex"),
+                    true
+                )
             }
             "panel" -> {
                 val children = control.getJSONArray("children")
@@ -560,6 +771,12 @@ internal class ControlRenderer(
                 val children = control.getJSONArray("children")
                 for (index in 0 until children.length()) {
                     render(children.getString(index), controlRoot, inheritedForeground = textColor)
+                }
+                if (control.optJSONObject("actions")?.has("click") == true) {
+                    controlRoot.isClickable = true
+                    controlRoot.isFocusable = true
+                    controlRoot.contentDescription = "Choose color"
+                    controlRoot.setOnClickListener { actionRuntime.invoke(controlId, "click") }
                 }
             }
             "scrollPanel" -> {
@@ -636,6 +853,7 @@ internal class ControlRenderer(
                 val color = palette?.foreground ?: textColor ?: Color.WHITE
                 imageButton.setImageDrawable(buttonIcon(iconName, color, dp(22)))
                 imageButton.imageTintList = null
+                buttonIconInk[imageButton] = color
             }
         }
         // The Material underline is transparent, so on a dark panel the field
@@ -654,6 +872,9 @@ internal class ControlRenderer(
             if (type == "button") controlRoot.getChildAt(0) else controlRoot
         )
         dom.register(controlId, controlRoot)
+        if ((type == "textField" || type == "textArea") && control.opt("plainKeys") == true) {
+            dom.setPlainKeys(controlId, true)
+        }
         val title = dialogTitle
         if (title != null) {
             // A dialog is its own window. Adding it to the parent would leave a
@@ -707,7 +928,8 @@ internal class ControlRenderer(
             heightDimension = heightDimension,
             maxWidth = maxWidth,
             margin = margin,
-            fillsFromChildren = fillsFromChildren
+            fillsFromChildren = fillsFromChildren,
+            matchField = uiConfiguration.optionalBoolean(control, "matchField")
         )
         val params = applyChildLayoutParams(spec, attachOnly = true)
         val requestedPadding = if (control.has("padding")) {
@@ -730,6 +952,14 @@ internal class ControlRenderer(
         siblingSpecs.removeAll { !dom.isRegistered(it.controlId) }
         siblingSpecs.add(spec)
         parent.addView(controlRoot, params)
+        if (spec.matchField) {
+            val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                syncMatchField(spec)
+            }
+            spec.view.addOnLayoutChangeListener(listener)
+            spec.parent.addOnLayoutChangeListener(listener)
+            spec.parent.post { syncMatchField(spec) }
+        }
         if (control.has("media")) {
             observeResponsiveVisibility(
                 controlId, controlRoot, parent, control.getJSONArray("media")
@@ -844,6 +1074,14 @@ internal class ControlRenderer(
             }
             refreshCenteredChildren(parent)
         }
+        refitAspect()
+    }
+
+    // Rotation and shown or hidden columns change the width left for the square.
+    internal fun refitAspect() {
+        for ((target, fitted) in aspectTargets) {
+            if (target.isAttachedToWindow) scheduleAspect(target, fitted.first, fitted.second)
+        }
     }
 
     internal fun trackLayout(view: LinearLayout, layout: JSONObject?) {
@@ -913,29 +1151,33 @@ internal class ControlRenderer(
             else -> ViewGroup.LayoutParams.WRAP_CONTENT
         }
         val weight = when {
+            spec.matchField -> 0f
             heightPercent != null && !parentHorizontal -> (heightPercent / 100.0).toFloat()
             spec.fillsFromChildren && !parentHorizontal -> 1f
             spec.widthDimension == null && parentHorizontal && !spec.isCentered && !parentPacksChildren -> 1f
             else -> 0f
         }
+        val square = if (spec.matchField && spec.matchedSide > 0) spec.matchedSide else 0
         spec.baseWidth = width
         spec.baseWeight = weight
-        val gravity = childGravity(spec, parentHorizontal, width, height)
+        val laidWidth = if (square > 0) square else width
+        val laidHeight = if (square > 0) square else height
+        val gravity = childGravity(spec, parentHorizontal, laidWidth, laidHeight)
         if (attachOnly) {
-            return LinearLayout.LayoutParams(width, height, weight).apply {
+            return LinearLayout.LayoutParams(laidWidth, laidHeight, weight).apply {
                 this.gravity = gravity
                 setMargins(spec.margin, spec.margin, spec.margin, spec.margin)
             }
         }
         val params = (spec.view.layoutParams as? LinearLayout.LayoutParams)
-            ?: LinearLayout.LayoutParams(width, height, weight)
+            ?: LinearLayout.LayoutParams(laidWidth, laidHeight, weight)
         var changed = params !== spec.view.layoutParams
-        if (params.width != width) {
-            params.width = width
+        if (params.width != laidWidth) {
+            params.width = laidWidth
             changed = true
         }
-        if (params.height != height) {
-            params.height = height
+        if (params.height != laidHeight) {
+            params.height = laidHeight
             changed = true
         }
         if (params.weight != weight) {
@@ -956,6 +1198,118 @@ internal class ControlRenderer(
             spec.view.layoutParams = params
         }
         return params
+    }
+
+    private fun syncMatchField(spec: ChildLayoutSpec) {
+        if (!spec.matchField || spec.parent.orientation != LinearLayout.HORIZONTAL) return
+        val specs = childLayoutSpecs[spec.parent] ?: return
+        var target = 0
+        for (sibling in specs) {
+            if (sibling.matchField || sibling.view.visibility != View.VISIBLE) continue
+            if (sibling.view.height > target) target = sibling.view.height
+        }
+        if (target <= 0) return
+        if (spec.matchedSide != target) {
+            spec.matchedSide = target
+            val params = spec.view.layoutParams as? LinearLayout.LayoutParams
+            if (params != null &&
+                (params.width != target || params.height != target || params.weight != 0f)
+            ) {
+                params.width = target
+                params.height = target
+                params.weight = 0f
+                spec.view.layoutParams = params
+            }
+        }
+        syncGroupIcon(spec.view)
+    }
+
+    internal fun selectTab(root: View, index: Int, reveal: Boolean): Boolean {
+        val strip = tabStrips[root] ?: return false
+        if (index !in strip.pages.indices) return false
+        val open = reveal || strip.pages.any { it.visibility == View.VISIBLE }
+        strip.index = index
+        strip.pages.forEachIndexed { pageIndex, page ->
+            val selected = pageIndex == index
+            page.visibility = if (open && selected) View.VISIBLE else View.GONE
+            val tab = strip.tabs[pageIndex]
+            tab.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+            val ink = tab.currentTextColor
+            tab.setBackgroundColor(
+                if (selected) Color.argb(40, Color.red(ink), Color.green(ink), Color.blue(ink))
+                else Color.TRANSPARENT
+            )
+        }
+        return true
+    }
+
+    internal fun tabIndex(root: View): Int = tabStrips[root]?.index ?: -1
+
+    internal fun setButtonIcon(button: ImageButton, name: String) {
+        if (name.isEmpty() || name !in uiConfiguration.buttonIconNames) {
+            throw IllegalArgumentException(
+                "Icon must be add, apply, assets, back, delete, design, down, edit, embed, forward, import, open, preview, save, script, settings, or up."
+            )
+        }
+        val color = buttonIconInk[button] ?: Color.WHITE
+        button.setImageDrawable(buttonIcon(name, color, dp(22)))
+        button.imageTintList = null
+        buttonIconInk[button] = color
+    }
+
+    private fun tabTitle(page: JSONObject, id: String): String {
+        val title = uiConfiguration.optionalString(page, "title")
+        if (title.isNotEmpty()) return title
+        val label = uiConfiguration.optionalString(page, "label")
+        if (label.isNotEmpty()) return label
+        val text = uiConfiguration.optionalString(page, "text")
+        if (text.isNotEmpty()) return text
+        return id
+    }
+
+    internal fun setGroupIcon(view: View, name: String) {
+        if (name.isNotEmpty() && name !in uiConfiguration.buttonIconNames) {
+            throw IllegalArgumentException(
+                "Icon must be add, apply, assets, back, delete, design, down, edit, embed, forward, import, open, preview, save, script, settings, or up."
+            )
+        }
+        if (name.isEmpty()) groupIcons.remove(view) else groupIcons[view] = name
+        syncGroupIcon(view)
+    }
+
+    private fun groupInk(view: View): Int {
+        val overlay = overlayPaint[view]
+        val base = basePaint[view]
+        return overlay?.foreground ?: base?.foreground ?: Color.WHITE
+    }
+
+    private fun syncGroupIcon(view: View) {
+        val name = groupIcons[view]
+        val existing = view.findViewWithTag<ImageView>("marino-icon")
+        if (name.isNullOrEmpty()) {
+            drawnGroupIcons.remove(view)
+            if (existing != null && view is ViewGroup) view.removeView(existing)
+            return
+        }
+        if (view !is ViewGroup) return
+        val content = (view.height - view.paddingTop - view.paddingBottom).coerceAtLeast(0)
+        if (content < 8) return
+        if (existing != null && drawnGroupIcons[view] == "$name:$content") return
+        val image = existing ?: ImageView(activity).also {
+            it.tag = "marino-icon"
+            it.scaleType = ImageView.ScaleType.FIT_CENTER
+            view.addView(it)
+        }
+        val params = (image.layoutParams as? LinearLayout.LayoutParams)
+            ?: LinearLayout.LayoutParams(content, content)
+        if (params.width != content || params.height != content || params.gravity != Gravity.CENTER) {
+            params.width = content
+            params.height = content
+            params.gravity = Gravity.CENTER
+            image.layoutParams = params
+        }
+        image.setImageDrawable(buttonIcon(name, groupInk(view), content))
+        drawnGroupIcons[view] = "$name:$content"
     }
 
     private fun observeHorizontalCentering(spec: ChildLayoutSpec) {
@@ -1029,7 +1383,9 @@ internal class ControlRenderer(
             val visibility = if (
                 uiConfiguration.resolveControlVisibility(media, widthDp)
             ) View.VISIBLE else View.GONE
-            if (view.visibility != visibility) view.visibility = visibility
+            if (view.visibility == visibility) return
+            view.visibility = visibility
+            refitAspect()
         }
         parent.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             apply(activity.resources.configuration.screenWidthDp)
@@ -1077,6 +1433,18 @@ internal class ControlRenderer(
             if (left == oldLeft && top == oldTop && right == oldRight && bottom == oldBottom) return@addOnLayoutChangeListener
             scheduleAspect(view, ratio, spec)
         }
+        val parent = view.parent
+        if (parent is LinearLayout) {
+            parent.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                val overflow = horizontalOverflow(parent)
+                val canShrink = overflow > 1 && view.width > overflow &&
+                    aspectAppliedOverflow[view] != overflow
+                if (canShrink) aspectOverflow[view] = overflow
+                if (canShrink || aspectInputsChanged(view, parent)) {
+                    scheduleAspect(view, ratio, spec)
+                }
+            }
+        }
         view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(attached: View) {
                 ensureAspectViewportWatch(attached)
@@ -1085,6 +1453,35 @@ internal class ControlRenderer(
             override fun onViewDetachedFromWindow(detached: View) = Unit
         })
         scheduleAspect(view, ratio, spec)
+    }
+
+    private fun aspectInputsChanged(view: View, parent: LinearLayout): Boolean {
+        val parentWidth = parent.width - parent.paddingLeft - parent.paddingRight
+        if (parentWidth <= 0 || view.width <= 0) return false
+        val reserve = if (parent.orientation == LinearLayout.HORIZONTAL) {
+            horizontalSiblingWidth(view)
+        } else {
+            0
+        }
+        val previousWidth = aspectFitParentWidth[view] ?: return true
+        val previousReserve = aspectFitReserve[view] ?: return true
+        return kotlin.math.abs(parentWidth - previousWidth) > 1 ||
+            kotlin.math.abs(reserve - previousReserve) > 1
+    }
+
+    // How far the row draws past its parent. A wrap-content column keeps its
+    // real width even when that width starts past the right edge.
+    private fun horizontalOverflow(parent: LinearLayout): Int {
+        if (parent.orientation != LinearLayout.HORIZONTAL || parent.width <= 0) return 0
+        var edge = 0
+        for (index in 0 until parent.childCount) {
+            val child = parent.getChildAt(index)
+            if (child.visibility == View.GONE) continue
+            val margins = child.layoutParams as? ViewGroup.MarginLayoutParams
+            val right = child.right + (margins?.rightMargin ?: 0)
+            if (right > edge) edge = right
+        }
+        return edge - (parent.width - parent.paddingRight)
     }
 
     private fun scheduleAspect(view: LinearLayout, ratio: Double, spec: ChildLayoutSpec) {
@@ -1108,6 +1505,49 @@ internal class ControlRenderer(
         }
     }
 
+    // Leave room for the columns beside a square. Explicit widths are used so a
+    // column that was hidden during the last measure still keeps its buttons
+    // on screen once it is shown. Measuring here reported that column as 0.
+    private fun horizontalSiblingWidth(view: View): Int {
+        val parent = view.parent as? LinearLayout ?: return 0
+        if (parent.orientation != LinearLayout.HORIZONTAL) return 0
+        var used = 0
+        for (index in 0 until parent.childCount) {
+            val child = parent.getChildAt(index)
+            if (child === view || child.visibility == View.GONE) continue
+            val walked = outerWidth(child)
+            val laid = if (child.width > 0) child.width + horizontalMargins(child) else 0
+            used += maxOf(walked, laid)
+        }
+        return used
+    }
+
+    private fun horizontalMargins(view: View): Int {
+        val margins = view.layoutParams as? ViewGroup.MarginLayoutParams ?: return 0
+        return margins.leftMargin + margins.rightMargin
+    }
+
+    private fun outerWidth(view: View): Int {
+        if (view.visibility == View.GONE) return 0
+        return contentWidth(view) + horizontalMargins(view)
+    }
+
+    private fun contentWidth(view: View): Int {
+        val explicit = view.layoutParams?.width ?: 0
+        if (explicit > 0) return explicit
+        if (view is ViewGroup) {
+            val horizontal = view is LinearLayout &&
+                view.orientation == LinearLayout.HORIZONTAL
+            var total = 0
+            for (index in 0 until view.childCount) {
+                val childWidth = outerWidth(view.getChildAt(index))
+                if (horizontal) total += childWidth else if (childWidth > total) total = childWidth
+            }
+            if (total > 0) return total + view.paddingLeft + view.paddingRight
+        }
+        return if (view.width > 0) view.width else 0
+    }
+
     private fun applyAspect(view: LinearLayout, ratio: Double, spec: ChildLayoutSpec) {
         val parentView = view.parent as? View ?: return
         val viewport = findViewport(view) ?: return
@@ -1115,7 +1555,14 @@ internal class ControlRenderer(
         val viewportHeight = viewport.height
         if (parentWidth <= 0 || viewportHeight <= 0) return
         val margin = spec.margin
-        var widthCap = parentWidth - margin * 2
+        val reserve = if (parentView is LinearLayout &&
+            parentView.orientation == LinearLayout.HORIZONTAL
+        ) {
+            horizontalSiblingWidth(view)
+        } else {
+            0
+        }
+        var widthCap = parentWidth - margin * 2 - reserve
         spec.widthDimension?.let { dimension ->
             widthCap = minOf(widthCap, dimension.resolve(parentWidth))
         }
@@ -1133,23 +1580,42 @@ internal class ControlRenderer(
         widthCap = widthCap.coerceAtLeast(1)
         heightCap = heightCap.coerceAtLeast(1)
         val byWidth = widthCap / ratio
-        val width: Int
-        val height: Int
+        var fittedWidth: Int
+        var fittedHeight: Int
         if (byWidth <= heightCap) {
-            width = widthCap
-            height = byWidth.roundToInt().coerceAtLeast(1)
+            fittedWidth = widthCap
+            fittedHeight = byWidth.roundToInt().coerceAtLeast(1)
         } else {
-            height = heightCap
-            width = (height * ratio).roundToInt().coerceAtLeast(1)
+            fittedHeight = heightCap
+            fittedWidth = (fittedHeight * ratio).roundToInt().coerceAtLeast(1)
         }
+        val overflow = aspectOverflow[view] ?: 0
+        if (overflow > 1 && view.width > 1) {
+            val squeezed = (view.width - overflow).coerceAtLeast(1)
+            if (squeezed < fittedWidth) {
+                fittedWidth = squeezed
+                fittedHeight = (fittedWidth / ratio).roundToInt().coerceAtLeast(1)
+            }
+        }
+        aspectOverflow[view] = 0
+        if (overflow > 1) aspectAppliedOverflow[view] = overflow
         val params = view.layoutParams as? LinearLayout.LayoutParams ?: return
+        val priorWidth = aspectFitParentWidth[view]
+        val priorReserve = aspectFitReserve[view]
+        val inputsSame = priorWidth != null && priorReserve != null &&
+            kotlin.math.abs(priorWidth - parentWidth) <= 1 &&
+            kotlin.math.abs(priorReserve - reserve) <= 1
+        if (inputsSame && params.width > 1 && fittedWidth > params.width) {
+            fittedWidth = params.width
+            if (params.height > 1) fittedHeight = params.height
+        }
         var changed = false
-        if (params.width != width) {
-            params.width = width
+        if (kotlin.math.abs(params.width - fittedWidth) > 1) {
+            params.width = fittedWidth
             changed = true
         }
-        if (params.height != height) {
-            params.height = height
+        if (kotlin.math.abs(params.height - fittedHeight) > 1) {
+            params.height = fittedHeight
             changed = true
         }
         if (params.weight != 0f) {
@@ -1167,6 +1633,8 @@ internal class ControlRenderer(
             changed = true
         }
         if (changed) view.layoutParams = params
+        aspectFitParentWidth[view] = parentWidth
+        aspectFitReserve[view] = reserve
         if (fillAspectGroup(view)) {
             view.requestLayout()
         }
@@ -1764,6 +2232,10 @@ internal class ControlRenderer(
                 line(19f, 12f, 5f, 12f)
                 chain(10f, 7f, 5f, 12f, 10f, 17f)
             }
+            "forward" -> {
+                line(5f, 12f, 19f, 12f)
+                chain(14f, 7f, 19f, 12f, 14f, 17f)
+            }
             "up" -> chain(6f, 14f, 12f, 8f, 18f, 14f)
             "down" -> chain(6f, 10f, 12f, 16f, 18f, 10f)
             "delete" -> {
@@ -1799,7 +2271,7 @@ internal class ControlRenderer(
                 line(7.8f, 16.2f, 4.9f, 19.1f)
             }
             else -> throw IllegalArgumentException(
-                "button.icon must be add, apply, assets, back, delete, design, down, edit, embed, import, open, preview, save, script, settings, or up."
+                "button.icon must be add, apply, assets, back, delete, design, down, edit, embed, forward, import, open, preview, save, script, settings, or up."
             )
         }
         return BitmapDrawable(activity.resources, bitmap)

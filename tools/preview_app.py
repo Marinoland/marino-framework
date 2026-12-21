@@ -156,7 +156,8 @@ def ensure_window(document: dict) -> None:
     window = ui.get("window")
     if not isinstance(window, dict):
         children = top_level_controls(controls)
-        if not children:
+        menus_only = not children and isinstance(menus, list) and len(menus) > 0
+        if not children and not menus_only:
             fail("This file has no interface.")
         window = {
             "title": "Preview",
@@ -168,6 +169,8 @@ def ensure_window(document: dict) -> None:
                 "children": children,
             },
         }
+        if menus_only:
+            window["status"] = True
         ui["window"] = window
     layout = window.get("layout")
     if not isinstance(layout, dict) or not isinstance(layout.get("children"), list):
@@ -684,6 +687,28 @@ def self_test() -> None:
             fail("A page without menus was not given an empty menu bar.")
         if bare["ui"]["window"]["layout"]["children"] != ["root"]:
             fail("A nested control was placed on the preview window.")
+        menus_only = root / "menus-only" / "ui"
+        menus_only.mkdir(parents=True)
+        (root / "menus-only" / "menus-only.mfproj").write_text("{}\n", encoding="utf-8")
+        (menus_only / "menus.ui").write_text(
+            json.dumps({
+                "ui": {
+                    "menus": [{
+                        "label": "File",
+                        "items": [{"text": "Quit", "message": "Quit"}],
+                    }],
+                }
+            }) + "\n",
+            encoding="utf-8",
+        )
+        opened = prepare_document(root / "menus-only", "ui/menus.ui")
+        preview_window = opened["ui"]["window"]
+        if preview_window["title"] != "Preview" or preview_window.get("status") is not True:
+            fail("A menu file was not opened as a preview window.")
+        if preview_window["layout"]["children"] != []:
+            fail("A menu preview gained controls.")
+        if opened["ui"]["menus"][0]["items"][0]["text"] != "Quit":
+            fail("Menu items were dropped from the preview.")
         try:
             prepare_document(project, "ui/missing.ui")
         except SystemExit:

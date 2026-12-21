@@ -2,6 +2,7 @@
 
 #include <JavaScriptCore/JavaScript.h>
 
+#include <pango/pangocairo.h>
 #include <string.h>
 
 typedef struct {
@@ -444,10 +445,53 @@ apply_error_underline(GtkTextBuffer *buffer, int line)
     gtk_text_buffer_apply_tag_by_name(buffer, "js-error", &start, &end);
 }
 
+static gboolean
+javascript_highlight_uses_javascript(GtkTextBuffer *buffer)
+{
+    const char *language = g_object_get_data(G_OBJECT(buffer), "marino-highlight-language");
+    return language == NULL || !g_str_equal(language, "text");
+}
+
+static void
+javascript_highlight_clear(GtkTextBuffer *buffer)
+{
+    guint signal_id = g_signal_lookup("changed", GTK_TYPE_TEXT_BUFFER);
+    GtkTextIter start;
+    GtkTextIter end;
+    JavascriptDiagnostic diagnostic = {0, 0, NULL};
+    const char *names[] = {
+        "js-comment", "js-string", "js-keyword", "js-number", "js-error"
+    };
+    guint index;
+    ensure_tags(buffer, scheme_is_dark());
+    g_signal_handlers_block_matched(
+        buffer, G_SIGNAL_MATCH_ID, signal_id, 0, NULL, NULL, NULL);
+    gtk_text_buffer_get_bounds(buffer, &start, &end);
+    for (index = 0; index < G_N_ELEMENTS(names); index++) {
+        gtk_text_buffer_remove_tag_by_name(buffer, names[index], &start, &end);
+    }
+    show_syntax_message(buffer, &diagnostic);
+    g_signal_handlers_unblock_matched(
+        buffer, G_SIGNAL_MATCH_ID, signal_id, 0, NULL, NULL, NULL);
+}
+
+void
+javascript_highlight_set_language(GtkTextBuffer *buffer, const char *language)
+{
+    if (buffer == NULL || language == NULL) return;
+    g_object_set_data_full(G_OBJECT(buffer), "marino-highlight-language",
+                           g_strdup(language), g_free);
+    javascript_highlight_buffer(buffer);
+}
+
 void
 javascript_highlight_buffer(GtkTextBuffer *buffer)
 {
     if (buffer == NULL) return;
+    if (!javascript_highlight_uses_javascript(buffer)) {
+        javascript_highlight_clear(buffer);
+        return;
+    }
     ensure_tags(buffer, scheme_is_dark());
     guint signal_id = g_signal_lookup("changed", GTK_TYPE_TEXT_BUFFER);
     g_signal_handlers_block_matched(
@@ -1131,4 +1175,396 @@ javascript_indent_attach(GtkTextView *view)
     g_signal_connect(controller, "key-pressed",
                      G_CALLBACK(on_javascript_indent_key), view);
     gtk_widget_add_controller(GTK_WIDGET(view), controller);
+}
+
+typedef struct {
+    GtkWidget *text_view;
+    GtkWidget *gutter;
+    GtkWidget *marks;
+    GtkAdjustment *vadjustment;
+    gulong changed_id;
+    gulong scroll_id;
+} EditorChrome;
+
+static void
+editor_chrome_free(gpointer data)
+{
+    g_free(data);
+}
+
+static void
+editor_chrome_queue(EditorChrome *chrome)
+{
+    if (chrome->gutter != NULL) gtk_widget_queue_draw(chrome->gutter);
+    if (chrome->marks != NULL) gtk_widget_queue_draw(chrome->marks);
+}
+
+static void
+editor_chrome_css(GtkWidget *widget)
+{
+    static gboolean ready = FALSE;
+    GtkCssProvider *provider;
+    if (ready || widget == NULL) return;
+    ready = TRUE;
+    provider = gtk_css_provider_new();
+    gtk_css_provider_load_from_string(
+        provider,
+        ".editor-gutter { background-color: @theme_base_color; }"
+        ".editor-marks { background-color: transparent; }");
+    gtk_style_context_add_provider_for_display(
+        gtk_widget_get_display(widget),
+        GTK_STYLE_PROVIDER(provider),
+        GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    g_object_unref(provider);
+}
+
+static gboolean
+editor_view_to_widget(GtkWidget *view,
+                      GtkWidget *target,
+                      int buffer_x,
+                      int buffer_y,
+                      float *x,
+                      float *y)
+{
+    int window_x = 0;
+    int window_y = 0;
+    graphene_point_t in_point;
+    graphene_point_t out_point;
+    gtk_text_view_buffer_to_window_coords(
+        GTK_TEXT_VIEW(view), GTK_TEXT_WINDOW_WIDGET,
+        buffer_x, buffer_y, &window_x, &window_y);
+    in_point.x = (float) window_x;
+    in_point.y = (float) window_y;
+    if (!gtk_widget_compute_point(view, target, &in_point, &out_point)) return FALSE;
+    *x = out_point.x;
+    *y = out_point.y;
+    return TRUE;
+}
+
+static gboolean
+editor_widget_to_buffer(GtkWidget *view,
+                        GtkWidget *source,
+                        float x,
+                        float y,
+                        int *buffer_x,
+                        int *buffer_y)
+{
+    graphene_point_t in_point;
+    graphene_point_t out_point;
+    in_point.x = x;
+    in_point.y = y;
+    if (!gtk_widget_compute_point(source, view, &in_point, &out_point)) return FALSE;
+    gtk_text_view_window_to_buffer_coords(
+        GTK_TEXT_VIEW(view), GTK_TEXT_WINDOW_WIDGET,
+        (int) out_point.x, (int) out_point.y, buffer_x, buffer_y);
+    return TRUE;
+}
+
+static void
+editor_chrome_sync(EditorChrome *chrome)
+{
+    GtkTextView *view;
+    GtkTextBuffer *buffer;
+    PangoLayout *layout;
+    int lines;
+    int digits;
+    int value;
+    int digit_width;
+    int width;
+    if (chrome == NULL || chrome->text_view == NULL) return;
+    view = GTK_TEXT_VIEW(chrome->text_view);
+    buffer = gtk_text_view_get_buffer(view);
+    lines = gtk_text_buffer_get_line_count(buffer);
+    digits = 1;
+    value = lines;
+    while (value >= 10) {
+        digits++;
+        value /= 10;
+    }
+    if (digits < 2) digits = 2;
+    digit_width = 8;
+    layout = gtk_widget_create_pango_layout(GTK_WIDGET(view), "0");
+    if (layout != NULL) {
+        pango_layout_get_pixel_size(layout, &digit_width, NULL);
+        g_object_unref(layout);
+    }
+    if (digit_width < 1) digit_width = 8;
+    width = digit_width * digits + 12;
+    gtk_widget_set_size_request(chrome->gutter, width, -1);
+    if (gtk_text_view_get_left_margin(view) != width) {
+        gtk_text_view_set_left_margin(view, width);
+    }
+    editor_chrome_queue(chrome);
+}
+
+static void
+on_editor_chrome_scroll(GtkAdjustment *adjustment, gpointer user_data)
+{
+    (void) adjustment;
+    editor_chrome_queue(user_data);
+}
+
+static void
+on_editor_chrome_changed(GtkTextBuffer *buffer, gpointer user_data)
+{
+    (void) buffer;
+    editor_chrome_sync(user_data);
+}
+
+static void
+on_editor_chrome_realize(GtkWidget *widget, gpointer user_data)
+{
+    (void) widget;
+    editor_chrome_sync(user_data);
+}
+
+static void
+on_editor_chrome_destroy(GtkWidget *widget, gpointer user_data)
+{
+    EditorChrome *chrome = user_data;
+    GtkTextBuffer *buffer;
+    (void) widget;
+    if (chrome->changed_id != 0 && chrome->text_view != NULL) {
+        buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(chrome->text_view));
+        if (buffer != NULL) g_signal_handler_disconnect(buffer, chrome->changed_id);
+        chrome->changed_id = 0;
+    }
+    if (chrome->scroll_id != 0 && chrome->vadjustment != NULL) {
+        g_signal_handler_disconnect(chrome->vadjustment, chrome->scroll_id);
+        chrome->scroll_id = 0;
+    }
+}
+
+static void
+draw_editor_gutter(GtkDrawingArea *area,
+                   cairo_t *cr,
+                   int width,
+                   int height,
+                   gpointer user_data)
+{
+    EditorChrome *chrome = user_data;
+    GtkTextView *view;
+    GtkTextBuffer *buffer;
+    GtkTextIter iter;
+    PangoLayout *layout;
+    GdkRGBA color;
+    double clip_left;
+    double clip_top;
+    double clip_right;
+    double clip_bottom;
+    int buffer_x = 0;
+    int buffer_y = 0;
+    int line;
+    int line_count;
+    (void) height;
+    if (chrome == NULL || chrome->text_view == NULL || width < 1) return;
+    view = GTK_TEXT_VIEW(chrome->text_view);
+    buffer = gtk_text_view_get_buffer(view);
+    cairo_clip_extents(cr, &clip_left, &clip_top, &clip_right, &clip_bottom);
+    if (!editor_widget_to_buffer(GTK_WIDGET(view), GTK_WIDGET(area),
+                                 0, (float) clip_top, &buffer_x, &buffer_y)) {
+        return;
+    }
+    gtk_text_view_get_line_at_y(view, &iter, buffer_y, NULL);
+    line = gtk_text_iter_get_line(&iter);
+    line_count = gtk_text_buffer_get_line_count(buffer);
+    layout = gtk_widget_create_pango_layout(GTK_WIDGET(view), "");
+    if (layout == NULL) return;
+    gtk_widget_get_color(GTK_WIDGET(view), &color);
+    color.alpha *= 0.62;
+    cairo_set_source_rgba(cr, color.red, color.green, color.blue, color.alpha);
+    while (line < line_count) {
+        GtkTextIter start;
+        GdkRectangle loc;
+        float gx;
+        float gy;
+        char label[16];
+        int text_width = 0;
+        int text_height = 0;
+        float text_y;
+        gtk_text_buffer_get_iter_at_line(buffer, &start, line);
+        gtk_text_view_get_iter_location(view, &start, &loc);
+        if (!editor_view_to_widget(GTK_WIDGET(view), GTK_WIDGET(area),
+                                   loc.x, loc.y, &gx, &gy)) {
+            break;
+        }
+        if (gy > clip_bottom) break;
+        if (gy + loc.height >= clip_top) {
+            g_snprintf(label, sizeof label, "%d", line + 1);
+            pango_layout_set_text(layout, label, -1);
+            pango_layout_get_pixel_size(layout, &text_width, &text_height);
+            text_y = gy + (loc.height - text_height) / 2.0f;
+            if (text_y < gy) text_y = gy;
+            cairo_move_to(cr, width - text_width - 6, text_y);
+            pango_cairo_show_layout(cr, layout);
+        }
+        line++;
+    }
+    g_object_unref(layout);
+    cairo_set_source_rgba(cr, color.red, color.green, color.blue, 0.35);
+    cairo_set_line_width(cr, 1);
+    cairo_move_to(cr, width - 0.5, clip_top);
+    cairo_line_to(cr, width - 0.5, clip_bottom);
+    cairo_stroke(cr);
+}
+
+static void
+draw_editor_marks(GtkDrawingArea *area,
+                  cairo_t *cr,
+                  int width,
+                  int height,
+                  gpointer user_data)
+{
+    EditorChrome *chrome = user_data;
+    GtkTextView *view;
+    GtkTextBuffer *buffer;
+    GtkTextIter iter;
+    GdkRGBA color;
+    double clip_left;
+    double clip_top;
+    double clip_right;
+    double clip_bottom;
+    int buffer_x = 0;
+    int buffer_y = 0;
+    int line;
+    int line_count;
+    (void) width;
+    (void) height;
+    if (chrome == NULL || chrome->text_view == NULL) return;
+    view = GTK_TEXT_VIEW(chrome->text_view);
+    buffer = gtk_text_view_get_buffer(view);
+    cairo_clip_extents(cr, &clip_left, &clip_top, &clip_right, &clip_bottom);
+    if (!editor_widget_to_buffer(GTK_WIDGET(view), GTK_WIDGET(area),
+                                 0, (float) clip_top, &buffer_x, &buffer_y)) {
+        return;
+    }
+    gtk_text_view_get_line_at_y(view, &iter, buffer_y, NULL);
+    line = gtk_text_iter_get_line(&iter);
+    line_count = gtk_text_buffer_get_line_count(buffer);
+    gtk_widget_get_color(GTK_WIDGET(view), &color);
+    color.alpha *= 0.45;
+    cairo_set_source_rgba(cr, color.red, color.green, color.blue, color.alpha);
+    while (line < line_count) {
+        GtkTextIter cursor;
+        GtkTextIter end;
+        GdkRectangle line_loc;
+        float line_x;
+        float line_y;
+        gboolean below = FALSE;
+        gtk_text_buffer_get_iter_at_line(buffer, &cursor, line);
+        gtk_text_view_get_iter_location(view, &cursor, &line_loc);
+        if (!editor_view_to_widget(GTK_WIDGET(view), GTK_WIDGET(area),
+                                   line_loc.x, line_loc.y, &line_x, &line_y)) {
+            break;
+        }
+        if (line_y > clip_bottom) break;
+        end = cursor;
+        if (!gtk_text_iter_ends_line(&end)) gtk_text_iter_forward_to_line_end(&end);
+        while (!gtk_text_iter_equal(&cursor, &end)) {
+            gunichar character = gtk_text_iter_get_char(&cursor);
+            GdkRectangle loc;
+            float gx;
+            float gy;
+            if (character == ' ' || character == '\t') {
+                gtk_text_view_get_iter_location(view, &cursor, &loc);
+                if (loc.width > 0 &&
+                    editor_view_to_widget(GTK_WIDGET(view), GTK_WIDGET(area),
+                                          loc.x, loc.y, &gx, &gy)) {
+                    if (gy > clip_bottom) {
+                        below = TRUE;
+                        break;
+                    }
+                    if (gy + loc.height >= clip_top && gx <= clip_right &&
+                        gx + loc.width >= clip_left) {
+                        if (character == ' ') {
+                            cairo_new_path(cr);
+                            cairo_arc(cr,
+                                      gx + loc.width / 2.0,
+                                      gy + loc.height / 2.0,
+                                      1.2, 0, 6.28318530718);
+                            cairo_fill(cr);
+                        } else {
+                            double ax = gx + 2;
+                            double ay = gy + loc.height / 2.0;
+                            double len = loc.width - 4;
+                            if (len > 14) len = 14;
+                            if (len < 4) len = loc.width * 0.6;
+                            cairo_set_line_width(cr, 1);
+                            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+                            cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+                            cairo_new_path(cr);
+                            cairo_move_to(cr, ax, ay);
+                            cairo_line_to(cr, ax + len, ay);
+                            cairo_move_to(cr, ax + len - 3.5, ay - 3);
+                            cairo_line_to(cr, ax + len, ay);
+                            cairo_line_to(cr, ax + len - 3.5, ay + 3);
+                            cairo_stroke(cr);
+                        }
+                    }
+                }
+            }
+            if (!gtk_text_iter_forward_char(&cursor)) break;
+        }
+        if (below) break;
+        line++;
+    }
+}
+
+GtkWidget *
+javascript_editor_chrome(GtkWidget *text_view, GtkWidget *scroll)
+{
+    EditorChrome *chrome;
+    GtkWidget *overlay;
+    GtkWidget *gutter;
+    GtkWidget *marks;
+    GtkTextBuffer *buffer;
+    if (text_view == NULL || scroll == NULL) return scroll;
+    editor_chrome_css(text_view);
+    chrome = g_new0(EditorChrome, 1);
+    chrome->text_view = text_view;
+    gutter = gtk_drawing_area_new();
+    marks = gtk_drawing_area_new();
+    chrome->gutter = gutter;
+    chrome->marks = marks;
+    gtk_widget_add_css_class(gutter, "editor-gutter");
+    gtk_widget_add_css_class(marks, "editor-marks");
+    gtk_widget_set_can_target(gutter, FALSE);
+    gtk_widget_set_can_target(marks, FALSE);
+    gtk_widget_set_focusable(gutter, FALSE);
+    gtk_widget_set_focusable(marks, FALSE);
+    gtk_widget_set_halign(gutter, GTK_ALIGN_START);
+    gtk_widget_set_valign(gutter, GTK_ALIGN_FILL);
+    gtk_widget_set_halign(marks, GTK_ALIGN_FILL);
+    gtk_widget_set_valign(marks, GTK_ALIGN_FILL);
+    gtk_widget_set_hexpand(marks, TRUE);
+    gtk_widget_set_vexpand(marks, TRUE);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(gutter), draw_editor_gutter,
+                                   chrome, NULL);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(marks), draw_editor_marks,
+                                   chrome, NULL);
+    overlay = gtk_overlay_new();
+    gtk_widget_set_hexpand(overlay, gtk_widget_get_hexpand(scroll));
+    gtk_widget_set_vexpand(overlay, gtk_widget_get_vexpand(scroll));
+    gtk_widget_set_halign(overlay, gtk_widget_get_halign(scroll));
+    gtk_widget_set_valign(overlay, gtk_widget_get_valign(scroll));
+    gtk_overlay_set_child(GTK_OVERLAY(overlay), scroll);
+    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), marks);
+    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), gutter);
+    buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(text_view));
+    chrome->changed_id = g_signal_connect(
+        buffer, "changed", G_CALLBACK(on_editor_chrome_changed), chrome);
+    chrome->vadjustment = gtk_scrollable_get_vadjustment(GTK_SCROLLABLE(text_view));
+    if (chrome->vadjustment != NULL) {
+        chrome->scroll_id = g_signal_connect(
+            chrome->vadjustment, "value-changed",
+            G_CALLBACK(on_editor_chrome_scroll), chrome);
+    }
+    g_signal_connect(text_view, "realize",
+                     G_CALLBACK(on_editor_chrome_realize), chrome);
+    g_signal_connect(text_view, "destroy",
+                     G_CALLBACK(on_editor_chrome_destroy), chrome);
+    g_object_set_data_full(G_OBJECT(overlay), "marino-editor-chrome",
+                           chrome, editor_chrome_free);
+    editor_chrome_sync(chrome);
+    return overlay;
 }

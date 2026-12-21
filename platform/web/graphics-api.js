@@ -1,6 +1,7 @@
 // Retained scene drawn with WebGL 2. The script never sees the GL context.
 
-import { normalizeResourcePath, resolveResourcePath } from "./resource-codec.js";
+import { normalizeResourcePath } from "./resource-codec.js";
+import { compileComponent, createWorld, loadScene } from "./world-model.js";
 
 const SPRITE_VS = `#version 300 es
 layout(location = 0) in vec2 a_corner;
@@ -272,22 +273,6 @@ function requireObject(value, name) {
   return value;
 }
 
-function optionalNumber(source, name) {
-  if (source[name] === undefined) return undefined;
-  if (typeof source[name] !== "number" || !Number.isFinite(source[name])) {
-    throw new Error(`${name} must be a finite number.`);
-  }
-  return source[name];
-}
-
-function optionalBoolean(source, name) {
-  if (source[name] === undefined) return undefined;
-  if (typeof source[name] !== "boolean") {
-    throw new Error(`${name} must be a boolean.`);
-  }
-  return source[name];
-}
-
 function requireId(source) {
   if (typeof source.id !== "string" || source.id === "") {
     throw new Error("A graphics object requires a non-empty id.");
@@ -295,49 +280,12 @@ function requireId(source) {
   return source.id;
 }
 
-function positive(value, name, fallback) {
-  const number = value === undefined ? fallback : value;
-  if (!(number > 0)) throw new Error(`${name} must be greater than 0.`);
-  return number;
-}
-
-function formatChannel(value) {
-  const channel = Math.max(0, Math.min(255, Math.round(value * 255)));
-  return channel.toString(16).padStart(2, "0");
-}
-
-function formatColor(color) {
-  const hex = `${formatChannel(color[0])}${formatChannel(color[1])}${formatChannel(color[2])}`;
-  const alpha = formatChannel(color[3]);
-  return alpha === "ff" ? `#${hex}` : `#${hex}${alpha}`;
-}
-
-const componentFields = [
-  "shape", "x", "y", "z", "width", "height", "depth", "rotation",
-  "rotationX", "rotationY", "rotationZ", "anchorX", "anchorY", "color", "circle", "image",
-];
-
-const instanceFields = [
+const poseNames = [
   "x", "y", "z", "rotation", "rotationX", "rotationY", "rotationZ",
-  "width", "height", "depth", "color", "circle", "image",
+  "scaleX", "scaleY", "scaleZ",
 ];
-
-function copyFields(target, source, names) {
-  for (const name of names) {
-    if (Object.prototype.hasOwnProperty.call(source, name)) target[name] = source[name];
-  }
-}
-
-function mergeDescription(component, instance, componentPath) {
-  const kind = component.kind;
-  if (kind !== "sprite" && kind !== "mesh") {
-    throw new Error(`Component '${componentPath}' kind must be "sprite" or "mesh".`);
-  }
-  const description = { kind, id: instance.id };
-  copyFields(description, component, componentFields);
-  copyFields(description, instance, instanceFields);
-  return description;
-}
+const spriteNames = ["width", "height", "anchorX", "anchorY", "circle", "color", "image"];
+const meshNames = ["shape", "width", "height", "depth", "color"];
 
 function readJson(text, label, path) {
   try {
@@ -361,6 +309,10 @@ class GraphicsStage {
     this.nodes = new Map();
     this.order = [];
     this.cameraState = { x: 0, y: 1.2, z: 3.4, targetX: 0, targetY: 0, targetZ: 0, fov: 45 };
+    this.world = createWorld(canvas.dataset.graphicsId || "");
+    this.scenePath = canvas.dataset.graphicsScene || "";
+    this.behaviors = new Map();
+    this.lastDrawn = null;
     this.frameHandler = null;
     this.pointerHandler = null;
     this.started = 0;
@@ -473,73 +425,47 @@ class GraphicsStage {
     return texture;
   }
 
+  visualSpec(kind, source) {
+    const names = kind === "sprite" ? spriteNames : meshNames;
+    const fields = { type: kind };
+    for (const name of names) {
+      if (source[name] !== undefined) fields[name] = source[name];
+    }
+    if (fields.image !== undefined) fields.image = this.api.resolveImage(fields.image);
+    const pose = {};
+    for (const name of poseNames) {
+      if (source[name] !== undefined) pose[name] = source[name];
+    }
+    const spec = {
+      id: requireId(source),
+      pose,
+      components: [compileComponent(fields)],
+      children: [],
+    };
+    if (source.parent !== undefined) {
+      if (typeof source.parent !== "string") throw new Error("parent must be a string.");
+      spec.parent = source.parent;
+    }
+    return spec;
+  }
+
   sprite(description) {
     this.guard();
-    const source = requireObject(description, "sprite");
-    const id = requireId(source);
-    if (this.nodes.has(id)) {
-      throw new Error(`A graphics object with id '${id}' already exists.`);
-    }
-    const color = parseHex(source.color === undefined ? "#ffffff" : source.color);
-    if (color === null) throw new Error("color must be #RRGGBB or #RRGGBBAA.");
-    const node = {
-      kind: "sprite",
-      id,
-      x: optionalNumber(source, "x") ?? 0,
-      y: optionalNumber(source, "y") ?? 0,
-      width: positive(optionalNumber(source, "width"), "width", 32),
-      height: positive(optionalNumber(source, "height"), "height", 32),
-      rotation: optionalNumber(source, "rotation") ?? 0,
-      anchorX: optionalNumber(source, "anchorX") ?? 0.5,
-      anchorY: optionalNumber(source, "anchorY") ?? 0.5,
-      circle: optionalBoolean(source, "circle") ?? false,
-      color,
-      image: this.api.resolveImage(source.image === undefined ? "" : source.image),
-    };
-    this.nodes.set(id, node);
-    this.order.push(id);
+    this.world.place(this.visualSpec("sprite", requireObject(description, "sprite")));
+    this.syncWorld();
   }
 
   mesh(description) {
     this.guard();
-    const source = requireObject(description, "mesh");
-    const id = requireId(source);
-    if (this.nodes.has(id)) {
-      throw new Error(`A graphics object with id '${id}' already exists.`);
-    }
-    const shape = source.shape === undefined ? "box" : source.shape;
-    if (shape !== "box") throw new Error("shape must be \"box\".");
-    const color = parseHex(source.color === undefined ? "#ffffff" : source.color);
-    if (color === null) throw new Error("color must be #RRGGBB or #RRGGBBAA.");
-    this.nodes.set(id, {
-      kind: "mesh",
-      id,
-      shape,
-      x: optionalNumber(source, "x") ?? 0,
-      y: optionalNumber(source, "y") ?? 0,
-      z: optionalNumber(source, "z") ?? 0,
-      width: positive(optionalNumber(source, "width"), "width", 1),
-      height: positive(optionalNumber(source, "height"), "height", 1),
-      depth: positive(optionalNumber(source, "depth"), "depth", 1),
-      rotationX: optionalNumber(source, "rotationX") ?? 0,
-      rotationY: optionalNumber(source, "rotationY") ?? 0,
-      rotationZ: optionalNumber(source, "rotationZ") ?? 0,
-      color,
-    });
-    this.order.push(id);
+    this.world.place(this.visualSpec("mesh", requireObject(description, "mesh")));
+    this.syncWorld();
   }
 
   camera(description) {
     this.guard();
     const source = requireObject(description, "camera");
-    const next = { ...this.cameraState };
-    for (const name of ["x", "y", "z", "targetX", "targetY", "targetZ", "fov"]) {
-      const value = optionalNumber(source, name);
-      if (value !== undefined) next[name] = value;
-    }
-    if (!(next.fov > 0 && next.fov < 180)) {
-      throw new Error("fov must be between 0 and 180 degrees.");
-    }
+    this.world.setCamera(source);
+    const next = this.world.cameras()[0];
     lookAt([next.x, next.y, next.z], [next.targetX, next.targetY, next.targetZ]);
     this.cameraState = next;
   }
@@ -549,33 +475,15 @@ class GraphicsStage {
     if (typeof id !== "string" || id === "") {
       throw new Error("set requires a graphics object id.");
     }
-    const node = this.nodes.get(id);
-    if (node === undefined) throw new Error(`No graphics object with id '${id}'.`);
     const source = requireObject(description, "set");
-    if (node.kind === "sprite") {
-      for (const name of ["x", "y", "rotation", "anchorX", "anchorY"]) {
-        const value = optionalNumber(source, name);
-        if (value !== undefined) node[name] = value;
-      }
-      if (source.width !== undefined) node.width = positive(optionalNumber(source, "width"), "width");
-      if (source.height !== undefined) node.height = positive(optionalNumber(source, "height"), "height");
-      const circle = optionalBoolean(source, "circle");
-      if (circle !== undefined) node.circle = circle;
-      if (source.image !== undefined) node.image = this.api.resolveImage(source.image);
-    } else {
-      for (const name of ["x", "y", "z", "rotationX", "rotationY", "rotationZ"]) {
-        const value = optionalNumber(source, name);
-        if (value !== undefined) node[name] = value;
-      }
-      for (const name of ["width", "height", "depth"]) {
-        if (source[name] !== undefined) node[name] = positive(optionalNumber(source, name), name);
-      }
+    const fields = {};
+    for (const name of poseNames.concat(spriteNames, meshNames)) {
+      if (source[name] !== undefined && fields[name] === undefined) fields[name] = source[name];
     }
-    if (source.color !== undefined) {
-      const color = parseHex(source.color);
-      if (color === null) throw new Error("color must be #RRGGBB or #RRGGBBAA.");
-      node.color = color;
-    }
+    if (source.image !== undefined) fields.image = this.api.resolveImage(source.image);
+    if (source.parent !== undefined) fields.parent = source.parent;
+    this.world.set(id, fields);
+    this.syncWorld();
   }
 
   get(id) {
@@ -583,40 +491,162 @@ class GraphicsStage {
     if (typeof id !== "string" || id === "") {
       throw new Error("get requires a graphics object id.");
     }
-    const node = this.nodes.get(id);
-    if (node === undefined) throw new Error(`No graphics object with id '${id}'.`);
+    const visual = this.world.visual(id);
     const description = {
-      kind: node.kind,
-      x: node.x,
-      y: node.y,
-      z: node.z ?? 0,
-      width: node.width,
-      height: node.height,
-      color: formatColor(node.color),
+      kind: visual.kind,
+      x: visual.x,
+      y: visual.y,
+      z: visual.z,
+      width: visual.width,
+      height: visual.height,
+      color: visual.color,
     };
-    if (node.kind === "mesh") {
-      description.shape = node.shape;
-      description.depth = node.depth;
-      description.rotationX = node.rotationX;
-      description.rotationY = node.rotationY;
-      description.rotationZ = node.rotationZ;
+    if (visual.kind === "mesh") {
+      description.shape = visual.shape;
+      description.depth = visual.depth;
+      description.rotationX = visual.rotationX;
+      description.rotationY = visual.rotationY;
+      description.rotationZ = visual.rotationZ;
     } else {
-      description.rotation = node.rotation;
-      description.anchorX = node.anchorX;
-      description.anchorY = node.anchorY;
-      description.circle = node.circle;
-      description.image = node.image;
+      description.rotation = visual.rotation;
+      description.anchorX = visual.anchorX;
+      description.anchorY = visual.anchorY;
+      description.circle = visual.circle;
+      description.image = visual.image;
     }
     return description;
   }
 
+  node(id) {
+    this.guard();
+    return this.world.node(id);
+  }
+
+  instantiate(description) {
+    this.guard();
+    const source = requireObject(description, "instantiate");
+    const placement = { ...source };
+    if (placement.id === undefined || placement.id === "") placement.id = this.world.uniqueId();
+    const base = this.scenePath !== "" ? this.scenePath : "app.scene";
+    const loaded = loadScene({ objects: [placement] }, base, (path) => this.readResource(path));
+    const before = new Set(this.world.order);
+    try {
+      this.world.place(loaded.placements[0]);
+      this.world.drain((call) => this.invokeCall(call));
+    } catch (error) {
+      this.discardFresh(before);
+      throw error;
+    }
+    this.syncWorld();
+    return loaded.placements[0].id;
+  }
+
+  setPause(paused) {
+    this.guard();
+    this.world.setPause(paused);
+  }
+
+  setTimeScale(scale) {
+    this.guard();
+    this.world.setTimeScale(scale);
+  }
+
+  time() {
+    this.guard();
+    return this.world.timeValue();
+  }
+
   remove(id) {
     this.guard();
-    if (typeof id !== "string" || id === "" || !this.nodes.has(id)) {
+    if (typeof id !== "string" || id === "") {
       throw new Error(`No graphics object with id '${id}'.`);
     }
-    this.nodes.delete(id);
-    this.order = this.order.filter((item) => item !== id);
+    this.world.remove(id);
+    this.world.drain((call) => this.invokeCall(call));
+    this.syncWorld();
+  }
+
+  readResource(path) {
+    if (this.api.resources === null || typeof this.api.resources.readText !== "function") {
+      throw new Error(`Embedded resource '${path}' was not found.`);
+    }
+    return this.api.resources.readText(path);
+  }
+
+  invokeCall(call) {
+    let handler = this.behaviors.get(call.source);
+    if (handler === undefined) {
+      try {
+        handler = new Function("event", call.source);
+      } catch (error) {
+        const message = error && error.message ? error.message : String(error);
+        this.api.reportScript(call.source, `JavaScript action failed: ${message}`);
+        return;
+      }
+      this.behaviors.set(call.source, handler);
+    }
+    try {
+      handler(call.event);
+    } catch (error) {
+      const message = error && error.message ? error.message : String(error);
+      this.api.reportScript(call.source, `JavaScript action failed: ${message}`);
+    }
+  }
+
+  discardFresh(before) {
+    for (const id of [...this.world.order]) {
+      if (!before.has(id)) this.world.discard(id);
+    }
+  }
+
+  syncWorld() {
+    const visuals = this.world.visuals();
+    const listed = new Set(visuals.map((visual) => visual.id));
+    for (const visual of visuals) {
+      const color = parseHex(visual.color);
+      const node = {
+        kind: visual.kind,
+        id: visual.id,
+        x: visual.x,
+        y: visual.y,
+        z: visual.z ?? 0,
+        width: visual.width,
+        height: visual.height,
+        color,
+        image: visual.image ?? "",
+      };
+      if (visual.kind === "mesh") {
+        node.shape = visual.shape;
+        node.depth = visual.depth;
+        node.rotationX = visual.rotationX;
+        node.rotationY = visual.rotationY;
+        node.rotationZ = visual.rotationZ;
+      } else {
+        node.rotation = visual.rotation;
+        node.anchorX = visual.anchorX;
+        node.anchorY = visual.anchorY;
+        node.circle = visual.circle;
+        node.image = this.api.resolveImage(visual.image || "");
+      }
+      this.nodes.set(visual.id, node);
+    }
+    for (const id of [...this.nodes.keys()]) {
+      if (!listed.has(id)) this.nodes.delete(id);
+    }
+    this.order = visuals.map((visual) => visual.id);
+    const cameras = this.world.cameras();
+    if (cameras.length > 0) this.cameraState = cameras[0];
+  }
+
+  stepWorld(time) {
+    if (this.world.isPaused()) return;
+    const dt = this.lastDrawn === null ? 0 : Math.max(0, time - this.lastDrawn);
+    this.world.beginFrame(dt);
+    this.world.drain((call) => this.invokeCall(call));
+    this.world.queuePhase("update");
+    this.world.drain((call) => this.invokeCall(call));
+    this.world.queuePhase("lateUpdate");
+    this.world.drain((call) => this.invokeCall(call));
   }
 
   onFrame(handler) {
@@ -655,7 +685,10 @@ class GraphicsStage {
     const width = this.canvas.clientWidth;
     const height = this.canvas.clientHeight;
     if (width < 1 || height < 1) return;
-    if (this.frameHandler !== null) {
+    this.stepWorld(time);
+    this.lastDrawn = time;
+    this.syncWorld();
+    if (!this.world.isPaused() && this.frameHandler !== null) {
       try {
         this.frameHandler({ time, width, height });
       } catch (error) {
@@ -761,44 +794,17 @@ export class GraphicsApi {
   }
 
   applyScene(stage, scenePath) {
-    if (this.resources === null || typeof this.resources.readText !== "function") {
-      throw new Error(`Embedded resource '${scenePath}' was not found.`);
-    }
-    const sceneText = this.resources.readText(normalizeResourcePath(scenePath));
-    const doc = readJson(sceneText, "Scene", scenePath);
-    const created = [];
+    const doc = readJson(stage.readResource(scenePath), "Scene", scenePath);
+    const loaded = loadScene(doc, scenePath, (path) => stage.readResource(path));
+    const before = new Set(stage.world.order);
     try {
-      const objects = doc.objects === undefined ? [] : doc.objects;
-      if (!Array.isArray(objects)) throw new Error("Scene objects must be an array.");
-      const seen = new Set();
-      for (const instance of objects) {
-        if (instance === null || typeof instance !== "object" || Array.isArray(instance)) {
-          throw new Error("A scene object must be an object.");
-        }
-        const id = instance.id;
-        if (typeof id !== "string" || id === "") {
-          throw new Error("A scene object requires a non-empty id.");
-        }
-        if (seen.has(id)) throw new Error(`A graphics object with id '${id}' already exists.`);
-        if (typeof instance.component !== "string" || instance.component === "") {
-          throw new Error(`Scene object '${id}' requires a component.`);
-        }
-        const componentPath = resolveResourcePath(scenePath, instance.component);
-        const component = readJson(this.resources.readText(componentPath), "Component", componentPath);
-        const description = mergeDescription(component, instance, componentPath);
-        if (description.kind === "sprite") stage.sprite(description);
-        else stage.mesh(description);
-        seen.add(id);
-        created.push(id);
-      }
-      if (doc.camera !== undefined) {
-        if (doc.camera === null || typeof doc.camera !== "object" || Array.isArray(doc.camera)) {
-          throw new Error("Scene camera must be an object.");
-        }
-        stage.camera(doc.camera);
-      }
+      for (const placement of loaded.placements) stage.world.place(placement);
+      stage.world.drain((call) => stage.invokeCall(call));
+      if (loaded.camera !== null) stage.world.setCamera(loaded.camera);
+      stage.syncWorld();
     } catch (error) {
-      for (const id of created) stage.remove(id);
+      stage.discardFresh(before);
+      stage.syncWorld();
       throw error;
     }
   }
@@ -867,6 +873,17 @@ export class GraphicsApi {
       else this.looping = false;
     };
     requestAnimationFrame(tick);
+  }
+
+  reportScript(source, message) {
+    console.error(message);
+    if (this.scriptReports === undefined) this.scriptReports = new Set();
+    if (this.scriptReports.has(source)) return;
+    this.scriptReports.add(source);
+    const held = this.reported;
+    this.reported = false;
+    this.report(new Error(message));
+    this.reported = held;
   }
 
   report(error) {

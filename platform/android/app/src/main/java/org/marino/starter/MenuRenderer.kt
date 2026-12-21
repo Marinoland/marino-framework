@@ -3,6 +3,7 @@ package org.marino.starter
 import android.app.Activity
 import android.view.Menu
 import android.view.MenuItem
+import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.PopupMenu
@@ -33,7 +34,7 @@ internal class MenuRenderer(
             chrome?.background?.let { setBackgroundColor(it) }
         }
         val popup = PopupMenu(activity, popupButton)
-        addItems(popup.menu, menu.getJSONArray("items"))
+        addItems(popup.menu, menu.getJSONArray("items"), true)
         popupButton.setOnClickListener { popup.show() }
         menuBar.addView(popupButton, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -41,13 +42,19 @@ internal class MenuRenderer(
         ))
     }
 
-    private fun addItems(menu: Menu, items: JSONArray) {
+    fun showPopup(anchor: View, items: JSONArray) {
+        val popup = PopupMenu(activity, anchor)
+        addItems(popup.menu, items, false)
+        popup.show()
+    }
+
+    private fun addItems(menu: Menu, items: JSONArray, commands: Boolean) {
         val groups = mutableSetOf<Int>()
         for (index in 0 until items.length()) {
             val item = items.getJSONObject(index)
             val text = uiConfiguration.requiredString(item, "text")
             if (item.has("items")) {
-                addItems(menu.addSubMenu(text), item.getJSONArray("items"))
+                addItems(menu.addSubMenu(text), item.getJSONArray("items"), commands)
                 continue
             }
             val message = uiConfiguration.requiredString(item, "message")
@@ -61,6 +68,7 @@ internal class MenuRenderer(
                 menu.add(groupId, Menu.NONE, Menu.NONE, text).apply { isCheckable = true }
             }
             if (group.isNotEmpty()) dom.registerMenuItem(group, menuItem)
+            else if (commands) dom.registerMenuCommand(text, menuItem)
             menuItem.setOnMenuItemClickListener {
                 status?.text = message
                 if (group.isNotEmpty()) dom.setMenuChoice(group, text)

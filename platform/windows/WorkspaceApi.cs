@@ -34,7 +34,10 @@ public sealed class WorkspaceApi
 
     public WorkspaceThenable projects() => Run(ListProjects);
     public WorkspaceThenable list(JsValue project) => list(project, JsValue.Undefined);
-    public WorkspaceThenable list(JsValue project, JsValue path) => Run(() => ListDirectory(Text(project), Text(path)));
+    public WorkspaceThenable list(JsValue project, JsValue path) =>
+        list(project, path, JsValue.Undefined);
+    public WorkspaceThenable list(JsValue project, JsValue path, JsValue hidden) =>
+        Run(() => ListDirectory(Text(project), Text(path), HiddenFlag(hidden)));
     public WorkspaceThenable read(JsValue project, JsValue path) => Run(() => ReadText(Text(project), Text(path)));
     public WorkspaceThenable readBytes(JsValue project, JsValue path) => Run(() => ReadBytes(Text(project), Text(path)));
     public WorkspaceThenable write(JsValue project, JsValue path, JsValue text) =>
@@ -42,6 +45,9 @@ public sealed class WorkspaceApi
     public WorkspaceThenable writeBytes(JsValue project, JsValue path, JsValue data) =>
         Run(() => WriteBytes(Text(project), Text(path), Text(data)));
     public WorkspaceThenable remove(JsValue project, JsValue path) => Run(() => RemoveEntry(Text(project), Text(path)));
+    public WorkspaceThenable mkdir(JsValue project, JsValue path) => Run(() => MakeDirectory(Text(project), Text(path)));
+    public WorkspaceThenable rename(JsValue project, JsValue from, JsValue to) =>
+        Run(() => RenameEntry(Text(project), Text(from), Text(to)));
     public WorkspaceThenable create(JsValue name) => Run(() => CreateProject(Text(name)));
 
     public WorkspaceThenable importFile(JsValue project, JsValue directory)
@@ -680,7 +686,17 @@ public sealed class WorkspaceApi
         return array;
     }
 
-    private JsValue ListDirectory(string project, string relative)
+    private static bool HiddenFlag(JsValue hidden)
+    {
+        if (hidden.IsUndefined()) return false;
+        if (!hidden.IsBoolean())
+        {
+            throw new InvalidOperationException("list hidden must be a boolean.");
+        }
+        return hidden.AsBoolean();
+    }
+
+    private JsValue ListDirectory(string project, string relative, bool hidden)
     {
         string full = Child(ProjectDir(project), relative, true);
         if (!Directory.Exists(full)) throw new InvalidOperationException("File not found.");
@@ -688,7 +704,8 @@ public sealed class WorkspaceApi
         foreach (string child in Directory.GetFileSystemEntries(full))
         {
             string name = Path.GetFileName(child);
-            if (name.StartsWith('.')) continue;
+            if (string.IsNullOrEmpty(name) || name is "." or "..") continue;
+            if (!hidden && name.StartsWith('.')) continue;
             if (Directory.Exists(child)) entries.Add((name, true, 0));
             else if (File.Exists(child)) entries.Add((name, false, new FileInfo(child).Length));
         }
@@ -749,6 +766,61 @@ public sealed class WorkspaceApi
         string full = PrepareWrite(project, relative);
         File.WriteAllBytes(full, bytes);
         return Status(Relative(relative, false));
+    }
+
+    private JsValue RenameEntry(string project, string fromRelative, string toRelative)
+    {
+        string root = ProjectDir(project);
+        string fromRel = Relative(fromRelative, false);
+        string toRel = Relative(toRelative, false);
+        string fromFull = Child(root, fromRel, false);
+        string toFull = Child(root, toRel, false);
+        bool fromExists = File.Exists(fromFull) || Directory.Exists(fromFull);
+        if (!fromExists) throw new InvalidOperationException("File not found.");
+        bool sameFile = string.Equals(Path.GetFullPath(fromFull), Path.GetFullPath(toFull), StringComparison.OrdinalIgnoreCase);
+        if (sameFile && string.Equals(fromRel, toRel, StringComparison.Ordinal)) return Status(toRel);
+        if (!sameFile && (File.Exists(toFull) || Directory.Exists(toFull)))
+        {
+            throw new InvalidOperationException("That file already exists.");
+        }
+        string fromPrefix = fromFull.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+        if (!sameFile && toFull.StartsWith(fromPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("The new path is inside the old path.");
+        }
+        string? parent = Path.GetDirectoryName(toFull);
+        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+        bool directory = Directory.Exists(fromFull);
+        if (sameFile)
+        {
+            string temp = toFull + ".marino-rename";
+            if (directory) Directory.Move(fromFull, temp);
+            else File.Move(fromFull, temp);
+            if (directory) Directory.Move(temp, toFull);
+            else File.Move(temp, toFull);
+        }
+        else if (directory)
+        {
+            Directory.Move(fromFull, toFull);
+        }
+        else
+        {
+            File.Move(fromFull, toFull);
+        }
+        return Status(toRel);
+    }
+
+    private JsValue MakeDirectory(string project, string relative)
+    {
+        string rel = Relative(relative, false);
+        string full = Child(ProjectDir(project), rel, false);
+        if (File.Exists(full) || Directory.Exists(full))
+        {
+            throw new InvalidOperationException("That file already exists.");
+        }
+        Directory.CreateDirectory(full);
+        return Status(rel);
     }
 
     private JsValue RemoveEntry(string project, string relative)

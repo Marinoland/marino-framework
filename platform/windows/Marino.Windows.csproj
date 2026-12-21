@@ -44,6 +44,24 @@
     <Error Condition="!Exists('$(MarinoProjectDir)/$(MarinoProject).mfproj')"
            Text="Missing $(MarinoProjectDir)/$(MarinoProject).mfproj." />
   </Target>
+  <Target Name="ConfigureMarinoVersion"
+          BeforeTargets="GetAssemblyVersion;GenerateAssemblyInfo"
+          DependsOnTargets="PrepareForBuild">
+    <Exec Command="$(PythonExe) &quot;$(MSBuildThisFileDirectory)../../tools/app_version.py&quot; --project-dir &quot;$(MarinoProjectDir)&quot; --print-version"
+          ConsoleToMSBuild="true">
+      <Output TaskParameter="ConsoleOutput" PropertyName="MarinoAppVersion" />
+    </Exec>
+    <Exec Command="$(PythonExe) &quot;$(MSBuildThisFileDirectory)../../tools/app_version.py&quot; --project-dir &quot;$(MarinoProjectDir)&quot; --print-windows-assembly-version"
+          ConsoleToMSBuild="true">
+      <Output TaskParameter="ConsoleOutput" PropertyName="MarinoWindowsAssemblyVersion" />
+    </Exec>
+    <PropertyGroup>
+      <Version>$(MarinoAppVersion)</Version>
+      <InformationalVersion>$(MarinoAppVersion)</InformationalVersion>
+      <AssemblyVersion>$(MarinoWindowsAssemblyVersion)</AssemblyVersion>
+      <FileVersion>$(MarinoWindowsAssemblyVersion)</FileVersion>
+    </PropertyGroup>
+  </Target>
   <Target Name="GenerateEmbeddedResources"
           BeforeTargets="CoreCompile"
           Inputs="$(MSBuildThisFileDirectory)../../tools/embed_resources.py;@(MarinoProjectFiles)"
@@ -92,6 +110,7 @@
       <Compile Remove="SoundApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('sound'))" />
       <Compile Remove="GraphicsApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
       <Compile Remove="GraphicsDevice.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
+      <Compile Remove="GraphicsWorld.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
       <Compile Remove="WorkspaceApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('workspace'))" />
     </ItemGroup>
   </Target>

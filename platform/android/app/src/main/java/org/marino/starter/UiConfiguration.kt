@@ -199,6 +199,30 @@ internal class UiConfiguration(
             }
             spec.put("children", childIds)
         }
+        if (spec.has("leading")) {
+            val leading = spec.optJSONArray("leading")
+                ?: throw IllegalArgumentException("Control '$id' leading must be an array.")
+            val leadingIds = JSONArray()
+            for (index in 0 until leading.length()) {
+                when (val child = leading.get(index)) {
+                    is String -> {
+                        if (child.isBlank()) {
+                            throw IllegalArgumentException("Control references must be non-empty strings.")
+                        }
+                        leadingIds.put(child)
+                    }
+                    is JSONObject -> {
+                        val nested = JSONObject(child.toString())
+                        val childId = nestedControlId(nested, "$id.leading[$index]")
+                        registerControl(flat, childId, nested)
+                        leadingIds.put(childId)
+                    }
+                    else -> throw IllegalArgumentException(
+                        "Control '$id' leading must be control objects.")
+                }
+            }
+            spec.put("leading", leadingIds)
+        }
         if (flat.has(id)) {
             throw IllegalArgumentException("Control id is declared more than once: $id")
         }
@@ -252,10 +276,16 @@ internal class UiConfiguration(
         visiting.add(id)
         val control = controls.getJSONObject(id)
         validateControl(control)
-        if (control.getString("type") in setOf("scrollPanel", "panel", "group", "dialog")) {
+        if (control.getString("type") in setOf("scrollPanel", "panel", "group", "dialog", "tabs")) {
             val children = control.getJSONArray("children")
             for (index in 0 until children.length()) {
                 visitControl(requiredControlId(children.get(index)), controls, visited, visiting)
+            }
+        }
+        if (control.getString("type") == "tabs" && control.has("leading")) {
+            val leading = control.getJSONArray("leading")
+            for (index in 0 until leading.length()) {
+                visitControl(requiredControlId(leading.get(index)), controls, visited, visiting)
             }
         }
         visiting.remove(id)
@@ -265,6 +295,12 @@ internal class UiConfiguration(
         backgroundColor(control)
         foregroundColor(control)
         validateActions(control)
+        if (control.has("contextMenu")) {
+            if (requiredString(control, "type") != "list") {
+                throw IllegalArgumentException("Only a list can have a contextMenu.")
+            }
+            validateMenuItems(control.getJSONArray("contextMenu"), mutableMapOf())
+        }
         if (control.has("margin")) {
             nonNegativeInt(control, "margin")
         }
@@ -296,6 +332,8 @@ internal class UiConfiguration(
         }
         borderColor(control)
         optionalBoolean(control, "center")
+        optionalBoolean(control, "matchField")
+        if (control.has("title")) requiredString(control, "title")
         listOf("width", "height").forEach { optionalDimension(control, it) }
         when (requiredString(control, "type")) {
             "label" -> requiredString(control, "text")
@@ -306,12 +344,16 @@ internal class UiConfiguration(
                     val icon = optionalString(control, "icon")
                     if (icon !in buttonIconNames) {
                         throw IllegalArgumentException(
-                            "button.icon must be add, apply, assets, back, delete, design, down, edit, embed, import, open, preview, save, script, settings, or up."
+                            "button.icon must be add, apply, assets, back, delete, design, down, edit, embed, forward, import, open, preview, save, script, settings, or up."
                         )
                     }
                 }
             }
-            "comboBox", "radioGroup", "list" -> {
+            "comboBox" -> {
+                if (control.has("label")) requiredString(control, "label")
+                validateSelection(control)
+            }
+            "radioGroup", "list" -> {
                 requiredString(control, "label")
                 validateSelection(control)
             }
@@ -320,6 +362,9 @@ internal class UiConfiguration(
                 stringValue(control, "value", allowEmpty = true)
                 if (control.has("placeholder")) optionalString(control, "placeholder")
                 if (control.has("autocomplete")) optionalString(control, "autocomplete")
+                if (control.has("plainKeys") && control.opt("plainKeys") !is Boolean) {
+                    throw IllegalArgumentException("textField.plainKeys must be a boolean.")
+                }
             }
             "textArea" -> {
                 requiredString(control, "label")
@@ -335,6 +380,9 @@ internal class UiConfiguration(
                 }
                 if (control.has("followEnd") && control.opt("followEnd") !is Boolean) {
                     throw IllegalArgumentException("textArea.followEnd must be a boolean.")
+                }
+                if (control.has("plainKeys") && control.opt("plainKeys") !is Boolean) {
+                    throw IllegalArgumentException("textArea.plainKeys must be a boolean.")
                 }
             }
             "checkbox" -> {
@@ -357,6 +405,26 @@ internal class UiConfiguration(
                 val children = control.getJSONArray("children")
                 for (index in 0 until children.length()) {
                     requiredControlId(children.get(index))
+                }
+            }
+            "tabs" -> {
+                val children = control.getJSONArray("children")
+                if (children.length() == 0) {
+                    throw IllegalArgumentException("tabs.children must contain a page.")
+                }
+                for (index in 0 until children.length()) {
+                    requiredControlId(children.get(index))
+                }
+                val selected = requiredInt(control, "selectedIndex")
+                if (selected < 0 || selected >= children.length()) {
+                    throw IllegalArgumentException("tabs.selectedIndex is out of range.")
+                }
+                if (control.has("leading")) {
+                    val leading = control.optJSONArray("leading")
+                        ?: throw IllegalArgumentException("tabs.leading must be an array.")
+                    for (index in 0 until leading.length()) {
+                        requiredControlId(leading.get(index))
+                    }
                 }
             }
             "group" -> {
@@ -496,8 +564,10 @@ internal class UiConfiguration(
         if (!control.has("actions")) return
         val actions = control.getJSONObject("actions")
         val supportedEvents = when (requiredString(control, "type")) {
-            "button" -> setOf("click")
-            "comboBox", "checkbox", "radioGroup", "list" -> setOf("change")
+            "button", "group" -> setOf("click")
+            "comboBox", "checkbox", "radioGroup" -> setOf("change")
+            "list" -> setOf("change", "reorder", "context")
+            "tabs" -> setOf("change")
             "textField" -> setOf("input", "enter")
             "textArea", "slider" -> setOf("input")
             else -> emptySet()
@@ -698,7 +768,7 @@ internal class UiConfiguration(
 
     internal val buttonIconNames = setOf(
         "add", "apply", "assets", "back", "delete", "design", "down",
-        "edit", "embed", "import", "open", "preview", "save", "script", "settings", "up",
+        "edit", "embed", "forward", "import", "open", "preview", "save", "script", "settings", "up",
     )
 
     internal fun optionalString(objectValue: JSONObject, key: String): String =

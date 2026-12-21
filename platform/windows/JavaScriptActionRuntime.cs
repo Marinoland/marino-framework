@@ -11,13 +11,19 @@ public sealed class JavaScriptActionEvent(
     string targetId,
     string? text,
     string? value,
-    bool? checkedValue)
+    bool? checkedValue,
+    int from = -1,
+    int index = -1,
+    string place = "")
 {
     public string type { get; } = type;
     public string targetId { get; } = targetId;
     public string? text { get; } = text;
     public string? value { get; } = value;
     public bool? @checked { get; } = checkedValue;
+    public int from { get; } = from;
+    public int index { get; } = index;
+    public string place { get; } = place;
 }
 
 internal sealed class JavaScriptActionRuntime
@@ -37,7 +43,14 @@ internal sealed class JavaScriptActionRuntime
         this.scripts = scripts;
         engine = new Engine();
         api = new NativeApi(engine);
+        api.ReportFailure = ReportScriptFailure;
         engine.SetValue("dom", dom).SetValue("api", api);
+    }
+
+    private void ReportScriptFailure(string message)
+    {
+        if (dom.HasStatus) dom.SetStatus(message);
+        else api.messageBox(new JsString("Script"), new JsString(message));
     }
 
     internal void NotifyReady() => api.NotifyReady();
@@ -110,7 +123,7 @@ internal sealed class JavaScriptActionRuntime
         try
         {
             invoking = true;
-            engine.Invoke(CompileAction(function, file), eventData);
+            engine.Invoke(CompileAction(function), eventData);
             dom.EndAction();
             succeeded = true;
         }
@@ -143,17 +156,22 @@ internal sealed class JavaScriptActionRuntime
         }
     }
 
-    internal void Invoke(string controlId, string eventType)
+    internal bool Invoke(
+        string controlId,
+        string eventType,
+        int from = -1,
+        int index = -1,
+        string place = "")
     {
         if (invoking)
         {
-            return;
+            return false;
         }
         JsonElement definition = dom.Definition(controlId);
         if (!definition.TryGetProperty("actions", out JsonElement actions) ||
             !actions.TryGetProperty(eventType, out JsonElement action))
         {
-            return;
+            return false;
         }
         string function = UiDefinition.GetString(action, "function");
         LoadAction(function);
@@ -164,13 +182,18 @@ internal sealed class JavaScriptActionRuntime
             dom.GetValue(controlId),
             UiDefinition.GetString(definition, "type") == "checkbox"
                 ? dom.GetChecked(controlId)
-                : null);
+                : null,
+            from,
+            index,
+            place);
         bool succeeded = false;
+        bool accepted = false;
         dom.BeginAction();
         try
         {
             invoking = true;
-            engine.Invoke(CompileAction(function, file), eventData);
+            JsValue result = engine.Invoke(CompileAction(function), eventData);
+            accepted = result.IsBoolean() && result.AsBoolean();
             if (eventType == "click") dom.FinishClick(controlId);
             else dom.EndAction();
             succeeded = true;
@@ -202,6 +225,7 @@ internal sealed class JavaScriptActionRuntime
             invoking = false;
             if (!succeeded) dom.EndAction();
         }
+        return accepted;
     }
 
     internal bool DeliverKey(string key)

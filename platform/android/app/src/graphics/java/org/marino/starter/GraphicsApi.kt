@@ -27,9 +27,6 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
 import java.io.FileNotFoundException
-import org.json.JSONException
-import org.json.JSONObject
-import org.json.JSONTokener
 import org.mozilla.javascript.Context
 import org.mozilla.javascript.Function
 import org.mozilla.javascript.NativeArray
@@ -275,26 +272,6 @@ private fun box(): FloatArray {
     return data
 }
 
-private class SceneNode(
-    val id: String,
-    val mesh: Boolean,
-    var x: Double = 0.0,
-    var y: Double = 0.0,
-    var z: Double = 0.0,
-    var width: Double = 1.0,
-    var height: Double = 1.0,
-    var depth: Double = 1.0,
-    var rotation: Double = 0.0,
-    var rotationX: Double = 0.0,
-    var rotationY: Double = 0.0,
-    var rotationZ: Double = 0.0,
-    var anchorX: Double = 0.5,
-    var anchorY: Double = 0.5,
-    var circle: Boolean = false,
-    var color: FloatArray = floatArrayOf(1f, 1f, 1f, 1f),
-    var image: String = ""
-)
-
 private class CpuImage(val width: Int, val height: Int, val rgba: ByteBuffer)
 
 private object SpriteImages {
@@ -346,6 +323,7 @@ private object SpriteImages {
 class GraphicsApi(private val activity: MainActivity) : GraphicsHost {
     private lateinit var scope: Scriptable
     private val surfaces = HashMap<String, GraphicsSurface>()
+    private val scriptReports = HashSet<String>()
     private var reported = false
 
     fun attach(scope: Scriptable) {
@@ -353,7 +331,7 @@ class GraphicsApi(private val activity: MainActivity) : GraphicsHost {
     }
 
     override fun createView(controlId: String, background: Int, scene: String?): View {
-        val surface = GraphicsSurface(activity, this, background, scene)
+        val surface = GraphicsSurface(activity, this, controlId, background, scene)
         surfaces[controlId] = surface
         return surface
     }
@@ -392,111 +370,59 @@ class GraphicsApi(private val activity: MainActivity) : GraphicsHost {
                 .show()
         }
     }
+
+    internal fun reportScript(source: String, message: String) {
+        Log.e("marino", message)
+        if (!scriptReports.add(source)) return
+        val held = reported
+        reported = false
+        report(message)
+        reported = held
+    }
 }
 
 class GraphicsStage internal constructor(
     private val api: GraphicsApi,
-    private val surface: GraphicsSurface
+    private val surface: GraphicsSurface,
+    controlId: String,
+    scenePath: String?,
 ) {
-    private val nodes = HashMap<String, SceneNode>()
-    private val order = ArrayList<SceneNode>()
-    private var cameraX = 0.0
-    private var cameraY = 1.2
-    private var cameraZ = 3.4
-    private var targetX = 0.0
-    private var targetY = 0.0
-    private var targetZ = 0.0
-    private var fov = 45.0
+    private val world = GraphicsWorld(controlId)
+    private val sceneBase = if (scenePath.isNullOrEmpty()) "app.scene" else scenePath
+    private val behaviors = HashMap<String, Function>()
     private var frameHandler: Function? = null
     private var pointerHandler: Function? = null
+    private var primed = false
+    private var lastStepNanos = 0L
 
     fun sprite(description: Any?) {
         guard()
         val source = requireObject(description, "sprite")
-        val id = requireId(source)
-        if (nodes.containsKey(id)) {
-            throw IllegalArgumentException("A graphics object with id '$id' already exists.")
-        }
-        val node = SceneNode(
-            id = id,
-            mesh = false,
-            x = optionalNumber(source, "x") ?: 0.0,
-            y = optionalNumber(source, "y") ?: 0.0,
-            width = positive(optionalNumber(source, "width"), 32.0, "width"),
-            height = positive(optionalNumber(source, "height"), 32.0, "height"),
-            rotation = optionalNumber(source, "rotation") ?: 0.0,
-            anchorX = optionalNumber(source, "anchorX") ?: 0.5,
-            anchorY = optionalNumber(source, "anchorY") ?: 0.5,
-            circle = optionalBoolean(source, "circle") ?: false,
-            color = colorOf(source, "#ffffff"),
-            image = optionalImage(source) ?: ""
-        )
-        synchronized(surface.sceneLock) {
-            nodes[id] = node
-            order.add(node)
-        }
+        val spec = visualSpec("sprite", source)
+        synchronized(surface.sceneLock) { world.place(spec) }
         surface.requestRender()
     }
 
     fun mesh(description: Any?) {
         guard()
         val source = requireObject(description, "mesh")
-        val id = requireId(source)
-        if (nodes.containsKey(id)) {
-            throw IllegalArgumentException("A graphics object with id '$id' already exists.")
-        }
-        var shape = "box"
-        if (ScriptableObject.hasProperty(source, "shape")) {
-            val value = ScriptableObject.getProperty(source, "shape")
-            if (value != Scriptable.NOT_FOUND && value !is Undefined) {
-                shape = value as? String ?: ""
-            }
-        }
-        if (shape != "box") throw IllegalArgumentException("shape must be \"box\".")
-        val node = SceneNode(
-            id = id,
-            mesh = true,
-            x = optionalNumber(source, "x") ?: 0.0,
-            y = optionalNumber(source, "y") ?: 0.0,
-            z = optionalNumber(source, "z") ?: 0.0,
-            width = positive(optionalNumber(source, "width"), 1.0, "width"),
-            height = positive(optionalNumber(source, "height"), 1.0, "height"),
-            depth = positive(optionalNumber(source, "depth"), 1.0, "depth"),
-            rotationX = optionalNumber(source, "rotationX") ?: 0.0,
-            rotationY = optionalNumber(source, "rotationY") ?: 0.0,
-            rotationZ = optionalNumber(source, "rotationZ") ?: 0.0,
-            color = colorOf(source, "#ffffff")
-        )
-        synchronized(surface.sceneLock) {
-            nodes[id] = node
-            order.add(node)
-        }
+        val spec = visualSpec("mesh", source)
+        synchronized(surface.sceneLock) { world.place(spec) }
         surface.requestRender()
     }
 
     fun camera(description: Any?) {
         guard()
         val source = requireObject(description, "camera")
-        val x = optionalNumber(source, "x") ?: cameraX
-        val y = optionalNumber(source, "y") ?: cameraY
-        val z = optionalNumber(source, "z") ?: cameraZ
-        val nextTargetX = optionalNumber(source, "targetX") ?: targetX
-        val nextTargetY = optionalNumber(source, "targetY") ?: targetY
-        val nextTargetZ = optionalNumber(source, "targetZ") ?: targetZ
-        val nextFov = optionalNumber(source, "fov") ?: fov
-        if (!(nextFov > 0.0 && nextFov < 180.0)) {
-            throw IllegalArgumentException("fov must be between 0 and 180 degrees.")
+        val fields = LinkedHashMap<String, Any?>()
+        for (name in graphicsCameraKeys) {
+            if (present(source, name)) fields[name] = scriptValue(source, name)
         }
-        lookAt(x, y, z, nextTargetX, nextTargetY, nextTargetZ)
-        synchronized(surface.sceneLock) {
-            cameraX = x
-            cameraY = y
-            cameraZ = z
-            targetX = nextTargetX
-            targetY = nextTargetY
-            targetZ = nextTargetZ
-            fov = nextFov
+        val next = synchronized(surface.sceneLock) {
+            world.setCamera(fields)
+            world.cameras().first()
         }
+        lookAt(next.x, next.y, next.z, next.targetX, next.targetY, next.targetZ)
         surface.requestRender()
     }
 
@@ -506,33 +432,21 @@ class GraphicsStage internal constructor(
         if (name.isNullOrEmpty()) {
             throw IllegalArgumentException("set requires a graphics object id.")
         }
-        val node = nodes[name] ?: throw IllegalArgumentException("No graphics object with id '$name'.")
-        val source = requireObject(description, "set")
-        val image = if (node.mesh) null else optionalImage(source)
-        synchronized(surface.sceneLock) {
-            if (!node.mesh) {
-                optionalNumber(source, "x")?.let { node.x = it }
-                optionalNumber(source, "y")?.let { node.y = it }
-                optionalNumber(source, "rotation")?.let { node.rotation = it }
-                optionalNumber(source, "anchorX")?.let { node.anchorX = it }
-                optionalNumber(source, "anchorY")?.let { node.anchorY = it }
-                if (present(source, "width")) node.width = positive(optionalNumber(source, "width"), 0.0, "width")
-                if (present(source, "height")) node.height = positive(optionalNumber(source, "height"), 0.0, "height")
-                optionalBoolean(source, "circle")?.let { node.circle = it }
-                if (image != null) node.image = image
-            } else {
-                optionalNumber(source, "x")?.let { node.x = it }
-                optionalNumber(source, "y")?.let { node.y = it }
-                optionalNumber(source, "z")?.let { node.z = it }
-                optionalNumber(source, "rotationX")?.let { node.rotationX = it }
-                optionalNumber(source, "rotationY")?.let { node.rotationY = it }
-                optionalNumber(source, "rotationZ")?.let { node.rotationZ = it }
-                if (present(source, "width")) node.width = positive(optionalNumber(source, "width"), 0.0, "width")
-                if (present(source, "height")) node.height = positive(optionalNumber(source, "height"), 0.0, "height")
-                if (present(source, "depth")) node.depth = positive(optionalNumber(source, "depth"), 0.0, "depth")
-            }
-            if (present(source, "color")) node.color = colorOf(source, "")
+        if (!synchronized(surface.sceneLock) { world.exists(name) }) {
+            throw IllegalArgumentException("No graphics object with id '$name'.")
         }
+        val source = requireObject(description, "set")
+        val fields = LinkedHashMap<String, Any?>()
+        for (key in graphicsPoseKeys + graphicsSpriteKeys + graphicsMeshKeys) {
+            if (present(source, key) && !fields.containsKey(key)) fields[key] = scriptValue(source, key)
+        }
+        if (present(source, "image")) {
+            val image = jsString(fields["image"]) ?: throw IllegalArgumentException("image must be a string.")
+            fields["image"] = if (image.isEmpty()) "" else SpriteImages.load(image)
+        }
+        if (present(source, "parent")) fields["parent"] = scriptValue(source, "parent")
+        synchronized(surface.sceneLock) { world.setFields(name, fields) }
+        preloadImages()
         surface.requestRender()
     }
 
@@ -542,65 +456,91 @@ class GraphicsStage internal constructor(
         if (name.isNullOrEmpty()) {
             throw IllegalArgumentException("get requires a graphics object id.")
         }
-        val node = nodes[name] ?: throw IllegalArgumentException("No graphics object with id '$name'.")
-        val result = NativeObject()
-        result.parentScope = api.scope()
-        fun put(key: String, value: Any?) {
-            ScriptableObject.putProperty(result, key, value)
-        }
-        put("kind", if (node.mesh) "mesh" else "sprite")
-        put("x", node.x)
-        put("y", node.y)
-        put("z", node.z)
-        put("width", node.width)
-        put("height", node.height)
-        put("color", formatColor(node.color))
-        if (node.mesh) {
-            put("shape", "box")
-            put("depth", node.depth)
-            put("rotationX", node.rotationX)
-            put("rotationY", node.rotationY)
-            put("rotationZ", node.rotationZ)
-        } else {
-            put("rotation", node.rotation)
-            put("anchorX", node.anchorX)
-            put("anchorY", node.anchorY)
-            put("circle", node.circle)
-            put("image", node.image)
-        }
-        return result
+        val visual = synchronized(surface.sceneLock) { world.visual(name) }
+        return visualObject(visual)
     }
 
-    private fun formatColor(color: FloatArray): String {
-        fun channel(value: Float): String {
-            val byte = (value * 255f).roundToInt().coerceIn(0, 255)
-            return "%02x".format(byte)
+    fun node(id: Any?): Scriptable {
+        guard()
+        val name = id as? String
+        if (name.isNullOrEmpty()) {
+            throw IllegalArgumentException("node requires a graphics object id.")
         }
-        val hex = channel(color[0]) + channel(color[1]) + channel(color[2])
-        val alpha = channel(color[3])
-        return if (alpha == "ff") "#$hex" else "#$hex$alpha"
+        val view = synchronized(surface.sceneLock) { world.nodeView(name) }
+        return nodeObject(view)
+    }
+
+    fun instantiate(description: Any?): String {
+        guard()
+        val source = requireObject(description, "instantiate")
+        val map = linkedMap(scriptableToKotlin(source))
+        if (!map.containsKey("id") || map["id"] == "") {
+            map["id"] = synchronized(surface.sceneLock) { world.uniqueId() }
+        }
+        val loaded = loadScene(mapOf("objects" to listOf(map)), sceneBase) { path -> readResourceText(path) }
+        val created = loaded.placements[0].id
+        val before = synchronized(surface.sceneLock) { world.orderSnapshot().toSet() }
+        try {
+            synchronized(surface.sceneLock) {
+                world.place(loaded.placements[0])
+                world.drain { invokeCall(it) }
+            }
+            preloadImages()
+        } catch (error: RuntimeException) {
+            synchronized(surface.sceneLock) { discardFresh(before) }
+            refreshAnimation()
+            throw error
+        }
+        surface.requestRender()
+        refreshAnimation()
+        return created
+    }
+
+    fun setPause(paused: Any?) {
+        guard()
+        if (paused !is Boolean) throw IllegalArgumentException("setPause requires a boolean.")
+        synchronized(surface.sceneLock) { world.setPause(paused) }
+        if (paused) {
+            primed = false
+            surface.setAnimating(false)
+        } else {
+            refreshAnimation()
+        }
+    }
+
+    fun setTimeScale(scale: Any?) {
+        guard()
+        synchronized(surface.sceneLock) { world.setTimeScale(scale) }
+    }
+
+    fun time(): Double {
+        guard()
+        return synchronized(surface.sceneLock) { world.timeValue() }
     }
 
     fun remove(id: Any?) {
         guard()
         val name = if (id is String) id else Context.toString(id)
-        val node = if (id is String && name.isNotEmpty()) nodes.remove(name) else null
-        if (node == null) throw IllegalArgumentException("No graphics object with id '$name'.")
-        synchronized(surface.sceneLock) { order.remove(node) }
+        if (id !is String || name.isEmpty()) {
+            throw IllegalArgumentException("No graphics object with id '$name'.")
+        }
+        synchronized(surface.sceneLock) {
+            world.remove(name)
+            world.drain { invokeCall(it) }
+        }
         surface.requestRender()
+        refreshAnimation()
     }
 
     fun onFrame(handler: Any?) {
         guard()
         if (handler == null || handler is Undefined) {
             frameHandler = null
-            surface.setAnimating(false)
-            return
+        } else {
+            frameHandler = handler as? Function
+                ?: throw IllegalArgumentException("onFrame requires a function.")
         }
-        val function = handler as? Function
-            ?: throw IllegalArgumentException("onFrame requires a function.")
-        frameHandler = function
-        surface.setAnimating(true)
+        refreshAnimation()
     }
 
     fun onPointer(handler: Any?) {
@@ -613,22 +553,44 @@ class GraphicsStage internal constructor(
             ?: throw IllegalArgumentException("onPointer requires a function.")
     }
 
-    internal fun deliverFrame(time: Double, width: Int, height: Int) {
-        val handler = frameHandler ?: return
-        val context = enterJavaScript()
+    internal fun adopt(loaded: LoadedScene) {
+        val before = synchronized(surface.sceneLock) { world.orderSnapshot().toSet() }
         try {
-            val frame = context.newObject(api.scope())
-            frame.put("time", frame, time)
-            frame.put("width", frame, width)
-            frame.put("height", frame, height)
-            handler.call(context, api.scope(), api.scope(), arrayOf(frame))
-        } catch (exception: RhinoException) {
-            frameHandler = null
-            surface.setAnimating(false)
-            api.report(exception.message ?: "Script error")
-        } finally {
-            Context.exit()
+            synchronized(surface.sceneLock) {
+                for (placement in loaded.placements) world.place(placement)
+                world.drain { invokeCall(it) }
+                if (loaded.camera != null) world.setCamera(loaded.camera)
+            }
+            preloadImages()
+            refreshAnimation()
+            surface.requestRender()
+        } catch (error: RuntimeException) {
+            synchronized(surface.sceneLock) { discardFresh(before) }
+            refreshAnimation()
+            throw error
         }
+    }
+
+    internal fun deliverFrame(time: Double, width: Int, height: Int, nanos: Long) {
+        stepWorld(nanos)
+        val handler = frameHandler
+        val paused = synchronized(surface.sceneLock) { world.isPaused() }
+        if (handler != null && !paused) {
+            val context = enterJavaScript()
+            try {
+                val frame = context.newObject(api.scope())
+                frame.put("time", frame, time)
+                frame.put("width", frame, width)
+                frame.put("height", frame, height)
+                handler.call(context, api.scope(), api.scope(), arrayOf(frame))
+            } catch (exception: RhinoException) {
+                frameHandler = null
+                api.report(exception.message ?: "Script error")
+            } finally {
+                Context.exit()
+            }
+        }
+        refreshAnimation()
     }
 
     internal fun deliverPointer(type: String, x: Float, y: Float, pointerId: Int) {
@@ -649,26 +611,155 @@ class GraphicsStage internal constructor(
         }
     }
 
-    internal fun snapshot(): Array<DrawNode> {
-        synchronized(surface.sceneLock) {
-            return Array(order.size) { index ->
-                val node = order[index]
-                DrawNode(
-                    node.mesh, node.x.toFloat(), node.y.toFloat(), node.z.toFloat(),
-                    node.width.toFloat(), node.height.toFloat(), node.depth.toFloat(),
-                    node.rotation.toFloat(), node.rotationX.toFloat(), node.rotationY.toFloat(),
-                    node.rotationZ.toFloat(), node.anchorX.toFloat(), node.anchorY.toFloat(),
-                    node.circle, node.color.copyOf(), node.image
-                )
+    internal fun snapshot(): Array<DrawNode> = synchronized(surface.sceneLock) {
+        val visuals = world.visuals()
+        Array(visuals.size) { index ->
+            val visual = visuals[index]
+            val image = if (visual.kind != "sprite" || visual.image.isEmpty()) {
+                ""
+            } else {
+                try {
+                    EmbeddedResources.normalize(visual.image)
+                } catch (error: IllegalArgumentException) {
+                    ""
+                }
             }
+            DrawNode(
+                visual.kind == "mesh",
+                visual.x.toFloat(), visual.y.toFloat(), visual.z.toFloat(),
+                visual.width.toFloat(), visual.height.toFloat(), visual.depth.toFloat(),
+                visual.rotation.toFloat(), visual.rotationX.toFloat(), visual.rotationY.toFloat(),
+                visual.rotationZ.toFloat(), visual.anchorX.toFloat(), visual.anchorY.toFloat(),
+                visual.circle, colorFloats(visual.color), image,
+            )
         }
     }
 
     internal fun cameraSnapshot(): FloatArray = synchronized(surface.sceneLock) {
-        floatArrayOf(
-            cameraX.toFloat(), cameraY.toFloat(), cameraZ.toFloat(),
-            targetX.toFloat(), targetY.toFloat(), targetZ.toFloat(), fov.toFloat()
-        )
+        val camera = world.cameras().firstOrNull()
+        if (camera == null) {
+            floatArrayOf(0f, 1.2f, 3.4f, 0f, 0f, 0f, 45f)
+        } else {
+            floatArrayOf(
+                camera.x.toFloat(), camera.y.toFloat(), camera.z.toFloat(),
+                camera.targetX.toFloat(), camera.targetY.toFloat(), camera.targetZ.toFloat(),
+                camera.fov.toFloat(),
+            )
+        }
+    }
+
+    private fun stepWorld(nanos: Long) {
+        synchronized(surface.sceneLock) {
+            if (world.isPaused()) return
+            val dt = if (!primed) 0.0 else (nanos - lastStepNanos) / 1_000_000_000.0
+            primed = true
+            lastStepNanos = nanos
+            world.beginFrame(if (dt < 0.0) 0.0 else dt)
+            world.drain { invokeCall(it) }
+            world.queuePhase("update")
+            world.drain { invokeCall(it) }
+            world.queuePhase("lateUpdate")
+            world.drain { invokeCall(it) }
+        }
+    }
+
+    private fun refreshAnimation() {
+        val run = synchronized(surface.sceneLock) {
+            !world.isPaused() && (frameHandler != null || world.hasMotion())
+        }
+        if (!run) primed = false
+        surface.setAnimating(run)
+    }
+
+    private fun preloadImages() {
+        val paths = synchronized(surface.sceneLock) {
+            world.visuals().mapNotNull { visual ->
+                if (visual.kind == "sprite" && visual.image.isNotEmpty()) visual.image else null
+            }
+        }
+        for (path in paths) SpriteImages.load(path)
+    }
+
+    private fun discardFresh(before: Set<String>) {
+        for (id in world.orderSnapshot()) {
+            if (!before.contains(id)) world.discard(id)
+        }
+    }
+
+    private fun invokeCall(call: ScriptCall) {
+        if (call.source.isEmpty()) return
+        val cached = behaviors[call.source]
+        val handler = if (cached != null) {
+            cached
+        } else {
+            val compiled = try {
+                compileAction(call.source)
+            } catch (exception: RuntimeException) {
+                api.reportScript(call.source, "JavaScript action failed: ${exception.message ?: "Script error"}")
+                return
+            }
+            behaviors[call.source] = compiled
+            compiled
+        }
+        val context = enterJavaScript()
+        try {
+            handler.call(context, api.scope(), api.scope(), arrayOf(eventObject(context, call)))
+        } catch (exception: RhinoException) {
+            api.reportScript(call.source, "JavaScript action failed: ${exception.message ?: "Script error"}")
+        } finally {
+            Context.exit()
+        }
+    }
+
+    private fun compileAction(source: String): Function {
+        val context = enterJavaScript()
+        try {
+            val wrapper = "(function(event) {\n$source\n})"
+            return context.evaluateString(api.scope(), wrapper, "<action>", 1, null) as? Function
+                ?: throw IllegalArgumentException("Action script is not valid JavaScript.")
+        } finally {
+            Context.exit()
+        }
+    }
+
+    private fun eventObject(context: Context, call: ScriptCall): Scriptable {
+        val event = context.newObject(api.scope())
+        ScriptableObject.putProperty(event, "type", call.type)
+        ScriptableObject.putProperty(event, "targetId", call.targetId)
+        ScriptableObject.putProperty(event, "view", call.view)
+        ScriptableObject.putProperty(event, "time", call.time)
+        ScriptableObject.putProperty(event, "dt", call.dt)
+        ScriptableObject.putProperty(event, "text", "")
+        ScriptableObject.putProperty(event, "value", null)
+        ScriptableObject.putProperty(event, "checked", null)
+        ScriptableObject.putProperty(event, "from", -1)
+        ScriptableObject.putProperty(event, "index", -1)
+        ScriptableObject.putProperty(event, "place", "")
+        return event
+    }
+
+    private fun visualSpec(kind: String, source: Scriptable): Placement {
+        val id = requireId(source)
+        val fields = LinkedHashMap<String, Any?>()
+        fields["type"] = kind
+        val names = if (kind == "sprite") graphicsSpriteKeys else graphicsMeshKeys
+        for (name in names) {
+            if (present(source, name)) fields[name] = scriptValue(source, name)
+        }
+        if (fields.containsKey("image")) {
+            val image = jsString(fields["image"]) ?: throw IllegalArgumentException("image must be a string.")
+            fields["image"] = if (image.isEmpty()) "" else SpriteImages.load(image)
+        }
+        val poseFields = LinkedHashMap<String, Any?>()
+        for (name in graphicsPoseKeys) {
+            if (present(source, name)) poseFields[name] = scriptValue(source, name)
+        }
+        var parent = ""
+        if (present(source, "parent")) {
+            parent = jsString(ScriptableObject.getProperty(source, "parent"))
+                ?: throw IllegalArgumentException("parent must be a string.")
+        }
+        return Placement(id, parent, poseFromFields(poseFields), listOf(compileComponent(fields)), emptyList())
     }
 
     private fun guard() {
@@ -683,12 +774,10 @@ class GraphicsStage internal constructor(
     }
 
     private fun requireId(source: Scriptable): String {
-        val value = if (ScriptableObject.hasProperty(source, "id")) {
-            ScriptableObject.getProperty(source, "id")
-        } else {
-            null
+        if (!ScriptableObject.hasProperty(source, "id")) {
+            throw IllegalArgumentException("A graphics object requires a non-empty id.")
         }
-        val id = value as? String
+        val id = jsString(ScriptableObject.getProperty(source, "id"))
         if (id.isNullOrEmpty()) {
             throw IllegalArgumentException("A graphics object requires a non-empty id.")
         }
@@ -701,215 +790,202 @@ class GraphicsStage internal constructor(
         return value != Scriptable.NOT_FOUND && value !is Undefined
     }
 
-    private fun optionalNumber(source: Scriptable, name: String): Double? {
-        if (!present(source, name)) return null
-        val value = ScriptableObject.getProperty(source, name)
-        val number = value as? Number ?: throw IllegalArgumentException("$name must be a finite number.")
-        val result = number.toDouble()
-        if (!result.isFinite()) throw IllegalArgumentException("$name must be a finite number.")
+    private fun scriptValue(source: Scriptable, name: String): Any? =
+        scriptableToKotlin(ScriptableObject.getProperty(source, name))
+
+    private fun visualObject(visual: Visual): Scriptable {
+        val result = newObject()
+        put(result, "kind", visual.kind)
+        put(result, "x", visual.x)
+        put(result, "y", visual.y)
+        put(result, "z", visual.z)
+        put(result, "width", visual.width)
+        put(result, "height", visual.height)
+        put(result, "color", visual.color)
+        if (visual.kind == "mesh") {
+            put(result, "shape", visual.shape)
+            put(result, "depth", visual.depth)
+            put(result, "rotationX", visual.rotationX)
+            put(result, "rotationY", visual.rotationY)
+            put(result, "rotationZ", visual.rotationZ)
+        } else {
+            put(result, "rotation", visual.rotation)
+            put(result, "anchorX", visual.anchorX)
+            put(result, "anchorY", visual.anchorY)
+            put(result, "circle", visual.circle)
+            put(result, "image", visual.image)
+        }
         return result
     }
 
-    private fun optionalImage(source: Scriptable): String? {
-        if (!present(source, "image")) return null
-        val value = ScriptableObject.getProperty(source, "image")
-        val text = value as? String ?: throw IllegalArgumentException("image must be a string.")
-        if (text.isEmpty()) return ""
-        return SpriteImages.load(text)
+    private fun nodeObject(view: NodeView): Scriptable {
+        val result = newObject()
+        put(result, "id", view.id)
+        put(result, "parent", view.parent)
+        put(result, "children", stringArray(view.children))
+        put(result, "x", view.pose.x)
+        put(result, "y", view.pose.y)
+        put(result, "z", view.pose.z)
+        put(result, "rotation", view.pose.rotation)
+        put(result, "rotationX", view.pose.rotationX)
+        put(result, "rotationY", view.pose.rotationY)
+        put(result, "rotationZ", view.pose.rotationZ)
+        put(result, "scaleX", view.pose.scaleX)
+        put(result, "scaleY", view.pose.scaleY)
+        put(result, "scaleZ", view.pose.scaleZ)
+        put(result, "worldX", view.world.x)
+        put(result, "worldY", view.world.y)
+        put(result, "worldZ", view.world.z)
+        put(result, "worldRotation", view.world.rotation)
+        put(result, "worldRotationX", view.world.rotationX)
+        put(result, "worldRotationY", view.world.rotationY)
+        put(result, "worldRotationZ", view.world.rotationZ)
+        put(result, "worldScaleX", view.world.scaleX)
+        put(result, "worldScaleY", view.world.scaleY)
+        put(result, "worldScaleZ", view.world.scaleZ)
+        val components = arrayOfNulls<Any>(view.components.size)
+        view.components.forEachIndexed { index, component -> components[index] = componentObject(component) }
+        put(result, "components", NativeArray(components))
+        return result
     }
 
-    private fun optionalBoolean(source: Scriptable, name: String): Boolean? {
-        if (!present(source, name)) return null
-        val value = ScriptableObject.getProperty(source, name)
-        return value as? Boolean ?: throw IllegalArgumentException("$name must be a boolean.")
-    }
-
-    private fun positive(value: Double?, fallback: Double, name: String): Double {
-        val number = value ?: fallback
-        if (!(number > 0.0)) throw IllegalArgumentException("$name must be greater than 0.")
-        return number
-    }
-
-    private fun colorOf(source: Scriptable, fallback: String): FloatArray {
-        val text = if (present(source, "color")) {
-            val value = ScriptableObject.getProperty(source, "color")
-            value as? String ?: ""
-        } else {
-            fallback
+    private fun componentObject(component: WorldComponent): Scriptable {
+        val result = newObject()
+        put(result, "type", component.type)
+        when (component.type) {
+            "sprite" -> {
+                put(result, "width", component.width)
+                put(result, "height", component.height)
+                put(result, "anchorX", component.anchorX)
+                put(result, "anchorY", component.anchorY)
+                put(result, "circle", component.circle)
+                put(result, "color", component.color)
+                put(result, "image", component.image)
+            }
+            "mesh" -> {
+                put(result, "shape", component.shape)
+                put(result, "width", component.width)
+                put(result, "height", component.height)
+                put(result, "depth", component.depth)
+                put(result, "color", component.color)
+            }
+            "camera" -> {
+                put(result, "targetX", component.targetX)
+                put(result, "targetY", component.targetY)
+                put(result, "targetZ", component.targetZ)
+                put(result, "fov", component.fov)
+            }
+            "script" -> {
+                if (component.awake != null) put(result, "awake", component.awake)
+                if (component.start != null) put(result, "start", component.start)
+                if (component.update != null) put(result, "update", component.update)
+                if (component.lateUpdate != null) put(result, "lateUpdate", component.lateUpdate)
+                if (component.onDestroy != null) put(result, "onDestroy", component.onDestroy)
+            }
         }
-        if (!Regex("^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$").matches(text)) {
-            throw IllegalArgumentException("color must be #RRGGBB or #RRGGBBAA.")
+        return result
+    }
+
+    private fun newObject(): NativeObject {
+        val result = NativeObject()
+        result.parentScope = api.scope()
+        return result
+    }
+
+    private fun put(result: Scriptable, key: String, value: Any?) {
+        ScriptableObject.putProperty(result, key, value)
+    }
+
+    private fun stringArray(values: List<String>): NativeArray {
+        val items = arrayOfNulls<Any>(values.size)
+        values.forEachIndexed { index, value -> items[index] = value }
+        return NativeArray(items)
+    }
+
+    private fun scriptableToKotlin(value: Any?): Any? {
+        if (value == null || value is Undefined || value === Scriptable.NOT_FOUND) return null
+        if (value is Boolean) return value
+        if (value is Number) return value.toDouble()
+        val text = jsString(value)
+        if (text != null) {
+            val typeName = value.javaClass.name
+            if (value is String ||
+                typeName == "org.mozilla.javascript.NativeString" ||
+                typeName == "org.mozilla.javascript.ConsString"
+            ) {
+                return text
+            }
         }
-        val red = text.substring(1, 3).toInt(16) / 255f
-        val green = text.substring(3, 5).toInt(16) / 255f
-        val blue = text.substring(5, 7).toInt(16) / 255f
-        val alpha = if (text.length == 9) text.substring(7, 9).toInt(16) / 255f else 1f
-        return floatArrayOf(red, green, blue, alpha)
+        if (value is NativeArray) {
+            val list = ArrayList<Any?>()
+            val length = value.getLength().toInt()
+            for (index in 0 until length) {
+                val item = value.get(index, value)
+                list.add(scriptableToKotlin(item))
+            }
+            return list
+        }
+        if (value is Scriptable && value !is Function) {
+            val map = LinkedHashMap<String, Any?>()
+            for (id in value.getIds()) {
+                val key = id as? String ?: continue
+                val prop = value.get(key, value)
+                if (prop === Scriptable.NOT_FOUND || prop is Undefined) continue
+                map[key] = scriptableToKotlin(prop)
+            }
+            return map
+        }
+        return value
+    }
+
+    private fun linkedMap(value: Any?): LinkedHashMap<String, Any?> {
+        val source = value as? Map<*, *> ?: throw IllegalArgumentException("instantiate requires an object.")
+        val map = LinkedHashMap<String, Any?>()
+        for ((key, item) in source) {
+            if (key is String) map[key] = item
+        }
+        return map
     }
 }
 
-internal class DrawNode(
-    val mesh: Boolean,
-    val x: Float,
-    val y: Float,
-    val z: Float,
-    val width: Float,
-    val height: Float,
-    val depth: Float,
-    val rotation: Float,
-    val rotationX: Float,
-    val rotationY: Float,
-    val rotationZ: Float,
-    val anchorX: Float,
-    val anchorY: Float,
-    val circle: Boolean,
-    val color: FloatArray,
-    val image: String
-)
+private fun colorFloats(text: String): FloatArray {
+    val hex = text.removePrefix("#")
+    val red = hex.substring(0, 2).toInt(16) / 255f
+    val green = hex.substring(2, 4).toInt(16) / 255f
+    val blue = hex.substring(4, 6).toInt(16) / 255f
+    val alpha = if (hex.length >= 8) hex.substring(6, 8).toInt(16) / 255f else 1f
+    return floatArrayOf(red, green, blue, alpha)
+}
+
+private fun readResourceText(path: String): String = try {
+    EmbeddedResources.readText(path)
+} catch (error: FileNotFoundException) {
+    throw IllegalArgumentException(error.message)
+}
 
 private object SceneFiles {
-    private val componentFields = listOf(
-        "shape", "x", "y", "z", "width", "height", "depth", "rotation",
-        "rotationX", "rotationY", "rotationZ", "anchorX", "anchorY", "color", "circle", "image"
-    )
-    private val instanceFields = listOf(
-        "x", "y", "z", "rotation", "rotationX", "rotationY", "rotationZ",
-        "width", "height", "depth", "color", "circle", "image"
-    )
-    private val cameraFields = listOf("x", "y", "z", "targetX", "targetY", "targetZ", "fov")
-
-    fun apply(stage: GraphicsStage, api: GraphicsApi, scenePath: String) {
-        val root = parseObject(readText(scenePath), "Scene", scenePath)
-        val created = ArrayList<String>()
-        try {
-            if (root.has("objects")) {
-                val objects = root.optJSONArray("objects")
-                    ?: throw IllegalArgumentException("Scene objects must be an array.")
-                val seen = HashSet<String>()
-                for (index in 0 until objects.length()) {
-                    val instance = objects.optJSONObject(index)
-                        ?: throw IllegalArgumentException("A scene object must be an object.")
-                    val id = requiredText(instance, "id", "A scene object requires a non-empty id.")
-                    if (!seen.add(id)) {
-                        throw IllegalArgumentException("A graphics object with id '$id' already exists.")
-                    }
-                    val component = requiredText(instance, "component", "Scene object '$id' requires a component.")
-                    val componentPath = resolve(scenePath, component)
-                    val source = parseObject(readText(componentPath), "Component", componentPath)
-                    val description = merge(api, source, instance, id, componentPath)
-                    val kind = ScriptableObject.getProperty(description, "kind") as? String
-                    if (kind == "sprite") stage.sprite(description) else stage.mesh(description)
-                    created.add(id)
-                }
-            }
-            if (root.has("camera")) {
-                val camera = root.optJSONObject("camera")
-                    ?: throw IllegalArgumentException("Scene camera must be an object.")
-                stage.camera(scriptObject(api, camera, cameraFields))
-            }
-        } catch (error: RuntimeException) {
-            for (id in created) stage.remove(id)
-            throw error
-        }
-    }
-
-    private fun merge(
-        api: GraphicsApi,
-        component: JSONObject,
-        instance: JSONObject,
-        id: String,
-        componentPath: String
-    ): NativeObject {
-        val kind = if (component.has("kind")) component.opt("kind") as? String else null
-        if (kind != "sprite" && kind != "mesh") {
-            throw IllegalArgumentException("Component '$componentPath' kind must be \"sprite\" or \"mesh\".")
-        }
-        val description = NativeObject()
-        description.parentScope = api.scope()
-        ScriptableObject.putProperty(description, "kind", kind)
-        ScriptableObject.putProperty(description, "id", id)
-        copyOnto(component, description, componentFields)
-        copyOnto(instance, description, instanceFields)
-        return description
-    }
-
-    private fun scriptObject(api: GraphicsApi, source: JSONObject, names: List<String>): NativeObject {
-        val description = NativeObject()
-        description.parentScope = api.scope()
-        copyOnto(source, description, names)
-        return description
-    }
-
-    private fun copyOnto(source: JSONObject, target: NativeObject, names: List<String>) {
-        for (name in names) {
-            if (!source.has(name) || source.isNull(name)) continue
-            val value = source.get(name)
-            when (name) {
-                "color", "image", "shape" -> {
-                    val text = value as? String ?: throw IllegalArgumentException(
-                        if (name == "color") "color must be #RRGGBB or #RRGGBBAA." else "$name must be a string."
-                    )
-                    ScriptableObject.putProperty(target, name, text)
-                }
-                "circle" -> {
-                    val flag = value as? Boolean
-                        ?: throw IllegalArgumentException("circle must be a boolean.")
-                    ScriptableObject.putProperty(target, name, flag)
-                }
-                else -> {
-                    val number = (value as? Number)?.toDouble()
-                    if (number == null || !number.isFinite()) {
-                        throw IllegalArgumentException("$name must be a finite number.")
-                    }
-                    ScriptableObject.putProperty(target, name, number)
-                }
-            }
-        }
-    }
-
-    private fun requiredText(source: JSONObject, name: String, message: String): String {
-        val text = if (source.has(name)) source.opt(name) as? String else null
-        if (text.isNullOrEmpty()) throw IllegalArgumentException(message)
-        return text
-    }
-
-    private fun readText(path: String): String {
-        try {
-            return EmbeddedResources.readText(path)
-        } catch (error: FileNotFoundException) {
-            throw IllegalArgumentException(error.message)
-        }
-    }
-
-    private fun resolve(scenePath: String, component: String): String = EmbeddedResources.resolve(scenePath, component)
-
-    private fun parseObject(text: String, label: String, path: String): JSONObject {
-        try {
-            val value = JSONTokener(text).nextValue()
-            return value as? JSONObject
-                ?: throw IllegalArgumentException("$label file '$path' must be an object.")
-        } catch (error: JSONException) {
-            throw IllegalArgumentException("$label file '$path' is not valid JSON.")
-        } catch (error: IllegalArgumentException) {
-            throw error
-        }
+    fun apply(stage: GraphicsStage, scenePath: String) {
+        val document = parseGraphicsDocument(readResourceText(scenePath), "Scene", scenePath)
+        val loaded = loadScene(document, scenePath) { path -> readResourceText(path) }
+        stage.adopt(loaded)
     }
 }
 
 internal class GraphicsSurface(
     private val activity: MainActivity,
     private val api: GraphicsApi,
+    controlId: String,
     background: Int,
     private val scenePath: String?
 ) : TextureView(activity), TextureView.SurfaceTextureListener {
     val sceneLock = Any()
-    val stage = GraphicsStage(api, this)
+    val stage = GraphicsStage(api, this, controlId, scenePath)
     private var sceneLoaded = scenePath.isNullOrEmpty()
 
     fun ensureScene() {
         if (sceneLoaded) return
         val path = scenePath ?: return
-        SceneFiles.apply(stage, api, path)
+        SceneFiles.apply(stage, path)
         sceneLoaded = true
     }
     @Volatile var failed = false
@@ -926,6 +1002,7 @@ internal class GraphicsSurface(
     private var destroyed = false
     private var renderRequested = false
     private var animating = false
+    private var inFrame = false
     private var textureSurface: SurfaceTexture? = null
     private var releaseLatch: CountDownLatch? = null
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
@@ -968,8 +1045,9 @@ internal class GraphicsSurface(
     }
 
     fun setAnimating(value: Boolean) {
+        val was = animating
         animating = value
-        if (value) {
+        if (value && !was && !inFrame) {
             Choreographer.getInstance().postFrameCallback(frameCallback)
         }
     }
@@ -1046,12 +1124,27 @@ internal class GraphicsSurface(
         val density = resources.displayMetrics.density.coerceAtLeast(0.01f)
         val layoutWidth = (width / density).roundToInt()
         val layoutHeight = (height / density).roundToInt()
-        if (layoutWidth >= 1 && layoutHeight >= 1) {
-            stage.deliverFrame((nanos - startNanos) / 1_000_000_000.0, layoutWidth, layoutHeight)
-        }
-        requestRender()
-        if (animating && running && !failed) {
-            Choreographer.getInstance().postFrameCallback(frameCallback)
+        inFrame = true
+        try {
+            if (layoutWidth >= 1 && layoutHeight >= 1) {
+                try {
+                    stage.deliverFrame(
+                        (nanos - startNanos) / 1_000_000_000.0,
+                        layoutWidth,
+                        layoutHeight,
+                        nanos,
+                    )
+                } catch (error: RuntimeException) {
+                    setAnimating(false)
+                    api.report(error.message ?: "Script error")
+                }
+            }
+        } finally {
+            inFrame = false
+            requestRender()
+            if (animating && running && !failed) {
+                Choreographer.getInstance().postFrameCallback(frameCallback)
+            }
         }
     }
 

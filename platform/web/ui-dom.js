@@ -1,4 +1,6 @@
-import { clampStatus, syncPasswordToggle } from "./control-renderer.js";
+import { applyAspectFit, clampStatus, fillReorderList, moveDragSource, paintButtonIcon, paintGroupIcon, selectedReorderIndex, setReorderDropMark, syncPasswordToggle } from "./control-renderer.js";
+import { clampSelection, replaceContextItems } from "./host-model.js";
+import { buttonIconNames, iconNameMessage } from "./ui-config.js";
 import { configureJavascriptIndent } from "./javascript-highlight.js";
 
 function valueControl(element) {
@@ -170,6 +172,27 @@ export class UiDom {
     this.mutatedText = new Set();
     this.actionOpen = false;
     this.menuGroups = new Map();
+    this.menuCommands = new Map();
+    this.viKeys = false;
+    this.plainKeyIds = new Set();
+  }
+
+  registerMenuCommand(text, button) {
+    let items = this.menuCommands.get(text);
+    if (!items) {
+      items = [];
+      this.menuCommands.set(text, items);
+    }
+    items.push(button);
+  }
+
+  setMenuEnabled(text, enabled) {
+    if (typeof text !== "string" || typeof enabled !== "boolean") {
+      throw new Error("setMenuEnabled requires item text and a boolean.");
+    }
+    const items = this.menuCommands.get(text);
+    if (!items) return;
+    for (const button of items) button.disabled = !enabled;
   }
 
   registerMenuItem(group, text, button) {
@@ -373,6 +396,113 @@ export class UiDom {
     input.scrollLeft = left;
   }
 
+  getSelection(id) {
+    const definition = this.definition(id);
+    if (definition.type !== "textArea" && definition.type !== "textField") {
+      throw new Error(`Control '${id}' does not expose a selection.`);
+    }
+    const input = valueControl(this.element(id));
+    if (!input || typeof input.selectionStart !== "number" || typeof input.selectionEnd !== "number") {
+      throw new Error(`Control '${id}' does not expose a selection.`);
+    }
+    if (input.selectionStart === input.selectionEnd) return "";
+    const start = Math.min(input.selectionStart, input.selectionEnd);
+    const end = Math.max(input.selectionStart, input.selectionEnd);
+    return String(input.value ?? "").slice(start, end);
+  }
+
+  selectionRange(id) {
+    const definition = this.definition(id);
+    if (definition.type !== "textArea" && definition.type !== "textField") {
+      throw new Error(`Control '${id}' does not expose a selection.`);
+    }
+    const input = valueControl(this.element(id));
+    if (!input || typeof input.selectionStart !== "number" || typeof input.selectionEnd !== "number") {
+      throw new Error(`Control '${id}' does not expose a selection.`);
+    }
+    return `${input.selectionStart} ${input.selectionEnd}`;
+  }
+
+  editorPage(id) {
+    const definition = this.definition(id);
+    if (definition.type !== "textArea" && definition.type !== "textField") {
+      throw new Error(`Control '${id}' does not expose a selection.`);
+    }
+    const input = valueControl(this.element(id));
+    if (!input) {
+      throw new Error(`Control '${id}' does not expose a selection.`);
+    }
+    if (input.tagName !== "TEXTAREA") return 1;
+    const style = getComputedStyle(input);
+    const fontSize = parseFloat(style.fontSize);
+    let lineHeight = parseFloat(style.lineHeight);
+    const pixel = typeof style.lineHeight === "string" && style.lineHeight.endsWith("px") &&
+      Number.isFinite(lineHeight) && lineHeight > 0;
+    if (!pixel) {
+      lineHeight = (Number.isFinite(fontSize) ? fontSize : 16) * 1.2;
+    }
+    const lines = Math.floor((input.clientHeight || 0) / lineHeight);
+    return lines < 1 ? 1 : lines;
+  }
+
+  setViKeys(enabled) {
+    if (typeof enabled !== "boolean") {
+      throw new Error("setViKeys requires a boolean.");
+    }
+    this.viKeys = enabled;
+  }
+
+  setPlainKeys(id, enabled) {
+    const type = this.definition(id).type;
+    if (type !== "textField" && type !== "textArea") {
+      throw new Error(`Control '${id}' does not accept plain keys.`);
+    }
+    if (typeof enabled !== "boolean") {
+      throw new Error("setPlainKeys requires a boolean.");
+    }
+    if (enabled) this.plainKeyIds.add(id);
+    else this.plainKeyIds.delete(id);
+  }
+
+  hasPlainKeys(id) {
+    return this.plainKeyIds.has(id);
+  }
+
+  setSelection(id, start, end) {
+    const definition = this.definition(id);
+    if (definition.type !== "textArea" && definition.type !== "textField") {
+      throw new Error(`Control '${id}' does not expose a selection.`);
+    }
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < 0) {
+      throw new Error("Selection indexes must be zero or greater.");
+    }
+    const input = valueControl(this.element(id));
+    if (!input || typeof input.setSelectionRange !== "function") {
+      throw new Error(`Control '${id}' does not expose a selection.`);
+    }
+    const length = String(input.value ?? "").length;
+    const range = clampSelection(length, start, end);
+    const from = range.start;
+    const to = range.end;
+    input.focus();
+    input.setSelectionRange(from, to);
+    if (input.tagName === "TEXTAREA") {
+      const style = getComputedStyle(input);
+      let lineHeight = parseFloat(style.lineHeight);
+      if (!Number.isFinite(lineHeight) || lineHeight <= 0) {
+        const fontSize = parseFloat(style.fontSize);
+        lineHeight = (Number.isFinite(fontSize) ? fontSize : 16) * 1.2;
+      }
+      const line = String(input.value).slice(0, from).split("\n").length - 1;
+      const view = input.clientHeight || 0;
+      const lineTop = line * lineHeight;
+      const visibleTop = input.scrollTop || 0;
+      if (lineTop < visibleTop || lineTop + lineHeight > visibleTop + view) {
+        input.scrollTop = Math.max(0, Math.round(lineTop - view / 3));
+      }
+    }
+  }
+
   beginAction() {
     this.mutatedText.clear();
     this.actionOpen = true;
@@ -396,6 +526,30 @@ export class UiDom {
     const button = element.matches("button") ? element : element.querySelector("button");
     if (!button || button.classList.contains("icon-button")) return;
     button.textContent = definition.clickedText;
+  }
+
+  setIcon(id, name) {
+    if (typeof name !== "string") {
+      throw new Error("setIcon requires a control id and an icon name.");
+    }
+    const definition = this.definition(id);
+    if (definition.type === "button") {
+      const button = this.element(id).matches("button")
+        ? this.element(id)
+        : this.element(id).querySelector("button");
+      if (!button || !paintButtonIcon(button, name)) {
+        throw new Error(iconNameMessage);
+      }
+      definition.icon = name;
+      return;
+    }
+    if (definition.type !== "group") {
+      throw new Error(`Control '${id}' does not display an icon.`);
+    }
+    if (name !== "" && !buttonIconNames.has(name)) {
+      throw new Error(iconNameMessage);
+    }
+    paintGroupIcon(this.element(id), name);
   }
 
   setBackground(id, color) {
@@ -456,6 +610,19 @@ export class UiDom {
     configureJavascriptIndent(useTabs, count);
   }
 
+  setHighlight(id, language) {
+    if (language !== "javascript" && language !== "text") {
+      throw new Error('setHighlight language must be "javascript" or "text".');
+    }
+    const definition = this.definition(id);
+    const input = valueControl(this.element(id));
+    if (definition.type !== "textArea" || !input || typeof input.refreshHighlight !== "function") {
+      throw new Error(`Highlight is not supported by control '${id}'.`);
+    }
+    input.highlightLanguage = language;
+    input.refreshHighlight();
+  }
+
   setVisible(id, visible) {
     if (typeof visible !== "boolean") {
       throw new Error("visible must be a boolean.");
@@ -471,6 +638,7 @@ export class UiDom {
       return;
     }
     element.hidden = !visible;
+    applyAspectFit();
   }
 
   getChecked(id) {
@@ -513,6 +681,11 @@ export class UiDom {
     }
   }
 
+  setTitle(text) {
+    const single = String(text ?? "").replace(/[\n\r\t]/g, " ");
+    document.title = single;
+  }
+
   addPanel(id) {
     const definition = this.definition(id);
     if (definition.type !== "panel") {
@@ -549,8 +722,9 @@ export class UiDom {
     if (definition.type !== "list" && definition.type !== "comboBox") {
       throw new Error(`Control '${id}' does not expose options.`);
     }
+    const reorder = this.element(id).querySelector(".reorder-list");
     const select = this.element(id).querySelector("select");
-    if (!select) {
+    if (!select && !reorder) {
       throw new Error(`Control '${id}' does not expose options.`);
     }
     const indexProvided = arguments.length >= 3 && selectedIndex !== undefined;
@@ -570,27 +744,101 @@ export class UiDom {
     }
     this.updating = true;
     try {
-      select.replaceChildren(...options.map((option) => {
-        const element = document.createElement("option");
-        element.textContent = option;
-        element.style.color = select.style.color;
-        element.style.backgroundColor = select.style.backgroundColor;
-        return element;
-      }));
-      if (definition.type === "list") {
-        select.size = Math.max(options.length, 2);
+      if (reorder) {
+        fillReorderList(reorder, options, index);
+      } else {
+        select.replaceChildren(...options.map((option) => {
+          const element = document.createElement("option");
+          element.textContent = option;
+          element.style.color = select.style.color;
+          element.style.backgroundColor = select.style.backgroundColor;
+          return element;
+        }));
+        if (definition.type === "list") {
+          select.size = Math.max(options.length, 2);
+        }
+        select.selectedIndex = index;
       }
-      select.selectedIndex = index;
     } finally {
       this.updating = false;
     }
   }
 
+  setDropMark(id, index, place) {
+    const definition = this.definition(id);
+    if (definition.type !== "list") {
+      throw new Error(`Control '${id}' is not a list.`);
+    }
+    const list = this.element(id).querySelector(".reorder-list");
+    if (!list) {
+      throw new Error(`Control '${id}' does not expose a drop mark.`);
+    }
+    const mark = Number(index);
+    const where = place == null ? "" : String(place);
+    if (!Number.isInteger(mark)) {
+      throw new Error("setDropMark requires a list, an index, and a place.");
+    }
+    setReorderDropMark(list, mark, where);
+  }
+
+  contextTarget(id) {
+    const root = this.element(id);
+    return root.querySelector(".reorder-list") || root.querySelector("select");
+  }
+
+  setDragSource(id, index) {
+    const definition = this.definition(id);
+    if (definition.type !== "list") {
+      throw new Error(`Control '${id}' is not a list.`);
+    }
+    const list = this.element(id).querySelector(".reorder-list");
+    if (!list) {
+      throw new Error(`Control '${id}' does not expose a drag source.`);
+    }
+    if (!Number.isInteger(index)) {
+      throw new Error("Drag source index is out of range.");
+    }
+    moveDragSource(list, index);
+  }
+
+  setContextMenu(id, items) {
+    const definition = this.definition(id);
+    if (definition.type !== "list") {
+      throw new Error(`Control '${id}' is not a list.`);
+    }
+    const target = this.contextTarget(id);
+    if (!target || !target.marinoContextMenu) {
+      throw new Error(`Control '${id}' does not show a context menu.`);
+    }
+    const normalized = replaceContextItems(target.marinoContextMenu, items);
+    definition.contextMenu = normalized;
+  }
+
+  focused() {
+    let node = document.activeElement;
+    while (node && node !== document.body && node !== document.documentElement) {
+      for (const [id, element] of this.elements) {
+        if (element === node) return id;
+      }
+      node = node.parentElement;
+    }
+    return "";
+  }
+
   getSelectedIndex(id) {
     const definition = this.definition(id);
+    if (definition.type === "tabs") {
+      const tabs = this.element(id).marinoTabs;
+      if (!tabs) {
+        throw new Error(`Control '${id}' does not expose a selection index.`);
+      }
+      return tabs.index;
+    }
     if (definition.type !== "list" && definition.type !== "comboBox") {
       throw new Error(`Control '${id}' does not expose a selection index.`);
     }
+    const reorder = this.element(id).querySelector(".reorder-list");
+    if (reorder) return selectedReorderIndex(reorder);
     const select = this.element(id).querySelector("select");
     if (!select) {
       throw new Error(`Control '${id}' does not expose a selection index.`);
@@ -598,10 +846,27 @@ export class UiDom {
     return select.selectedIndex;
   }
 
+  setSelectedIndex(id, index) {
+    const definition = this.definition(id);
+    if (definition.type !== "tabs") {
+      throw new Error(`Control '${id}' is not a tabs control.`);
+    }
+    const tabs = this.element(id).marinoTabs;
+    if (!tabs || !Number.isInteger(index) || index < 0 || index >= tabs.count) {
+      throw new Error("selectedIndex is out of range.");
+    }
+    tabs.select(index, false);
+  }
+
   unregisterTree(id) {
     const definition = this.controlDefinitions[id];
-    if (definition && (definition.type === "panel" || definition.type === "scrollPanel")) {
-      for (const childId of definition.children) {
+    if (definition &&
+        (definition.type === "panel" || definition.type === "scrollPanel" ||
+         definition.type === "tabs")) {
+      for (const childId of definition.children ?? []) {
+        this.unregisterTree(childId);
+      }
+      for (const childId of definition.leading ?? []) {
         this.unregisterTree(childId);
       }
     }

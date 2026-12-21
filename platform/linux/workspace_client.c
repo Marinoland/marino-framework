@@ -697,9 +697,18 @@ workspace_list(JSContextRef context, JSObjectRef function, JSObjectRef this_obje
                size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
 {
     WorkspaceClient *client = JSObjectGetPrivate(this_object);
-    char *project = arg_text(context, argument_count, arguments, 0);
-    char *directory = arg_text(context, argument_count, arguments, 1);
+    gboolean hidden = FALSE;
+    char *project;
+    char *directory;
     char *error = NULL;
+    if (argument_count >= 3 && !JSValueIsUndefined(context, arguments[2])) {
+        if (!JSValueIsBoolean(context, arguments[2])) {
+            return promise_rejected(context, client, "list hidden must be a boolean.", exception);
+        }
+        hidden = JSValueToBoolean(context, arguments[2]);
+    }
+    project = arg_text(context, argument_count, arguments, 0);
+    directory = arg_text(context, argument_count, arguments, 1);
     char *root;
     char *full;
     GDir *dir;
@@ -739,7 +748,8 @@ workspace_list(JSContextRef context, JSObjectRef function, JSObjectRef this_obje
         Listed *item;
         char *child;
         GStatBuf st;
-        if (name[0] == '.') continue;
+        if (g_strcmp0(name, ".") == 0 || g_strcmp0(name, "..") == 0) continue;
+        if (!hidden && name[0] == '.') continue;
         child = g_build_filename(full, name, NULL);
         if (g_stat(child, &st) != 0) {
             g_free(child);
@@ -1008,6 +1018,60 @@ workspace_write_bytes(JSContextRef context, JSObjectRef function, JSObjectRef th
 }
 
 static JSValueRef
+workspace_mkdir(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+                size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    WorkspaceClient *client = JSObjectGetPrivate(this_object);
+    char *project = arg_text(context, argument_count, arguments, 0);
+    char *file_path = arg_text(context, argument_count, arguments, 1);
+    char *error = NULL;
+    char *root;
+    char *rel;
+    char *full;
+    JSValueRef promise;
+    (void) function;
+
+    root = project_dir(client, project, &error);
+    g_free(project);
+    if (root == NULL) {
+        g_free(file_path);
+        promise = promise_rejected(context, client, error, exception);
+        g_free(error);
+        return promise;
+    }
+    rel = copy_relative(file_path, FALSE, &error);
+    g_free(file_path);
+    if (rel == NULL) {
+        g_free(root);
+        promise = promise_rejected(context, client, error, exception);
+        g_free(error);
+        return promise;
+    }
+    full = child_path(root, rel, FALSE, &error);
+    g_free(root);
+    if (full == NULL) {
+        g_free(rel);
+        promise = promise_rejected(context, client, error, exception);
+        g_free(error);
+        return promise;
+    }
+    if (g_file_test(full, G_FILE_TEST_EXISTS)) {
+        g_free(full);
+        g_free(rel);
+        return promise_rejected(context, client, "That file already exists.", exception);
+    }
+    if (g_mkdir_with_parents(full, 0700) != 0) {
+        g_free(full);
+        g_free(rel);
+        return promise_rejected(context, client, "Workspace is unavailable.", exception);
+    }
+    g_free(full);
+    promise = promise_resolved(context, client, status_object(context, rel), exception);
+    g_free(rel);
+    return promise;
+}
+
+static JSValueRef
 workspace_remove(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
                  size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
 {
@@ -1067,6 +1131,101 @@ workspace_remove(JSContextRef context, JSObjectRef function, JSObjectRef this_ob
     obj = JSObjectMake(context, NULL, NULL);
     set_js_property(context, obj, "ok", JSValueMakeBoolean(context, TRUE));
     return promise_resolved(context, client, obj, exception);
+}
+
+static gboolean
+path_inside(const char *parent, const char *child)
+{
+    gsize length = strlen(parent);
+    if (strncmp(child, parent, length) != 0) return FALSE;
+    return child[length] == '\0' || child[length] == G_DIR_SEPARATOR;
+}
+
+static JSValueRef
+workspace_rename(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+                 size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    WorkspaceClient *client = JSObjectGetPrivate(this_object);
+    char *project = arg_text(context, argument_count, arguments, 0);
+    char *from_path = arg_text(context, argument_count, arguments, 1);
+    char *to_path = arg_text(context, argument_count, arguments, 2);
+    char *error = NULL;
+    char *root = NULL;
+    char *from_rel = NULL;
+    char *to_rel = NULL;
+    char *from_full = NULL;
+    char *to_full = NULL;
+    char *parent = NULL;
+    JSValueRef promise = NULL;
+    (void) function;
+
+    root = project_dir(client, project, &error);
+    if (root == NULL) {
+        promise = promise_rejected(context, client, error, exception);
+        g_free(error);
+        goto done;
+    }
+    from_rel = copy_relative(from_path, FALSE, &error);
+    if (from_rel == NULL) {
+        promise = promise_rejected(context, client, error, exception);
+        g_free(error);
+        goto done;
+    }
+    to_rel = copy_relative(to_path, FALSE, &error);
+    if (to_rel == NULL) {
+        promise = promise_rejected(context, client, error, exception);
+        g_free(error);
+        goto done;
+    }
+    from_full = child_path(root, from_rel, FALSE, &error);
+    if (from_full == NULL) {
+        promise = promise_rejected(context, client, error, exception);
+        g_free(error);
+        goto done;
+    }
+    to_full = child_path(root, to_rel, FALSE, &error);
+    if (to_full == NULL) {
+        promise = promise_rejected(context, client, error, exception);
+        g_free(error);
+        goto done;
+    }
+    if (g_strcmp0(from_rel, to_rel) == 0) {
+        promise = promise_resolved(context, client, status_object(context, to_rel), exception);
+        goto done;
+    }
+    if (!g_file_test(from_full, G_FILE_TEST_EXISTS)) {
+        promise = promise_rejected(context, client, "File not found.", exception);
+        goto done;
+    }
+    if (g_file_test(to_full, G_FILE_TEST_EXISTS)) {
+        promise = promise_rejected(context, client, "That file already exists.", exception);
+        goto done;
+    }
+    if (path_inside(from_full, to_full)) {
+        promise = promise_rejected(context, client, "The new path is inside the old path.", exception);
+        goto done;
+    }
+    parent = g_path_get_dirname(to_full);
+    if (g_mkdir_with_parents(parent, 0700) != 0 || g_rename(from_full, to_full) != 0) {
+        promise = promise_rejected(context, client, "Workspace is unavailable.", exception);
+        goto done;
+    }
+    promise = promise_resolved(context, client, status_object(context, to_rel), exception);
+
+done:
+    g_free(project);
+    g_free(from_path);
+    g_free(to_path);
+    g_free(root);
+    g_free(from_rel);
+    g_free(to_rel);
+    g_free(from_full);
+    g_free(to_full);
+    g_free(parent);
+    if (promise == NULL) {
+        promise = promise_rejected(context, client, "Workspace is unavailable.", exception);
+    }
+    return promise;
 }
 
 static JSValueRef
@@ -1906,6 +2065,8 @@ static JSStaticFunction workspace_functions[] = {
     { "write", workspace_write, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "writeBytes", workspace_write_bytes, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "remove", workspace_remove, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "mkdir", workspace_mkdir, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "rename", workspace_rename, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "create", workspace_create, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "importFile", workspace_import, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "build", workspace_build, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },

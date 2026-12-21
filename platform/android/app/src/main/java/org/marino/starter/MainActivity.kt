@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -35,6 +36,7 @@ internal interface OauthSession {
 
 internal interface AdsSession {
     fun close()
+    fun onConfigurationChanged()
 }
 
 internal interface GraphicsHost {
@@ -85,28 +87,81 @@ class MainActivity : Activity() {
     private var activityResumed = false
     internal var graphicsHost: GraphicsHost? = null
     private var actionRuntime: JavaScriptActionRuntime? = null
+    private var editorDom: UiDom? = null
+    private var viConsumedKey: Int = -1
     private var contentColumn: LinearLayout? = null
+    private var contentStage: LinearLayout? = null
+    private var contentScroll: ScrollView? = null
     private var statusView: TextView? = null
     private var bannerSlot: FrameLayout? = null
+    private var bannerAnchor: String = "bottom"
     internal var adsConfiguration: JSONObject? = null
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val focus = currentFocus
+        val dom = editorDom
+        val plainKeys = dom != null && focus is EditText && dom.hasPlainKeys(dom.focused())
+        if ((dom?.viKeys == true || plainKeys) && focus is EditText &&
+            !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                val editor = editorKey(event)
+                if (editor != null && actionRuntime?.deliverKey(editor) == true) {
+                    viConsumedKey = event.keyCode
+                    return true
+                }
+                viConsumedKey = -1
+            } else if (event.action == KeyEvent.ACTION_UP && event.keyCode == viConsumedKey) {
+                viConsumedKey = -1
+                return true
+            }
+        }
         if (event.action == KeyEvent.ACTION_DOWN) {
             val named = keyName(event.keyCode)
             val ctrl = event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed
-            val focus = currentFocus
+            val alt = event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed
             val text = focus is EditText || focus is Spinner
             val bare = !text && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed
-            if (named != null && (ctrl || bare)) {
+            if (named != null && (ctrl || alt || bare)) {
                 val key = when {
                     ctrl && event.isShiftPressed -> "ctrl+shift+$named"
                     ctrl -> "ctrl+$named"
+                    alt && event.isShiftPressed -> "alt+shift+$named"
+                    alt -> "alt+$named"
                     else -> named
                 }
                 if (actionRuntime?.deliverKey(key) == true) return true
             }
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS) {
+            val name = when (event.actionButton) {
+                MotionEvent.BUTTON_BACK -> "MouseBack"
+                MotionEvent.BUTTON_FORWARD -> "MouseForward"
+                else -> null
+            }
+            if (name != null && actionRuntime?.deliverKey(name) == true) return true
+        }
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    private fun editorKey(event: KeyEvent): String? {
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_ESCAPE -> return "Escape"
+            KeyEvent.KEYCODE_DEL -> return "Backspace"
+            KeyEvent.KEYCODE_FORWARD_DEL -> return "Delete"
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> return "Enter"
+            KeyEvent.KEYCODE_TAB -> return "Tab"
+            KeyEvent.KEYCODE_DPAD_LEFT -> return "ArrowLeft"
+            KeyEvent.KEYCODE_DPAD_RIGHT -> return "ArrowRight"
+            KeyEvent.KEYCODE_DPAD_UP -> return "ArrowUp"
+            KeyEvent.KEYCODE_DPAD_DOWN -> return "ArrowDown"
+        }
+        val ch = event.unicodeChar
+        if (ch < 32 || ch == 127) return null
+        return String(Character.toChars(ch))
     }
 
     private fun keyName(code: Int): String? = when (code) {
@@ -174,7 +229,8 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 chrome.background?.let { setBackgroundColor(it) }
             }
-            val dom = UiDom(controls, status)
+            val dom = UiDom(this, controls, status)
+            this.editorDom = dom
             val scripts = application.optJSONArray("scripts") ?: JSONArray()
             this.adsConfiguration = application.optJSONObject("ads")
             this.contentColumn = root
@@ -218,11 +274,21 @@ class MainActivity : Activity() {
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ))
             }
-            root.addView(controlScroll, LinearLayout.LayoutParams(
+            val stage = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            stage.addView(controlScroll, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
                 1f
             ))
+            root.addView(stage, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            ))
+            this.contentStage = stage
+            this.contentScroll = controlScroll
             if (!fullscreenCenter && status != null) root.addView(status, matchWrap())
             actionRuntime.notifyReady()
             val host = FrameLayout(this)
@@ -354,6 +420,7 @@ class MainActivity : Activity() {
             applyFullscreenFlags()
         }
         rootHostView?.requestApplyInsets()
+        adsSession?.onConfigurationChanged()
     }
 
     @Suppress("DEPRECATION")
@@ -425,6 +492,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        actionRuntime?.close()
         accelerometerSession?.close()
         graphicsHost?.close()
         adsSession?.close()
@@ -447,28 +515,111 @@ class MainActivity : Activity() {
         graphicsHost = host
     }
 
-    internal fun placeBanner(view: View) {
-        val column = contentColumn
-            ?: throw IllegalStateException("The window is not ready to add a banner.")
+    internal fun placeBanner(view: View, position: String = "bottom") {
+        if (contentStage == null) {
+            throw IllegalStateException("The window is not ready to add a banner.")
+        }
         if (bannerSlot != null) {
             throw IllegalStateException("A banner is already shown.")
         }
+        bannerAnchor = if (position == "top") "top" else "bottom"
         val slot = FrameLayout(this)
+        slot.clipChildren = true
         slot.addView(view, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.CENTER_HORIZONTAL
         ))
+        bannerSlot = slot
+        arrangeBanner()
+    }
+
+    // A top banner uses the short side of a landscape window, so it moves left
+    // and becomes a tall, narrow column.
+    internal fun arrangeBanner() {
+        val slot = bannerSlot ?: return
+        val column = contentColumn ?: return
+        (slot.parent as? ViewGroup)?.removeView(slot)
+        resetStage()
+        val landscape = resources.configuration.screenWidthDp >
+            resources.configuration.screenHeightDp
+        if (bannerAnchor == "top" && landscape) {
+            val stage = contentStage ?: return
+            val scroll = contentScroll ?: return
+            stage.orientation = LinearLayout.HORIZONTAL
+            val scrollParams = scroll.layoutParams as? LinearLayout.LayoutParams
+                ?: LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            scrollParams.width = 0
+            scrollParams.height = ViewGroup.LayoutParams.MATCH_PARENT
+            scrollParams.weight = 1f
+            scroll.layoutParams = scrollParams
+            val width = (bannerAdWidthDp("top") * resources.displayMetrics.density).toInt()
+                .coerceAtLeast(1)
+            fitBannerChild(fullHeight = true)
+            stage.addView(slot, 0, LinearLayout.LayoutParams(
+                width,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ))
+            return
+        }
+        fitBannerChild(fullHeight = false)
+        if (bannerAnchor == "top") {
+            val stage = contentStage ?: return
+            stage.addView(slot, 0, matchWrap())
+            return
+        }
         val statusIndex = statusView?.let { column.indexOfChild(it) } ?: -1
         val index = if (statusIndex >= 0) statusIndex else column.childCount
         column.addView(slot, index, matchWrap())
-        bannerSlot = slot
+    }
+
+    internal fun bannerAdWidthDp(anchor: String): Int {
+        val config = resources.configuration
+        val screenWidth = config.screenWidthDp.coerceAtLeast(1)
+        if (anchor == "top" && screenWidth > config.screenHeightDp) {
+            return minOf(120, screenWidth / 5).coerceAtLeast(80).coerceAtMost(screenWidth)
+        }
+        return (resources.displayMetrics.widthPixels / resources.displayMetrics.density)
+            .toInt()
+            .coerceAtLeast(1)
+    }
+
+    // Landscape side banners ask for the full window height. Portrait returns 0
+    // so the anchored adaptive size keeps its own short height.
+    internal fun bannerAdHeightDp(anchor: String): Int {
+        val config = resources.configuration
+        if (anchor == "top" && config.screenWidthDp > config.screenHeightDp) {
+            return config.screenHeightDp.coerceAtLeast(1)
+        }
+        return 0
     }
 
     internal fun removeBanner() {
         val slot = bannerSlot ?: return
         bannerSlot = null
+        bannerAnchor = "bottom"
         (slot.parent as? ViewGroup)?.removeView(slot)
+        resetStage()
+    }
+
+    private fun resetStage() {
+        val stage = contentStage ?: return
+        val scroll = contentScroll ?: return
+        stage.orientation = LinearLayout.VERTICAL
+        if (scroll.parent !== stage) {
+            (scroll.parent as? ViewGroup)?.removeView(scroll)
+            stage.addView(scroll)
+        }
+        val params = scroll.layoutParams as? LinearLayout.LayoutParams
+            ?: LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        params.width = ViewGroup.LayoutParams.MATCH_PARENT
+        params.height = 0
+        params.weight = 1f
+        scroll.layoutParams = params
     }
 
     fun setBackHandler(handler: (() -> Boolean)?) {
@@ -518,6 +669,19 @@ class MainActivity : Activity() {
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.WRAP_CONTENT
     )
+
+    private fun fitBannerChild(fullHeight: Boolean) {
+        val slot = bannerSlot ?: return
+        val child = slot.getChildAt(0) ?: return
+        val height = if (fullHeight) ViewGroup.LayoutParams.MATCH_PARENT
+            else ViewGroup.LayoutParams.WRAP_CONTENT
+        val params = child.layoutParams as? FrameLayout.LayoutParams
+            ?: FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height)
+        params.width = ViewGroup.LayoutParams.MATCH_PARENT
+        params.height = height
+        params.gravity = Gravity.CENTER_HORIZONTAL
+        child.layoutParams = params
+    }
 
     private fun matchParent() = FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,

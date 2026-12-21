@@ -1,3 +1,4 @@
+import { keepListedName } from "./host-model.js";
 import http from "node:http";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
@@ -283,7 +284,7 @@ async function listProjects() {
   return { projects };
 }
 
-async function listDirectory(project, directory) {
+async function listDirectory(project, directory, hidden) {
   const dir = await projectDirectory(project);
   const rel = relativePath(directory, true);
   const full = await realInside(dir, rel === "" ? dir : path.join(dir, rel));
@@ -298,7 +299,7 @@ async function listDirectory(project, directory) {
   const names = await fs.readdir(full);
   const entries = [];
   for (const name of names) {
-    if (name.startsWith(".")) continue;
+    if (!keepListedName(name, hidden === true)) continue;
     let childStat;
     try {
       childStat = await fs.stat(path.join(full, name));
@@ -347,6 +348,62 @@ async function writeBytes(body) {
   await fs.mkdir(path.dirname(located.full), { recursive: true });
   await fs.writeFile(located.full, bytes);
   return { ok: true, path: located.relative };
+}
+
+async function renameEntry(body) {
+  const dir = await projectDirectory(body.project);
+  const fromRel = relativePath(body.from, false);
+  const toRel = relativePath(body.to, false);
+  const fromFull = await realInside(dir, path.join(dir, fromRel));
+  const toFull = await realInside(dir, path.join(dir, toRel));
+  if (fromRel === toRel) return { ok: true, path: toRel };
+  let fromStat;
+  try {
+    fromStat = await fs.lstat(fromFull);
+  } catch (error) {
+    if (error.code === "ENOENT") throw fail("File not found.");
+    throw error;
+  }
+  let sameFile = false;
+  try {
+    const toStat = await fs.lstat(toFull);
+    sameFile = fromStat.dev === toStat.dev && fromStat.ino === toStat.ino;
+    if (!sameFile) throw fail("That file already exists.");
+  } catch (error) {
+    if (error.expose) throw error;
+    if (error.code !== "ENOENT") throw error;
+  }
+  const fromPrefix = fromFull.endsWith(path.sep) ? fromFull : fromFull + path.sep;
+  if (!sameFile && toFull.startsWith(fromPrefix)) throw fail("The new path is inside the old path.");
+  await fs.mkdir(path.dirname(toFull), { recursive: true });
+  if (sameFile) {
+    const temp = `${toFull}.marino-rename`;
+    await fs.rename(fromFull, temp);
+    await fs.rename(temp, toFull);
+  } else {
+    await fs.rename(fromFull, toFull);
+  }
+  return { ok: true, path: toRel, directory: fromStat.isDirectory() };
+}
+
+async function makeDirectory(body) {
+  const dir = await projectDirectory(body.project);
+  const rel = relativePath(body.path, false);
+  const full = await realInside(dir, path.join(dir, rel));
+  try {
+    await fs.lstat(full);
+    throw fail("That file already exists.");
+  } catch (error) {
+    if (error.expose) throw error;
+    if (error.code !== "ENOENT") throw error;
+  }
+  try {
+    await fs.mkdir(full, { recursive: true });
+  } catch (error) {
+    if (error.code === "EEXIST") throw fail("That file already exists.");
+    throw fail("Workspace is unavailable.");
+  }
+  return { ok: true, path: rel };
 }
 
 async function removeEntry(body) {
@@ -686,12 +743,16 @@ async function dispatchWorkspace(request, url, response) {
   const project = url.searchParams.get("project") ?? "";
   const filePath = url.searchParams.get("path") ?? "";
   if (request.method === "GET" && route === `${WORKSPACE_PREFIX}/projects`) return listProjects();
-  if (request.method === "GET" && route === `${WORKSPACE_PREFIX}/list`) return listDirectory(project, filePath);
+  if (request.method === "GET" && route === `${WORKSPACE_PREFIX}/list`) {
+    return listDirectory(project, filePath, url.searchParams.get("hidden") === "1");
+  }
   if (request.method === "GET" && route === `${WORKSPACE_PREFIX}/read`) return readText(project, filePath);
   if (request.method === "GET" && route === `${WORKSPACE_PREFIX}/read-bytes`) return readBytes(project, filePath);
   if (request.method === "POST" && route === `${WORKSPACE_PREFIX}/write`) return writeText(await jsonBody(request));
   if (request.method === "POST" && route === `${WORKSPACE_PREFIX}/write-bytes`) return writeBytes(await jsonBody(request));
   if (request.method === "POST" && route === `${WORKSPACE_PREFIX}/remove`) return removeEntry(await jsonBody(request));
+  if (request.method === "POST" && route === `${WORKSPACE_PREFIX}/mkdir`) return makeDirectory(await jsonBody(request));
+  if (request.method === "POST" && route === `${WORKSPACE_PREFIX}/rename`) return renameEntry(await jsonBody(request));
   if (request.method === "POST" && route === `${WORKSPACE_PREFIX}/create`) return createProject(await jsonBody(request));
   if (request.method === "POST" && route === `${WORKSPACE_PREFIX}/import`) return importAsset(await jsonBody(request));
   if (request.method === "POST" && route === `${WORKSPACE_PREFIX}/build`) {

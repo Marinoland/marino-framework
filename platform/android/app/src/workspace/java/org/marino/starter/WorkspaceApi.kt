@@ -10,6 +10,7 @@ import org.mozilla.javascript.Context
 import org.mozilla.javascript.Function
 import org.mozilla.javascript.Scriptable
 import org.mozilla.javascript.ScriptableObject
+import org.mozilla.javascript.Undefined
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ExecutorService
@@ -46,6 +47,9 @@ class WorkspaceApi(private val activity: MainActivity) {
     fun projects(): Any = submit { listProjects() }
     fun list(project: Any?): Any = list(project, "")
     fun list(project: Any?, path: Any?): Any = submit { listDirectory(text(project), text(path)) }
+    fun list(project: Any?, path: Any?, hidden: Any?): Any = submit {
+        listDirectory(text(project), text(path), listHidden(hidden))
+    }
     fun read(project: Any?, path: Any?): Any = submit { readText(text(project), text(path)) }
     fun readBytes(project: Any?, path: Any?): Any = submit { readBytesValue(text(project), text(path)) }
     fun write(project: Any?, path: Any?, content: Any?): Any =
@@ -53,6 +57,9 @@ class WorkspaceApi(private val activity: MainActivity) {
     fun writeBytes(project: Any?, path: Any?, data: Any?): Any =
         submit { writeBytesValue(text(project), text(path), text(data)) }
     fun remove(project: Any?, path: Any?): Any = submit { removeEntry(text(project), text(path)) }
+    fun mkdir(project: Any?, path: Any?): Any = submit { mkdirEntry(text(project), text(path)) }
+    fun rename(project: Any?, from: Any?, to: Any?): Any =
+        submit { renameEntry(text(project), text(from), text(to)) }
     fun create(name: Any?): Any = submit { createProject(text(name)) }
 
     fun build(project: Any?, platform: Any?): Any = build(project, platform, null)
@@ -506,18 +513,30 @@ class WorkspaceApi(private val activity: MainActivity) {
         return names
     }
 
-    private fun listDirectory(project: String, relativePath: String): List<WorkspaceEntry> {
+    private fun listDirectory(
+        project: String,
+        relativePath: String,
+        hidden: Boolean = false
+    ): List<WorkspaceEntry> {
         val full = child(projectDir(project), relativePath, true)
         if (!full.isDirectory) throw IllegalArgumentException("File not found.")
         val entries = full.listFiles()?.mapNotNull { file ->
-            if (file.name.startsWith(".")) return@mapNotNull null
+            val name = file.name
+            if (name == "." || name == "..") return@mapNotNull null
+            if (!hidden && name.startsWith(".")) return@mapNotNull null
             when {
-                file.isDirectory -> WorkspaceEntry(file.name, directory = true, size = 0)
-                file.isFile -> WorkspaceEntry(file.name, directory = false, size = file.length())
+                file.isDirectory -> WorkspaceEntry(name, directory = true, size = 0)
+                file.isFile -> WorkspaceEntry(name, directory = false, size = file.length())
                 else -> null
             }
         } ?: emptyList()
         return entries.sortedWith(compareBy<WorkspaceEntry> { !it.directory }.thenBy { it.name })
+    }
+
+    private fun listHidden(value: Any?): Boolean {
+        if (value is Undefined) return false
+        return value as? Boolean
+            ?: throw IllegalArgumentException("list hidden must be a boolean.")
     }
 
     private fun readText(project: String, relativePath: String): String {
@@ -555,6 +574,50 @@ class WorkspaceApi(private val activity: MainActivity) {
         val bytes = decodeBase64(data)
         val (full, rel) = prepareWrite(project, relativePath)
         full.writeBytes(bytes)
+        return WorkspaceStatus(ok = true, path = rel)
+    }
+
+    private fun canonicalOrAbsolute(file: File): String =
+        try {
+            file.canonicalPath
+        } catch (_: java.io.IOException) {
+            file.absolutePath
+        }
+
+    private fun renameEntry(project: String, fromRelative: String, toRelative: String): WorkspaceStatus {
+        val root = projectDir(project)
+        val fromRel = relative(fromRelative, false)
+        val toRel = relative(toRelative, false)
+        val from = child(root, fromRel, false)
+        val to = child(root, toRel, false)
+        if (!from.exists()) throw IllegalArgumentException("File not found.")
+        val fromCanonical = canonicalOrAbsolute(from)
+        val toCanonical = canonicalOrAbsolute(to)
+        val sameFile = fromCanonical == toCanonical
+        if (sameFile && fromRel == toRel) return WorkspaceStatus(ok = true, path = toRel)
+        if (!sameFile && to.exists()) throw IllegalArgumentException("That file already exists.")
+        val fromPrefix = fromCanonical.trimEnd('/') + "/"
+        if (!sameFile && toCanonical.startsWith(fromPrefix)) {
+            throw IllegalArgumentException("The new path is inside the old path.")
+        }
+        val parent = to.parentFile ?: throw IllegalStateException("Workspace is unavailable.")
+        if (!parent.exists() && !parent.mkdirs()) throw IllegalStateException("Workspace is unavailable.")
+        if (sameFile) {
+            val temp = File(parent, to.name + ".marino-rename")
+            if (!from.renameTo(temp) || !temp.renameTo(to)) {
+                throw IllegalStateException("Workspace is unavailable.")
+            }
+        } else if (!from.renameTo(to)) {
+            throw IllegalStateException("Workspace is unavailable.")
+        }
+        return WorkspaceStatus(ok = true, path = toRel)
+    }
+
+    private fun mkdirEntry(project: String, relativePath: String): WorkspaceStatus {
+        val rel = relative(relativePath, false)
+        val full = child(projectDir(project), rel, false)
+        if (full.exists()) throw IllegalArgumentException("That file already exists.")
+        if (!full.mkdirs()) throw IllegalStateException("Workspace is unavailable.")
         return WorkspaceStatus(ok = true, path = rel)
     }
 

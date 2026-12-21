@@ -1,6 +1,24 @@
 import { controlFace, effectiveColors } from "./colors.js";
+import { assignDragSource, contextItems } from "./host-model.js";
 import { mountJavascriptEditor } from "./javascript-highlight.js";
 import { buttonIconNames, resolveControlVisibility, resolveLayoutType } from "./ui-config.js";
+
+export function paintButtonIcon(button, name) {
+  const icon = buttonIcon(name);
+  if (!button || !icon) return false;
+  button.classList.add("icon-button");
+  button.replaceChildren(icon);
+  return true;
+}
+
+export function paintGroupIcon(element, name) {
+  element.querySelectorAll(":scope > svg.marino-icon").forEach((node) => node.remove());
+  if (!name) return;
+  const icon = buttonIcon(name);
+  if (!icon) return;
+  icon.classList.add("marino-icon");
+  element.append(icon);
+}
 
 function labeledControl(label, control) {
   const wrapper = document.createElement("label");
@@ -64,6 +82,9 @@ function buttonIcon(name) {
       break;
     case "back":
       shape("path", { d: "M19 12H5M10 7l-5 5 5 5" });
+      break;
+    case "forward":
+      shape("path", { d: "M5 12h14M14 7l5 5-5 5" });
       break;
     case "up":
       shape("path", { d: "M6 14l6-6 6 6" });
@@ -219,13 +240,20 @@ export function renderControl(controlId, controls, status, actionRuntime, dom, t
   }
   if (control.width !== undefined) {
     element.style.width = dimensionCss(control.width);
-    element.style.flex = "none";
+    // A percentage height fills leftover space. flex:none would cancel that.
+    if (!dimensionIsPercent(control.height)) {
+      element.style.flex = "none";
+    }
   }
   if (control.maxWidth !== undefined) {
     element.style.maxWidth = `${control.maxWidth}px`;
   }
   if (control.height !== undefined && control.type !== "scrollPanel") {
     element.style.height = dimensionCss(control.height);
+  }
+  if (control.matchField === true) {
+    element.classList.add("match-field");
+    watchMatchField(element);
   }
   if (wantsAvailableHeight(controls, control)) {
     element.classList.add("fill-available");
@@ -253,6 +281,10 @@ export function renderControl(controlId, controls, status, actionRuntime, dom, t
   }
   element.dataset.marinoControl = "true";
   dom.register(controlId, element);
+  if ((control.type === "textField" || control.type === "textArea") &&
+      control.plainKeys === true) {
+    dom.setPlainKeys(controlId, true);
+  }
   if (control.media !== undefined) {
     trackResponsiveVisibility(element, control.media);
   }
@@ -264,7 +296,19 @@ export function renderControl(controlId, controls, status, actionRuntime, dom, t
     }
     paintColors(element, colors.background, colors.foreground, true);
   }
+  if (control.type === "group" && control.actions && control.actions.click) {
+    element.setAttribute("role", "button");
+    element.tabIndex = 0;
+    element.style.cursor = "pointer";
+    element.setAttribute("aria-label", "Choose color");
+    element.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      element.click();
+    });
+  }
   for (const [eventType, action] of Object.entries(control.actions ?? {})) {
+    if (eventType === "reorder" || eventType === "context" || control.type === "tabs") continue;
     const targets = actionTargets(control.type, element);
     for (const target of targets[eventType] ?? []) {
       if (eventType === "enter") {
@@ -276,6 +320,7 @@ export function renderControl(controlId, controls, status, actionRuntime, dom, t
         });
       } else {
         target.addEventListener(eventType, () => {
+          if (target.dataset.marinoQuiet === "true") return;
           actionRuntime.invoke(controlId, eventType);
         });
       }
@@ -288,6 +333,9 @@ export function renderControl(controlId, controls, status, actionRuntime, dom, t
 }
 
 function actionTargets(type, element) {
+  if (type === "group") {
+    return { click: [element] };
+  }
   const selectors = {
     button: { click: "button" },
     comboBox: { change: "select" },
@@ -296,7 +344,7 @@ function actionTargets(type, element) {
     checkbox: { change: "input[type=checkbox]" },
     radioGroup: { change: "input[type=radio]" },
     slider: { input: "input[type=range]" },
-    list: { change: "select" },
+    list: { change: "select, .reorder-list" },
   };
   return Object.fromEntries(
     Object.entries(selectors[type] ?? {}).map(([event, selector]) => [
@@ -319,8 +367,255 @@ export function clampStatus(text) {
   return out;
 }
 
+function closeContextMenu() {
+  document.querySelectorAll(".context-menu").forEach((menu) => {
+    if (menu.marinoDismiss) {
+      document.removeEventListener("pointerdown", menu.marinoDismiss, true);
+      document.removeEventListener("keydown", menu.marinoDismiss);
+    }
+    menu.remove();
+  });
+}
+
+function fillContextItems(parent, items, status, actionRuntime, dom) {
+  items.forEach((item) => {
+    if (Array.isArray(item.items)) {
+      const label = document.createElement("div");
+      label.className = "context-menu-label";
+      label.textContent = item.text;
+      const nested = document.createElement("div");
+      nested.className = "context-menu-nested";
+      fillContextItems(nested, item.items, status, actionRuntime, dom);
+      parent.append(label, nested);
+      return;
+    }
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = item.text;
+    button.addEventListener("click", () => {
+      closeContextMenu();
+      writeStatus(status, item.message);
+      if (item.group && dom) dom.setMenuChoice(item.group, item.text);
+      if (item.action && actionRuntime) actionRuntime.invokeAction(item.action);
+    });
+    parent.append(button);
+  });
+}
+
+function presentContextMenu(target, event, status, actionRuntime, dom) {
+  const items = contextItems(target.marinoContextMenu);
+  if (items.length === 0) return;
+  showContextMenu(items, event.clientX, event.clientY, status, actionRuntime, dom);
+}
+
+function showContextMenu(items, x, y, status, actionRuntime, dom) {
+  closeContextMenu();
+  const menu = document.createElement("div");
+  menu.className = "context-menu";
+  fillContextItems(menu, items, status, actionRuntime, dom);
+  const host = document.getElementById("window") || document.body;
+  host.append(menu);
+  const bounds = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - bounds.width - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(y, window.innerHeight - bounds.height - 4))}px`;
+  const dismiss = (event) => {
+    if (event.type === "keydown" && event.key !== "Escape") return;
+    if (event.type === "pointerdown" && menu.contains(event.target)) return;
+    closeContextMenu();
+  };
+  menu.marinoDismiss = dismiss;
+  setTimeout(() => {
+    document.addEventListener("pointerdown", dismiss, true);
+    document.addEventListener("keydown", dismiss);
+  }, 0);
+}
+
 function writeStatus(status, text) {
   if (status) status.textContent = clampStatus(text);
+}
+
+export function fillReorderList(list, options, selectedIndex) {
+  list.replaceChildren(...options.map((option, index) => {
+    const row = document.createElement("div");
+    row.className = "reorder-row";
+    row.setAttribute("role", "option");
+    row.dataset.index = String(index);
+    row.textContent = option;
+    row.setAttribute("aria-selected", index === selectedIndex ? "true" : "false");
+    return row;
+  }));
+}
+
+export function selectedReorderIndex(list) {
+  const row = list.querySelector(":scope > .reorder-row[aria-selected='true']");
+  if (!row) return -1;
+  const index = Number(row.dataset.index);
+  return Number.isInteger(index) ? index : -1;
+}
+
+export function setReorderDropMark(list, index, place) {
+  const rows = [...list.querySelectorAll(":scope > .reorder-row")];
+  rows.forEach((row) => {
+    row.classList.remove("drop-before", "drop-after", "drop-into");
+  });
+  if (index < 0 || place === "") return;
+  const row = rows[index];
+  if (!row) {
+    throw new Error("Drop mark index is out of range.");
+  }
+  if (place === "before") row.classList.add("drop-before");
+  else if (place === "after") row.classList.add("drop-after");
+  else if (place === "into") row.classList.add("drop-into");
+  else throw new Error("setDropMark place must be before, after, or into.");
+}
+
+export function moveDragSource(list, index) {
+  const rows = [...list.querySelectorAll(":scope > .reorder-row")];
+  const highlight = assignDragSource(list.marinoDrag, rows.length, index);
+  rows.forEach((row) => row.classList.remove("reorder-source"));
+  if (highlight) rows[index].classList.add("reorder-source");
+}
+
+function attachReorderDrag(list, controlId, actionRuntime) {
+  let drag = null;
+  let scrollTimer = 0;
+  const rows = () => [...list.querySelectorAll(":scope > .reorder-row")];
+  function stopScroll() {
+    if (scrollTimer) {
+      window.clearInterval(scrollTimer);
+      scrollTimer = 0;
+    }
+  }
+  function finish(cancel) {
+    const armed = drag && drag.armed;
+    const from = drag ? drag.from : -1;
+    stopScroll();
+    list.classList.remove("reorder-dragging");
+    rows().forEach((row) => row.classList.remove("reorder-source"));
+    list.marinoDrag = null;
+    drag = null;
+    if (!armed) return;
+    actionRuntime.invoke(controlId, "reorder", {
+      from,
+      index: -1,
+      place: cancel ? "cancel" : "drop",
+    });
+  }
+  function placeAt(clientX, clientY) {
+    const items = rows();
+    if (items.length === 0) return null;
+    const hit = document.elementFromPoint(clientX, clientY);
+    const row = hit && hit.closest ? hit.closest(".reorder-row") : null;
+    if (row && list.contains(row)) {
+      const rect = row.getBoundingClientRect();
+      const fraction = rect.height > 0 ? (clientY - rect.top) / rect.height : 0.5;
+      const index = Number(row.dataset.index);
+      let place = "into";
+      if (fraction < 0.28) place = "before";
+      else if (fraction > 0.72) place = "after";
+      return { index, place };
+    }
+    const first = items[0].getBoundingClientRect();
+    const last = items[items.length - 1].getBoundingClientRect();
+    if (clientY < first.top + first.height / 2) return { index: 0, place: "before" };
+    return { index: items.length - 1, place: "after" };
+  }
+  list.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    const row = event.target.closest ? event.target.closest(".reorder-row") : null;
+    if (!row || !list.contains(row)) return;
+    list.focus();
+    const index = Number(row.dataset.index);
+    drag = {
+      pointer: event.pointerId,
+      from: index,
+      x: event.clientX,
+      y: event.clientY,
+      clientX: event.clientX,
+      clientY: event.clientY,
+      armed: false,
+      lastKey: "",
+    };
+    list.marinoDrag = drag;
+    rows().forEach((item, itemIndex) => {
+      item.setAttribute("aria-selected", itemIndex === index ? "true" : "false");
+    });
+  });
+  list.addEventListener("pointermove", (event) => {
+    if (!drag || event.pointerId !== drag.pointer) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (!drag.armed) {
+      if (dx * dx + dy * dy < 64) return;
+      const allowed = actionRuntime.invoke(controlId, "reorder", {
+        from: drag.from,
+        index: drag.from,
+        place: "start",
+      });
+      if (!allowed) {
+        drag = null;
+        return;
+      }
+      drag.armed = true;
+      list.classList.add("reorder-dragging");
+      const source = rows()[drag.from];
+      if (source) source.classList.add("reorder-source");
+      list.setPointerCapture(event.pointerId);
+      stopScroll();
+      scrollTimer = window.setInterval(() => {
+        if (!drag || !drag.armed) return;
+        const rect = list.getBoundingClientRect();
+        let scrolled = false;
+        if (drag.clientY < rect.top + 24) {
+          list.scrollTop -= 12;
+          scrolled = true;
+        } else if (drag.clientY > rect.bottom - 24) {
+          list.scrollTop += 12;
+          scrolled = true;
+        }
+        if (!scrolled) return;
+        const hit = placeAt(drag.clientX, drag.clientY);
+        if (!hit) return;
+        const key = `${hit.index}:${hit.place}`;
+        if (key === drag.lastKey) return;
+        drag.lastKey = key;
+        actionRuntime.invoke(controlId, "reorder", {
+          from: drag.from,
+          index: hit.index,
+          place: hit.place,
+        });
+      }, 50);
+    }
+    drag.clientX = event.clientX;
+    drag.clientY = event.clientY;
+    const hit = placeAt(event.clientX, event.clientY);
+    if (!hit) return;
+    const key = `${hit.index}:${hit.place}`;
+    if (key === drag.lastKey) return;
+    drag.lastKey = key;
+    actionRuntime.invoke(controlId, "reorder", {
+      from: drag.from,
+      index: hit.index,
+      place: hit.place,
+    });
+  });
+  list.addEventListener("pointerup", (event) => {
+    if (!drag || event.pointerId !== drag.pointer) return;
+    const armed = drag.armed;
+    finish(false);
+    /* A press selects the row. Change waits until release so a drag does not
+     * open the row or toggle a folder before the gesture is known. */
+    if (!armed) list.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  list.addEventListener("pointercancel", (event) => {
+    if (!drag || event.pointerId !== drag.pointer) return;
+    finish(true);
+  });
+  list.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !drag || !drag.armed) return;
+    event.preventDefault();
+    finish(true);
+  });
 }
 
 function renderControlContent(controlId, controls, status, actionRuntime, dom, theme) {
@@ -361,9 +656,10 @@ function renderControlContent(controlId, controls, status, actionRuntime, dom, t
       });
       select.selectedIndex = control.selectedIndex;
       select.addEventListener("change", () => {
-        writeStatus(status, `${control.label}: ${select.value}`);
+        const caption = control.label || controlId;
+        writeStatus(status, `${caption}: ${select.value}`);
       });
-      return labeledControl(control.label, select);
+      return control.label ? labeledControl(control.label, select) : select;
     }
     case "textField": {
       const input = document.createElement("input");
@@ -457,6 +753,36 @@ function renderControlContent(controlId, controls, status, actionRuntime, dom, t
       return labeledControl(control.label, slider);
     }
     case "list": {
+      if (control.actions && control.actions.reorder) {
+        const list = document.createElement("div");
+        list.className = "reorder-list";
+        list.setAttribute("role", "listbox");
+        list.tabIndex = 0;
+        fillReorderList(list, control.options, control.selectedIndex);
+        attachReorderDrag(list, controlId, actionRuntime);
+        if (Array.isArray(control.contextMenu) && control.contextMenu.length) {
+          list.marinoContextMenu = { items: control.contextMenu };
+          list.addEventListener("contextmenu", (event) => {
+            const target = event.target && event.target.nodeType === 1
+              ? event.target
+              : event.target && event.target.parentElement;
+            const row = target && target.closest ? target.closest(".reorder-row") : null;
+            const inside = !!(row && list.contains(row));
+            event.preventDefault();
+            let index = -1;
+            if (inside) {
+              index = Number(row.dataset.index);
+              if (!Number.isInteger(index)) index = -1;
+              [...list.querySelectorAll(":scope > .reorder-row")].forEach((item, itemIndex) => {
+                item.setAttribute("aria-selected", itemIndex === index ? "true" : "false");
+              });
+            }
+            if (actionRuntime) actionRuntime.invoke(controlId, "context", { index });
+            presentContextMenu(list, event, status, actionRuntime, dom);
+          });
+        }
+        return labeledControl(control.label, list);
+      }
       const select = document.createElement("select");
       select.size = Math.max(control.options.length, 2);
       control.options.forEach((option) => {
@@ -466,8 +792,27 @@ function renderControlContent(controlId, controls, status, actionRuntime, dom, t
       });
       select.selectedIndex = control.selectedIndex;
       select.addEventListener("change", () => {
+        if (select.dataset.marinoQuiet === "true") return;
         writeStatus(status, `${control.label}: ${select.value}`);
       });
+      if (Array.isArray(control.contextMenu) && control.contextMenu.length) {
+        select.marinoContextMenu = { items: control.contextMenu };
+        select.addEventListener("contextmenu", (event) => {
+          const option = event.target instanceof HTMLOptionElement ? event.target : null;
+          event.preventDefault();
+          let index = -1;
+          if (option) {
+            index = option.index;
+            if (select.selectedIndex !== option.index) {
+              select.dataset.marinoQuiet = "true";
+              select.selectedIndex = option.index;
+              select.dataset.marinoQuiet = "false";
+            }
+          }
+          if (actionRuntime) actionRuntime.invoke(controlId, "context", { index });
+          presentContextMenu(select, event, status, actionRuntime, dom);
+        });
+      }
       // A click on the row that is already selected does not fire change.
       let indexBeforePress = select.selectedIndex;
       select.addEventListener("mousedown", () => {
@@ -515,6 +860,71 @@ function renderControlContent(controlId, controls, status, actionRuntime, dom, t
         dialog.close();
       });
       return dialog;
+    }
+    case "tabs": {
+      const root = document.createElement("div");
+      root.className = "tab-control";
+      const header = document.createElement("div");
+      header.className = "tab-header";
+      const strip = document.createElement("div");
+      strip.className = "tab-strip";
+      strip.setAttribute("role", "tablist");
+      const pages = document.createElement("div");
+      pages.className = "tab-pages";
+      const pageNodes = [];
+      const tabButtons = [];
+      const state = { index: control.selectedIndex };
+      function pageTitle(page, id) {
+        if (typeof page.title === "string" && page.title !== "") return page.title;
+        if (typeof page.label === "string" && page.label !== "") return page.label;
+        if (typeof page.text === "string" && page.text !== "") return page.text;
+        return id;
+      }
+      function selectTab(index, reveal) {
+        const open = reveal || pageNodes.some((page) => !page.hidden);
+        state.index = index;
+        pageNodes.forEach((page, pageIndex) => {
+          const selected = pageIndex === index;
+          page.hidden = !(open && selected);
+          const tab = tabButtons[pageIndex];
+          tab.classList.toggle("selected", selected);
+          tab.setAttribute("aria-selected", selected ? "true" : "false");
+        });
+      }
+      (control.leading ?? []).forEach((childId) => {
+        header.append(renderControl(
+          childId, controls, status, actionRuntime, dom, theme,
+        ));
+      });
+      header.append(strip);
+      control.children.forEach((childId, index) => {
+        const page = renderControl(
+          childId, controls, status, actionRuntime, dom, theme,
+        );
+        const title = pageTitle(controls[childId], childId);
+        const tab = document.createElement("button");
+        tab.type = "button";
+        tab.className = "tab";
+        tab.setAttribute("role", "tab");
+        tab.textContent = title;
+        tab.addEventListener("click", () => {
+          selectTab(index, true);
+          writeStatus(status, title);
+          actionRuntime.invoke(controlId, "change");
+        });
+        strip.append(tab);
+        pages.append(page);
+        pageNodes.push(page);
+        tabButtons.push(tab);
+      });
+      root.append(header, pages);
+      root.marinoTabs = {
+        get index() { return state.index; },
+        select: selectTab,
+        count: pageNodes.length,
+      };
+      selectTab(control.selectedIndex, true);
+      return root;
     }
     case "group": {
       const group = document.createElement("div");
@@ -601,6 +1011,42 @@ export function trackResponsiveLayout(element, layout) {
   applyResponsiveLayout({ element, layout }, window.innerWidth);
 }
 
+function watchMatchField(element) {
+  const sync = () => {
+    const parent = element.parentElement;
+    let target = 0;
+    if (!parent) return;
+    for (const child of parent.children) {
+      if (child === element || child.classList.contains("match-field")) continue;
+      if (!isShown(child)) continue;
+      target = Math.max(target, child.offsetHeight);
+    }
+    if (target <= 0) return;
+    if (element.style.flex === "none" &&
+        element.offsetWidth === target && element.offsetHeight === target) {
+      return;
+    }
+    element.style.boxSizing = "border-box";
+    element.style.flex = "none";
+    element.style.alignSelf = "center";
+    element.style.width = `${target}px`;
+    element.style.height = `${target}px`;
+  };
+  const observe = () => {
+    const parent = element.parentElement;
+    if (!parent || typeof ResizeObserver !== "function") {
+      sync();
+      return;
+    }
+    const observer = new ResizeObserver(sync);
+    observer.observe(parent);
+    for (const child of parent.children) observer.observe(child);
+    sync();
+  };
+  if (element.parentElement) observe();
+  else queueMicrotask(observe);
+}
+
 function trackResponsiveVisibility(element, media) {
   const responsiveControl = { element, media };
   responsiveControls.push(responsiveControl);
@@ -620,9 +1066,10 @@ function applyResponsiveLayout({ element, layout }, width) {
   element.classList.toggle("align-end", layout.align === "end");
   for (const child of element.children) {
     if (child.dataset.centerControl !== "true") continue;
+    const aspect = child.classList.contains("aspect-fit");
     child.style.alignSelf = type === "horizontal" ? "" : "center";
-    child.style.marginInlineStart = type === "horizontal" ? "auto" : "";
-    child.style.marginInlineEnd = type === "horizontal" ? "auto" : "";
+    child.style.marginInlineStart = type === "horizontal" && !aspect ? "auto" : "";
+    child.style.marginInlineEnd = type === "horizontal" && !aspect ? "auto" : "";
   }
 }
 
@@ -633,38 +1080,79 @@ function outerHeight(element) {
     (Number.parseFloat(style.marginBottom) || 0);
 }
 
+function outerWidth(element) {
+  const style = getComputedStyle(element);
+  return element.offsetWidth +
+    (Number.parseFloat(style.marginLeft) || 0) +
+    (Number.parseFloat(style.marginRight) || 0);
+}
+
+function isShown(element) {
+  return !element.hasAttribute("hidden") && element.style.display !== "none";
+}
+
+function stacksVertically(parentStyle, node, child) {
+  const display = parentStyle.display;
+  if (display === "flex" || display === "inline-flex") {
+    return parentStyle.flexDirection !== "row" &&
+      parentStyle.flexDirection !== "row-reverse";
+  }
+  if (display === "grid" || display === "inline-grid") {
+    return getComputedStyle(node).gridColumnStart ===
+      getComputedStyle(child).gridColumnStart;
+  }
+  return true;
+}
+
 function leftoverSize(element) {
   const windowElement = document.getElementById("window");
   if (!windowElement) return null;
-  const windowStyle = getComputedStyle(windowElement);
-  let availableHeight = windowElement.clientHeight -
-    (Number.parseFloat(windowStyle.paddingTop) || 0) -
-    (Number.parseFloat(windowStyle.paddingBottom) || 0);
+  const controls = document.getElementById("controls");
+  const side = windowElement.classList.contains("ad-side") &&
+    controls && controls.contains(element);
+  const origin = side ? controls : windowElement;
+  const originStyle = getComputedStyle(origin);
+  let availableHeight = origin.clientHeight -
+    (Number.parseFloat(originStyle.paddingTop) || 0) -
+    (Number.parseFloat(originStyle.paddingBottom) || 0);
   let node = element;
-  while (node && node !== windowElement) {
+  while (node && node !== origin) {
     const parent = node.parentElement;
     if (!parent) break;
     const parentStyle = getComputedStyle(parent);
     availableHeight -= (Number.parseFloat(parentStyle.paddingTop) || 0) +
       (Number.parseFloat(parentStyle.paddingBottom) || 0);
-    const horizontal = parentStyle.flexDirection === "row" ||
-      parentStyle.flexDirection === "row-reverse";
-    if (!horizontal) {
-      const visible = [...parent.children].filter((child) => !child.hasAttribute("hidden"));
+    const stacked = [...parent.children].filter((child) =>
+      child !== node && !child.hasAttribute("hidden") &&
+      stacksVertically(parentStyle, node, child));
+    if (stacked.length > 0) {
       const gap = Number.parseFloat(parentStyle.rowGap) ||
         Number.parseFloat(parentStyle.gap) || 0;
-      for (const child of visible) {
-        if (child !== node) availableHeight -= outerHeight(child);
-      }
-      if (visible.length > 1) availableHeight -= gap * (visible.length - 1);
+      for (const child of stacked) availableHeight -= outerHeight(child);
+      availableHeight -= gap * stacked.length;
     }
     node = parent;
   }
   const ownStyle = getComputedStyle(element);
   const parent = element.parentElement;
-  const parentWidth = parent ? parent.clientWidth : windowElement.clientWidth;
-  const availableWidth = parentWidth -
-    (Number.parseFloat(ownStyle.marginLeft) || 0) -
+  const parentStyle = parent ? getComputedStyle(parent) : null;
+  let availableWidth = parent ? parent.clientWidth : origin.clientWidth;
+  const row = parentStyle &&
+    (parentStyle.display === "flex" || parentStyle.display === "inline-flex") &&
+    (parentStyle.flexDirection === "row" || parentStyle.flexDirection === "row-reverse");
+  if (row && parent) {
+    availableWidth -= (Number.parseFloat(parentStyle.paddingLeft) || 0) +
+      (Number.parseFloat(parentStyle.paddingRight) || 0);
+    const siblings = [...parent.children].filter((child) =>
+      child !== element && isShown(child));
+    const gap = Number.parseFloat(parentStyle.columnGap) ||
+      Number.parseFloat(parentStyle.gap) || 0;
+    for (const child of siblings) availableWidth -= outerWidth(child);
+    if (siblings.length > 0) availableWidth -= gap * siblings.length;
+  }
+  const ownCentered = element.style.marginInlineStart === "auto" ||
+    element.style.marginInlineEnd === "auto";
+  availableWidth -= ownCentered ? 0 : (Number.parseFloat(ownStyle.marginLeft) || 0) +
     (Number.parseFloat(ownStyle.marginRight) || 0);
   availableHeight -= (Number.parseFloat(ownStyle.marginTop) || 0) +
     (Number.parseFloat(ownStyle.marginBottom) || 0);
@@ -674,7 +1162,7 @@ function leftoverSize(element) {
   };
 }
 
-function applyAspectFit() {
+export function applyAspectFit() {
   for (const element of document.querySelectorAll("[data-aspect-ratio]")) {
     watchAspectParent(element);
     const ratio = Number(element.dataset.aspectRatio);
@@ -763,6 +1251,28 @@ export function updateResponsiveLayouts() {
 }
 
 export function renderMenus(menus, status, menuBar, actionRuntime, dom) {
+  // A details element stays open on its own. Close the siblings when one opens.
+  function closeSiblingMenus(menu) {
+    const parent = menu.parentElement;
+    if (!parent) return;
+    for (let i = 0; i < parent.children.length; i++) {
+      const other = parent.children[i];
+      if (other === menu || other.tagName !== "DETAILS") continue;
+      other.open = false;
+      other.querySelectorAll("details").forEach((nested) => {
+        nested.open = false;
+      });
+    }
+  }
+
+  function watchMenu(menu) {
+    // Close the other menus on the summary click. That click is what opens this
+    // one, and the open flag may already have flipped by the time the listener runs.
+    menu.querySelector(":scope > summary").addEventListener("click", () => {
+      closeSiblingMenus(menu);
+    });
+  }
+
   function renderItems(items, parent, topDropdown) {
     items.forEach((item) => {
       if (Array.isArray(item.items)) {
@@ -774,6 +1284,7 @@ export function renderMenus(menus, status, menuBar, actionRuntime, dom) {
         nestedItems.className = "menu-items";
         renderItems(item.items, nestedItems, topDropdown);
         nested.append(summary, nestedItems);
+        watchMenu(nested);
         parent.append(nested);
         return;
       }
@@ -784,6 +1295,8 @@ export function renderMenus(menus, status, menuBar, actionRuntime, dom) {
         button.setAttribute("role", "menuitemradio");
         button.setAttribute("aria-checked", "false");
         dom.registerMenuItem(item.group, item.text, button);
+      } else if (dom && dom.registerMenuCommand) {
+        dom.registerMenuCommand(item.text, button);
       }
       button.addEventListener("click", () => {
         writeStatus(status, item.message);
@@ -804,6 +1317,7 @@ export function renderMenus(menus, status, menuBar, actionRuntime, dom) {
     items.className = "menu-items";
     renderItems(menu.items, items, dropdown);
     dropdown.append(summary, items);
+    watchMenu(dropdown);
     menuBar.append(dropdown);
   });
 }

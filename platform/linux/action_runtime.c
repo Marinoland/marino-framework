@@ -1,6 +1,7 @@
 #include "action_runtime.h"
 
 #include "marino_capabilities.h"
+#include "button_icons.h"
 #include "control_renderer.h"
 #include "javascript_highlight.h"
 #include "embedded_resources.h"
@@ -60,6 +61,7 @@ struct _ActionRuntime {
     GHashTable *elements;
     GHashTable *loaded_files;
     GHashTable *menu_groups;
+    GHashTable *menu_items;
     GPtrArray *ready_handlers;
     GPtrArray *key_handlers;
     GHashTable *mutated_text;
@@ -72,6 +74,16 @@ struct _ActionRuntime {
     char *busy_message;
     guint busy_idle;
     GSList *confirm_requests;
+    GSList *color_requests;
+    int reorder_from;
+    int reorder_index;
+    char *reorder_place;
+    int context_index;
+    gboolean vi_keys;
+    GHashTable *plain_keys;
+    GHashTable *intervals;
+    guint next_interval;
+    GSList *clipboard_requests;
 };
 
 #define DOM_CALLBACK(name) \
@@ -80,6 +92,7 @@ struct _ActionRuntime {
 DOM_CALLBACK(dom_get_text);
 DOM_CALLBACK(dom_set_text);
 DOM_CALLBACK(dom_set_image);
+DOM_CALLBACK(dom_set_icon);
 DOM_CALLBACK(dom_set_wireframe);
 DOM_CALLBACK(dom_set_background);
 DOM_CALLBACK(dom_set_foreground);
@@ -92,13 +105,40 @@ DOM_CALLBACK(dom_set_checked);
 DOM_CALLBACK(dom_get_secure);
 DOM_CALLBACK(dom_set_secure);
 DOM_CALLBACK(dom_set_status);
+DOM_CALLBACK(dom_set_title);
 DOM_CALLBACK(dom_set_script_indent);
+DOM_CALLBACK(dom_set_highlight);
 DOM_CALLBACK(dom_set_menu_choice);
+DOM_CALLBACK(dom_set_menu_enabled);
 DOM_CALLBACK(dom_add_panel);
 DOM_CALLBACK(dom_remove_panel);
 DOM_CALLBACK(dom_set_options);
 DOM_CALLBACK(dom_get_selected_index);
+DOM_CALLBACK(dom_set_selected_index);
+DOM_CALLBACK(dom_focused);
+DOM_CALLBACK(dom_get_selection);
+DOM_CALLBACK(dom_set_selection);
+DOM_CALLBACK(dom_selection_range);
+DOM_CALLBACK(dom_editor_page);
+DOM_CALLBACK(dom_set_vi_keys);
+DOM_CALLBACK(dom_set_plain_keys);
+DOM_CALLBACK(dom_set_drop_mark);
+DOM_CALLBACK(dom_set_drag_source);
+DOM_CALLBACK(dom_set_context_menu);
 #undef DOM_CALLBACK
+
+static JSValueRef api_set_interval(JSContextRef context, JSObjectRef function,
+                                   JSObjectRef this_object, size_t argument_count,
+                                   const JSValueRef arguments[], JSValueRef *exception);
+static JSValueRef api_clear_interval(JSContextRef context, JSObjectRef function,
+                                     JSObjectRef this_object, size_t argument_count,
+                                     const JSValueRef arguments[], JSValueRef *exception);
+static JSValueRef clipboard_write(JSContextRef context, JSObjectRef function,
+                                  JSObjectRef this_object, size_t argument_count,
+                                  const JSValueRef arguments[], JSValueRef *exception);
+static JSValueRef clipboard_read(JSContextRef context, JSObjectRef function,
+                                 JSObjectRef this_object, size_t argument_count,
+                                 const JSValueRef arguments[], JSValueRef *exception);
 
 static JSValueRef
 api_platform(JSContextRef context,
@@ -336,6 +376,159 @@ api_confirm(JSContextRef context,
     return promise;
 }
 
+typedef struct {
+    ActionRuntime *runtime;
+    JSObjectRef resolve;
+    JSObjectRef reject;
+} ColorRequest;
+
+static void
+color_request_clear(ColorRequest *request)
+{
+    if (request == NULL || request->runtime == NULL) return;
+    ActionRuntime *runtime = request->runtime;
+    if (request->resolve != NULL) {
+        JSValueUnprotect(runtime->context, request->resolve);
+    }
+    if (request->reject != NULL) {
+        JSValueUnprotect(runtime->context, request->reject);
+    }
+    request->resolve = NULL;
+    request->reject = NULL;
+    request->runtime = NULL;
+    runtime->color_requests = g_slist_remove(runtime->color_requests, request);
+}
+
+static int
+color_channel(double channel)
+{
+    int value = (int) (channel * 255.0 + 0.5);
+    if (value < 0) return 0;
+    if (value > 255) return 255;
+    return value;
+}
+
+static void
+read_pick_color(const char *text, GdkRGBA *color)
+{
+    unsigned int red = 0;
+    unsigned int green = 0;
+    unsigned int blue = 0;
+    color->alpha = 1;
+    if (text != NULL && strlen(text) == 7 && text[0] == '#' &&
+        sscanf(text + 1, "%02x%02x%02x", &red, &green, &blue) == 3) {
+        color->red = red / 255.0;
+        color->green = green / 255.0;
+        color->blue = blue / 255.0;
+        return;
+    }
+    color->red = 0;
+    color->green = 0;
+    color->blue = 0;
+}
+
+static void
+color_choose_done(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    ColorRequest *request = user_data;
+    GError *error = NULL;
+    GdkRGBA *rgba = gtk_color_dialog_choose_rgba_finish(
+        GTK_COLOR_DIALOG(source), result, &error);
+    if (request->runtime != NULL && request->resolve != NULL) {
+        JSContextRef context = request->runtime->context;
+        JSValueRef argument;
+        JSValueRef exception = NULL;
+        if (rgba != NULL) {
+            char hex[8];
+            JSStringRef string;
+            g_snprintf(hex, sizeof hex, "#%02x%02x%02x",
+                       color_channel(rgba->red),
+                       color_channel(rgba->green),
+                       color_channel(rgba->blue));
+            string = JSStringCreateWithUTF8CString(hex);
+            argument = JSValueMakeString(context, string);
+            JSStringRelease(string);
+            gdk_rgba_free(rgba);
+        } else if (error == NULL ||
+                   g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+            argument = JSValueMakeNull(context);
+        } else {
+            JSValueRef message_args[1];
+            JSStringRef message = JSStringCreateWithUTF8CString(error->message);
+            if (request->reject != NULL) {
+                message_args[0] = JSValueMakeString(context, message);
+                JSObjectCallAsFunction(context, request->reject, NULL, 1,
+                                       message_args, &exception);
+            }
+            JSStringRelease(message);
+            g_clear_error(&error);
+            color_request_clear(request);
+            g_free(request);
+            return;
+        }
+        g_clear_error(&error);
+        JSObjectCallAsFunction(context, request->resolve, NULL, 1, &argument, &exception);
+    } else {
+        gdk_rgba_free(rgba);
+        g_clear_error(&error);
+    }
+    color_request_clear(request);
+    g_free(request);
+}
+
+static void set_exception(JSContextRef context, JSValueRef *exception, const char *message);
+
+static JSValueRef
+api_pick_color(JSContextRef context,
+               JSObjectRef function,
+               JSObjectRef this_object,
+               size_t argument_count,
+               const JSValueRef arguments[],
+               JSValueRef *exception)
+{
+    ActionRuntime *runtime = JSObjectGetPrivate(this_object);
+    char *text = NULL;
+    GdkRGBA color;
+    JSObjectRef resolve = NULL;
+    JSObjectRef reject = NULL;
+    JSObjectRef promise;
+    ColorRequest *request;
+    GtkColorDialog *dialog;
+    (void) function;
+    if (argument_count > 0 &&
+        !JSValueIsUndefined(context, arguments[0]) &&
+        !JSValueIsNull(context, arguments[0])) {
+        if (!JSValueIsString(context, arguments[0])) {
+            set_exception(context, exception, "pickColor requires a color.");
+            return JSValueMakeUndefined(context);
+        }
+        text = js_string(context, arguments[0]);
+    }
+    promise = JSObjectMakeDeferredPromise(context, &resolve, &reject, exception);
+    if (promise == NULL || resolve == NULL || reject == NULL || runtime == NULL) {
+        g_free(text);
+        return JSValueMakeUndefined(context);
+    }
+    read_pick_color(text, &color);
+    g_free(text);
+    request = g_new0(ColorRequest, 1);
+    request->runtime = runtime;
+    request->resolve = resolve;
+    request->reject = reject;
+    JSValueProtect(context, resolve);
+    JSValueProtect(context, reject);
+    runtime->color_requests = g_slist_prepend(runtime->color_requests, request);
+    dialog = gtk_color_dialog_new();
+    gtk_color_dialog_set_title(dialog, "Pick a Color");
+    gtk_color_dialog_set_modal(dialog, TRUE);
+    gtk_color_dialog_set_with_alpha(dialog, FALSE);
+    gtk_color_dialog_choose_rgba(
+        dialog, alert_parent(runtime->window), &color, NULL, color_choose_done, request);
+    control_renderer_use_pointing_hand_on_windows();
+    g_object_unref(dialog);
+    return promise;
+}
+
 static void set_exception(JSContextRef context, JSValueRef *exception, const char *message);
 static void call_ready_handler(ActionRuntime *runtime, JSObjectRef handler);
 
@@ -545,9 +738,18 @@ static JSStaticFunction api_functions[] = {
     { "messageBox", api_message_box, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "quit", api_quit, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "confirm", api_confirm, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "pickColor", api_pick_color, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "setBusy", api_set_busy, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "onReady", api_on_ready, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "onKey", api_on_key, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "setInterval", api_set_interval, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "clearInterval", api_clear_interval, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { NULL, NULL, 0 }
+};
+
+static JSStaticFunction clipboard_functions[] = {
+    { "write", clipboard_write, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "read", clipboard_read, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { NULL, NULL, 0 }
 };
 
@@ -562,6 +764,7 @@ static JSStaticFunction dom_functions[] = {
     { "getText", dom_get_text, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "setText", dom_set_text, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "setImage", dom_set_image, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "setIcon", dom_set_icon, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "setWireframe", dom_set_wireframe, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "setBackground", dom_set_background, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "setForeground", dom_set_foreground, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
@@ -574,12 +777,26 @@ static JSStaticFunction dom_functions[] = {
     { "getSecure", dom_get_secure, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "setSecure", dom_set_secure, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "setStatus", dom_set_status, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "setTitle", dom_set_title, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "setScriptIndent", dom_set_script_indent, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "setHighlight", dom_set_highlight, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "setMenuChoice", dom_set_menu_choice, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "setMenuEnabled", dom_set_menu_enabled, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "addPanel", dom_add_panel, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "removePanel", dom_remove_panel, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "setOptions", dom_set_options, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "getSelectedIndex", dom_get_selected_index, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "setSelectedIndex", dom_set_selected_index, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "focused", dom_focused, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "getSelection", dom_get_selection, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "setSelection", dom_set_selection, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "selectionRange", dom_selection_range, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "editorPage", dom_editor_page, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "setViKeys", dom_set_vi_keys, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "setPlainKeys", dom_set_plain_keys, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "setDropMark", dom_set_drop_mark, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "setDragSource", dom_set_drag_source, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "setContextMenu", dom_set_context_menu, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { NULL, NULL, 0 }
 };
 
@@ -607,11 +824,378 @@ set_exception(JSContextRef context, JSValueRef *exception, const char *message)
     }
 }
 
+static JSValueRef
+settle_promise(JSContextRef context, JSValueRef result, const char *reject_message,
+               JSValueRef *exception)
+{
+    JSObjectRef resolve = NULL;
+    JSObjectRef reject = NULL;
+    JSObjectRef promise = JSObjectMakeDeferredPromise(context, &resolve, &reject, exception);
+    JSValueRef argument;
+    if (promise == NULL || resolve == NULL || reject == NULL) {
+        return JSValueMakeUndefined(context);
+    }
+    if (reject_message != NULL) {
+        JSStringRef message = JSStringCreateWithUTF8CString(reject_message);
+        argument = JSValueMakeString(context, message);
+        JSStringRelease(message);
+        JSObjectCallAsFunction(context, reject, NULL, 1, &argument, NULL);
+    } else {
+        argument = result != NULL ? result : JSValueMakeUndefined(context);
+        JSObjectCallAsFunction(context, resolve, NULL, 1, &argument, NULL);
+    }
+    return promise;
+}
+
+typedef struct {
+    ActionRuntime *runtime;
+    JSObjectRef resolve;
+    JSObjectRef reject;
+    GCancellable *cancellable;
+} ClipboardRequest;
+
+static void
+clipboard_request_detach(ClipboardRequest *request)
+{
+    ActionRuntime *runtime;
+    if (request == NULL || request->runtime == NULL) return;
+    runtime = request->runtime;
+    if (request->resolve != NULL) {
+        JSValueUnprotect(runtime->context, request->resolve);
+        request->resolve = NULL;
+    }
+    if (request->reject != NULL) {
+        JSValueUnprotect(runtime->context, request->reject);
+        request->reject = NULL;
+    }
+    runtime->clipboard_requests = g_slist_remove(runtime->clipboard_requests, request);
+    request->runtime = NULL;
+}
+
+static void
+clipboard_request_finish(ClipboardRequest *request)
+{
+    GCancellable *cancellable;
+    if (request == NULL) return;
+    clipboard_request_detach(request);
+    cancellable = request->cancellable;
+    request->cancellable = NULL;
+    if (cancellable != NULL) g_object_unref(cancellable);
+    g_free(request);
+}
+
+static void
+drop_clipboard_requests(ActionRuntime *runtime)
+{
+    while (runtime->clipboard_requests != NULL) {
+        ClipboardRequest *request = runtime->clipboard_requests->data;
+        GCancellable *cancellable = request->cancellable;
+        request->cancellable = NULL;
+        clipboard_request_detach(request);
+        if (cancellable != NULL) {
+            g_cancellable_cancel(cancellable);
+            g_object_unref(cancellable);
+        }
+    }
+}
+
+static void
+clipboard_read_done(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    ClipboardRequest *request = user_data;
+    GError *error = NULL;
+    char *text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(source), result, &error);
+    if (request->runtime != NULL) {
+        JSContextRef context = request->runtime->context;
+        JSValueRef argument;
+        JSValueRef exception = NULL;
+        gboolean no_text = text == NULL &&
+            (error == NULL ||
+             g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND) ||
+             g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED));
+        if (text == NULL && !no_text) {
+            JSStringRef message = JSStringCreateWithUTF8CString("clipboard.read failed.");
+            argument = JSValueMakeString(context, message);
+            JSStringRelease(message);
+            if (request->reject != NULL) {
+                JSObjectCallAsFunction(context, request->reject, NULL, 1, &argument, &exception);
+            }
+        } else {
+            JSStringRef message = JSStringCreateWithUTF8CString(text != NULL ? text : "");
+            argument = JSValueMakeString(context, message);
+            JSStringRelease(message);
+            if (request->resolve != NULL) {
+                JSObjectCallAsFunction(context, request->resolve, NULL, 1, &argument, &exception);
+            }
+        }
+    }
+    g_free(text);
+    g_clear_error(&error);
+    clipboard_request_finish(request);
+}
+
+static JSValueRef
+clipboard_write(JSContextRef context,
+                JSObjectRef function,
+                JSObjectRef this_object,
+                size_t argument_count,
+                const JSValueRef arguments[],
+                JSValueRef *exception)
+{
+    ActionRuntime *runtime = JSObjectGetPrivate(this_object);
+    char *text;
+    GdkClipboard *clipboard;
+    (void) function;
+    if (argument_count < 1 || !JSValueIsString(context, arguments[0])) {
+        return settle_promise(context, NULL, "clipboard.write requires a string.", exception);
+    }
+    text = js_string(context, arguments[0]);
+    if (runtime == NULL || runtime->window == NULL) {
+        g_free(text);
+        return settle_promise(context, NULL, "clipboard.write is unavailable.", exception);
+    }
+    clipboard = gtk_widget_get_clipboard(GTK_WIDGET(runtime->window));
+    if (clipboard == NULL) {
+        g_free(text);
+        return settle_promise(context, NULL, "clipboard.write is unavailable.", exception);
+    }
+    gdk_clipboard_set_text(clipboard, text);
+    g_free(text);
+    return settle_promise(context, NULL, NULL, exception);
+}
+
+static JSValueRef
+clipboard_read(JSContextRef context,
+               JSObjectRef function,
+               JSObjectRef this_object,
+               size_t argument_count,
+               const JSValueRef arguments[],
+               JSValueRef *exception)
+{
+    ActionRuntime *runtime = JSObjectGetPrivate(this_object);
+    GdkClipboard *clipboard;
+    JSObjectRef resolve = NULL;
+    JSObjectRef reject = NULL;
+    JSObjectRef promise;
+    ClipboardRequest *request;
+    (void) function;
+    (void) argument_count;
+    (void) arguments;
+    if (runtime == NULL || runtime->window == NULL) {
+        return settle_promise(context, NULL, "clipboard.read is unavailable.", exception);
+    }
+    clipboard = gtk_widget_get_clipboard(GTK_WIDGET(runtime->window));
+    if (clipboard == NULL) {
+        return settle_promise(context, NULL, "clipboard.read is unavailable.", exception);
+    }
+    promise = JSObjectMakeDeferredPromise(context, &resolve, &reject, exception);
+    if (promise == NULL || resolve == NULL || reject == NULL) {
+        return JSValueMakeUndefined(context);
+    }
+    request = g_new0(ClipboardRequest, 1);
+    request->runtime = runtime;
+    request->resolve = resolve;
+    request->reject = reject;
+    request->cancellable = g_cancellable_new();
+    JSValueProtect(context, resolve);
+    JSValueProtect(context, reject);
+    runtime->clipboard_requests = g_slist_prepend(runtime->clipboard_requests, request);
+    gdk_clipboard_read_text_async(clipboard, request->cancellable,
+                                  clipboard_read_done, request);
+    return promise;
+}
+
+typedef struct {
+    ActionRuntime *runtime;
+    JSObjectRef handler;
+    guint source;
+    guint id;
+    gboolean firing;
+    gboolean dead;
+} MarinoInterval;
+
+static void
+report_script_exception(ActionRuntime *runtime, JSValueRef exception)
+{
+    char *message;
+    char *status;
+    if (runtime == NULL || exception == NULL) return;
+    message = js_string(runtime->context, exception);
+    status = g_strdup_printf("JavaScript action failed: %s", message);
+    control_renderer_set_status(runtime->status, status);
+    if (runtime->status == NULL) {
+        show_message_box(runtime->window, "Script", status);
+    }
+    g_free(status);
+    g_free(message);
+}
+
+static void
+interval_release(MarinoInterval *timer, gboolean remove_source)
+{
+    if (timer == NULL) return;
+    if (remove_source && timer->source != 0) {
+        guint source = timer->source;
+        timer->source = 0;
+        g_source_remove(source);
+    } else {
+        timer->source = 0;
+    }
+    if (timer->handler != NULL && timer->runtime != NULL && timer->runtime->context != NULL) {
+        JSValueUnprotect(timer->runtime->context, timer->handler);
+        timer->handler = NULL;
+    }
+}
+
+static gboolean
+interval_fired(gpointer data)
+{
+    MarinoInterval *timer = data;
+    ActionRuntime *runtime = timer->runtime;
+    JSValueRef exception = NULL;
+    timer->firing = TRUE;
+    JSObjectCallAsFunction(runtime->context, timer->handler, NULL, 0, NULL, &exception);
+    if (exception != NULL) report_script_exception(runtime, exception);
+    timer->firing = FALSE;
+    if (timer->dead) {
+        g_free(timer);
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static void
+interval_clear(ActionRuntime *runtime, guint id)
+{
+    MarinoInterval *timer;
+    if (runtime == NULL || runtime->intervals == NULL || id == 0) return;
+    timer = g_hash_table_lookup(runtime->intervals, GUINT_TO_POINTER(id));
+    if (timer == NULL) return;
+    g_hash_table_steal(runtime->intervals, GUINT_TO_POINTER(id));
+    interval_release(timer, !timer->firing);
+    if (timer->firing) timer->dead = TRUE;
+    else g_free(timer);
+}
+
+static void
+interval_clear_all(ActionRuntime *runtime)
+{
+    GHashTableIter iter;
+    gpointer value;
+    if (runtime == NULL || runtime->intervals == NULL) return;
+    g_hash_table_iter_init(&iter, runtime->intervals);
+    while (g_hash_table_iter_next(&iter, NULL, &value)) {
+        MarinoInterval *timer = value;
+        interval_release(timer, TRUE);
+        g_free(timer);
+    }
+    g_hash_table_steal_all(runtime->intervals);
+    g_hash_table_unref(runtime->intervals);
+    runtime->intervals = NULL;
+}
+
+static gboolean
+js_whole_number(JSContextRef context, JSValueRef value, double *number)
+{
+    double raw;
+    if (value == NULL || !JSValueIsNumber(context, value)) return FALSE;
+    raw = JSValueToNumber(context, value, NULL);
+    if (raw != raw || raw < 0 || raw > (double) G_MAXUINT || raw != (double) (guint) raw) {
+        return FALSE;
+    }
+    *number = raw;
+    return TRUE;
+}
+
+static JSValueRef
+api_set_interval(JSContextRef context,
+                 JSObjectRef function,
+                 JSObjectRef this_object,
+                 size_t argument_count,
+                 const JSValueRef arguments[],
+                 JSValueRef *exception)
+{
+    ActionRuntime *runtime = JSObjectGetPrivate(this_object);
+    JSObjectRef handler;
+    double milliseconds = 0;
+    MarinoInterval *timer;
+    guint id;
+    (void) function;
+    if (runtime == NULL || runtime->intervals == NULL || argument_count < 1 ||
+        !JSValueIsObject(context, arguments[0])) {
+        set_exception(context, exception, "setInterval requires a function.");
+        return JSValueMakeUndefined(context);
+    }
+    handler = JSValueToObject(context, arguments[0], exception);
+    if (handler == NULL || !JSObjectIsFunction(context, handler)) {
+        if (exception == NULL || *exception == NULL) {
+            set_exception(context, exception, "setInterval requires a function.");
+        }
+        return JSValueMakeUndefined(context);
+    }
+    if (argument_count < 2 || !js_whole_number(context, arguments[1], &milliseconds) ||
+        milliseconds < 100.0) {
+        set_exception(context, exception,
+                      "setInterval requires a millisecond count of 100 or more.");
+        return JSValueMakeUndefined(context);
+    }
+    if (runtime->next_interval == 0) runtime->next_interval = 1;
+    id = runtime->next_interval++;
+    if (runtime->next_interval == 0) runtime->next_interval = 1;
+    timer = g_new0(MarinoInterval, 1);
+    timer->runtime = runtime;
+    timer->handler = handler;
+    timer->id = id;
+    JSValueProtect(context, handler);
+    timer->source = g_timeout_add((guint) milliseconds, interval_fired, timer);
+    g_hash_table_insert(runtime->intervals, GUINT_TO_POINTER(id), timer);
+    return JSValueMakeNumber(context, (double) id);
+}
+
+static JSValueRef
+api_clear_interval(JSContextRef context,
+                   JSObjectRef function,
+                   JSObjectRef this_object,
+                   size_t argument_count,
+                   const JSValueRef arguments[],
+                   JSValueRef *exception)
+{
+    ActionRuntime *runtime = JSObjectGetPrivate(this_object);
+    double id = 0;
+    (void) function;
+    (void) exception;
+    if (runtime == NULL || argument_count < 1 ||
+        !js_whole_number(context, arguments[0], &id)) {
+        return JSValueMakeUndefined(context);
+    }
+    interval_clear(runtime, (guint) id);
+    return JSValueMakeUndefined(context);
+}
+
 static GtkWidget *
 get_element(ActionRuntime *runtime, const char *id)
 {
     GtkWidget *widget = g_hash_table_lookup(runtime->elements, id);
     return widget;
+}
+
+/* The nearest rendered control that contains the keyboard focus, or "". */
+static char *
+focused_control_id(ActionRuntime *runtime)
+{
+    GtkWidget *widget;
+    if (runtime == NULL || runtime->window == NULL) {
+        return g_strdup("");
+    }
+    widget = gtk_window_get_focus(runtime->window);
+    while (widget != NULL) {
+        const char *id = g_object_get_data(G_OBJECT(widget), "marino-control-id");
+        if (id != NULL && get_element(runtime, id) == widget) {
+            return g_strdup(id);
+        }
+        widget = gtk_widget_get_parent(widget);
+    }
+    return g_strdup("");
 }
 
 static GtkWidget *
@@ -936,6 +1520,159 @@ revise_text_view(GtkTextView *view, const char *next)
     g_free(current);
 }
 
+/* JavaScript indexes count UTF-16 code units. GTK counts Unicode scalars. */
+static int
+utf16_units_to_chars(const char *utf8, int units)
+{
+    const char *cursor = utf8;
+    int seen = 0;
+    int chars = 0;
+    if (utf8 == NULL || units <= 0) return 0;
+    while (*cursor != '\0' && seen < units) {
+        gunichar ch = g_utf8_get_char_validated(cursor, -1);
+        const char *next;
+        int width;
+        if (ch == (gunichar) -1 || ch == (gunichar) -2) break;
+        width = ch > 0xFFFF ? 2 : 1;
+        if (seen + width > units) break;
+        seen += width;
+        chars++;
+        next = g_utf8_next_char(cursor);
+        if (next == cursor) break;
+        cursor = next;
+    }
+    return chars;
+}
+
+/* GTK offsets count Unicode scalars. JavaScript indexes count UTF-16 units. */
+static int
+chars_to_utf16_units(const char *utf8, int chars)
+{
+    const char *cursor = utf8;
+    int seen = 0;
+    int units = 0;
+    if (utf8 == NULL || chars <= 0) return 0;
+    while (*cursor != '\0' && seen < chars) {
+        gunichar ch = g_utf8_get_char_validated(cursor, -1);
+        const char *next;
+        if (ch == (gunichar) -1 || ch == (gunichar) -2) break;
+        units += ch > 0xFFFF ? 2 : 1;
+        seen++;
+        next = g_utf8_next_char(cursor);
+        if (next == cursor) break;
+        cursor = next;
+    }
+    return units;
+}
+
+static void
+scroll_text_selection(GtkTextView *view, int offset)
+{
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
+    GtkTextIter iter;
+    GtkTextMark *mark;
+    int length = gtk_text_buffer_get_char_count(buffer);
+    if (offset > length) offset = length;
+    if (offset < 0) offset = 0;
+    gtk_text_buffer_get_iter_at_offset(buffer, &iter, offset);
+    mark = gtk_text_buffer_get_mark(buffer, "marino-scroll");
+    if (mark == NULL) {
+        mark = gtk_text_buffer_create_mark(buffer, "marino-scroll", &iter, TRUE);
+    } else {
+        gtk_text_buffer_move_mark(buffer, mark, &iter);
+    }
+    /* Line heights are computed after the edit. scroll_to_iter with a
+     * forced alignment uses the stale heights and jumps to the end of the
+     * buffer; the later pass then jumps back. A mark scroll waits for the
+     * real heights and leaves a caret that is already on screen alone. */
+    gtk_text_view_scroll_to_mark(view, mark, 0.0, FALSE, 0.0, 0.0);
+}
+
+static GtkWidget *
+text_editor(ActionRuntime *runtime, const char *id)
+{
+    JsonObject *spec;
+    const char *type;
+    GtkWidget *root;
+    if (runtime == NULL || id == NULL) return NULL;
+    spec = json_object_get_object_member(runtime->controls, id);
+    if (spec == NULL) return NULL;
+    type = json_object_get_string_member(spec, "type");
+    root = get_element(runtime, id);
+    if (root == NULL || type == NULL) return NULL;
+    if (g_str_equal(type, "textField")) return find_widget(root, GTK_TYPE_ENTRY);
+    if (g_str_equal(type, "textArea")) return find_widget(root, GTK_TYPE_TEXT_VIEW);
+    return NULL;
+}
+
+static char *
+selected_text(GtkWidget *widget)
+{
+    if (GTK_IS_TEXT_VIEW(widget)) {
+        GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(widget));
+        GtkTextIter start;
+        GtkTextIter end;
+        if (!gtk_text_buffer_get_selection_bounds(buffer, &start, &end)) return g_strdup("");
+        return gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
+    }
+    if (GTK_IS_EDITABLE(widget)) {
+        int start = 0;
+        int end = 0;
+        if (!gtk_editable_get_selection_bounds(GTK_EDITABLE(widget), &start, &end)) {
+            return g_strdup("");
+        }
+        if (end < start) {
+            int swap = start;
+            start = end;
+            end = swap;
+        }
+        return g_utf8_substring(gtk_editable_get_text(GTK_EDITABLE(widget)), start, end);
+    }
+    return NULL;
+}
+
+static gboolean
+select_text_range(GtkWidget *widget, int start_units, int end_units)
+{
+    int start_chars;
+    int end_chars;
+    char *text = NULL;
+    if (start_units > end_units) {
+        int swap = start_units;
+        start_units = end_units;
+        end_units = swap;
+    }
+    if (GTK_IS_TEXT_VIEW(widget)) {
+        GtkTextView *view = GTK_TEXT_VIEW(widget);
+        GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
+        GtkTextIter bounds_start;
+        GtkTextIter bounds_end;
+        GtkTextIter start_iter;
+        GtkTextIter end_iter;
+        gtk_text_buffer_get_bounds(buffer, &bounds_start, &bounds_end);
+        text = gtk_text_buffer_get_text(buffer, &bounds_start, &bounds_end, FALSE);
+        start_chars = utf16_units_to_chars(text, start_units);
+        end_chars = utf16_units_to_chars(text, end_units);
+        g_free(text);
+        gtk_text_buffer_get_iter_at_offset(buffer, &end_iter, end_chars);
+        gtk_text_buffer_get_iter_at_offset(buffer, &start_iter, start_chars);
+        gtk_text_buffer_select_range(buffer, &end_iter, &start_iter);
+        gtk_widget_grab_focus(widget);
+        scroll_text_selection(view, start_chars);
+        return TRUE;
+    }
+    if (GTK_IS_EDITABLE(widget)) {
+        text = g_strdup(gtk_editable_get_text(GTK_EDITABLE(widget)));
+        start_chars = utf16_units_to_chars(text, start_units);
+        end_chars = utf16_units_to_chars(text, end_units);
+        g_free(text);
+        gtk_editable_select_region(GTK_EDITABLE(widget), start_chars, end_chars);
+        gtk_widget_grab_focus(widget);
+        return TRUE;
+    }
+    return FALSE;
+}
+
 static gboolean set_value(ActionRuntime *runtime, const char *id, const char *value);
 
 static void
@@ -1185,6 +1922,77 @@ dom_set_image(JSContextRef context,
     return JSValueMakeUndefined(context);
 }
 
+static const char *icon_name_message =
+    "Icon must be add, apply, assets, back, delete, design, down, edit, embed, "
+    "forward, import, open, preview, save, script, settings, or up.";
+
+static JSValueRef
+dom_set_icon(JSContextRef context,
+             JSObjectRef function,
+             JSObjectRef this_object,
+             size_t count,
+             const JSValueRef arguments[],
+             JSValueRef *exception)
+{
+    ActionRuntime *runtime;
+    char *id = NULL;
+    char *name = NULL;
+    GtkWidget *widget;
+    const char *type;
+    (void) function;
+    if (count < 2) {
+        set_exception(context, exception, "setIcon requires a control id and an icon name.");
+        return JSValueMakeUndefined(context);
+    }
+    runtime = JSObjectGetPrivate(this_object);
+    id = js_string(context, arguments[0]);
+    name = js_string(context, arguments[1]);
+    widget = runtime != NULL ? get_element(runtime, id) : NULL;
+    if (runtime == NULL || json_object_get_member(runtime->controls, id) == NULL ||
+        widget == NULL) {
+        char *message = g_strdup_printf("Unknown or unrendered control id: %s",
+                                        id != NULL ? id : "");
+        set_exception(context, exception, message);
+        g_free(message);
+        g_free(id);
+        g_free(name);
+        return JSValueMakeUndefined(context);
+    }
+    type = control_type(runtime, id);
+    if (type != NULL && g_str_equal(type, "button")) {
+        GtkWidget *button = GTK_IS_BUTTON(widget) ? widget : find_widget(widget, GTK_TYPE_BUTTON);
+        const char *gtk_name = button_icon_gtk_name(name);
+        if (button == NULL || gtk_name == NULL) {
+            set_exception(context, exception, icon_name_message);
+            g_free(id);
+            g_free(name);
+            return JSValueMakeUndefined(context);
+        }
+        gtk_button_set_icon_name(GTK_BUTTON(button), gtk_name);
+        g_free(id);
+        g_free(name);
+        return JSValueMakeUndefined(context);
+    }
+    if (type == NULL || !g_str_equal(type, "group")) {
+        char *message = g_strdup_printf("Control '%s' does not display an icon.", id);
+        set_exception(context, exception, message);
+        g_free(message);
+        g_free(id);
+        g_free(name);
+        return JSValueMakeUndefined(context);
+    }
+    if (name[0] != '\0' && button_icon_gtk_name(name) == NULL) {
+        set_exception(context, exception, icon_name_message);
+        g_free(id);
+        g_free(name);
+        return JSValueMakeUndefined(context);
+    }
+    control_renderer_set_icon(widget, name);
+    g_free(id);
+    g_free(name);
+    return JSValueMakeUndefined(context);
+}
+
 static JSValueRef
 dom_set_wireframe(JSContextRef context,
                   JSObjectRef function,
@@ -1352,6 +2160,113 @@ dom_set_script_indent(JSContextRef context,
 }
 
 static JSValueRef
+dom_set_vi_keys(JSContextRef context,
+                JSObjectRef function,
+                JSObjectRef this_object,
+                size_t count,
+                const JSValueRef arguments[],
+                JSValueRef *exception)
+{
+    ActionRuntime *runtime;
+    (void) function;
+    if (count < 1 || !JSValueIsBoolean(context, arguments[0])) {
+        set_exception(context, exception, "setViKeys requires a boolean.");
+        return JSValueMakeUndefined(context);
+    }
+    runtime = JSObjectGetPrivate(this_object);
+    if (runtime != NULL) runtime->vi_keys = JSValueToBoolean(context, arguments[0]);
+    return JSValueMakeUndefined(context);
+}
+
+static JSValueRef
+dom_set_plain_keys(JSContextRef context,
+                   JSObjectRef function,
+                   JSObjectRef this_object,
+                   size_t count,
+                   const JSValueRef arguments[],
+                   JSValueRef *exception)
+{
+    ActionRuntime *runtime = JSObjectGetPrivate(this_object);
+    char *id = count > 0 ? js_string(context, arguments[0]) : g_strdup("");
+    JsonObject *spec = runtime != NULL
+        ? json_object_get_object_member(runtime->controls, id) : NULL;
+    const char *type = spec != NULL ? json_object_get_string_member(spec, "type") : NULL;
+    (void) function;
+    if (type == NULL ||
+        (!g_str_equal(type, "textField") && !g_str_equal(type, "textArea"))) {
+        char *message = g_strdup_printf("Control '%s' does not accept plain keys.", id);
+        set_exception(context, exception, message);
+        g_free(message);
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    if (count < 2 || !JSValueIsBoolean(context, arguments[1])) {
+        set_exception(context, exception, "setPlainKeys requires a boolean.");
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    action_runtime_set_plain_keys(runtime, id, JSValueToBoolean(context, arguments[1]));
+    g_free(id);
+    return JSValueMakeUndefined(context);
+}
+
+static JSValueRef
+dom_set_highlight(JSContextRef context,
+                  JSObjectRef function,
+                  JSObjectRef this_object,
+                  size_t count,
+                  const JSValueRef arguments[],
+                  JSValueRef *exception)
+{
+    ActionRuntime *runtime;
+    char *id;
+    char *language;
+    GtkWidget *root;
+    GtkWidget *view;
+    GtkTextBuffer *buffer;
+    (void) function;
+    if (count < 2) {
+        set_exception(context, exception,
+                      "setHighlight requires a control id and a language of \"javascript\" or \"text\".");
+        return JSValueMakeUndefined(context);
+    }
+    runtime = JSObjectGetPrivate(this_object);
+    id = js_string(context, arguments[0]);
+    language = js_string(context, arguments[1]);
+    if (!g_str_equal(language, "javascript") && !g_str_equal(language, "text")) {
+        set_exception(context, exception,
+                      "setHighlight language must be \"javascript\" or \"text\".");
+        g_free(id);
+        g_free(language);
+        return JSValueMakeUndefined(context);
+    }
+    root = get_element(runtime, id);
+    if (json_object_get_member(runtime->controls, id) == NULL || root == NULL) {
+        char *message = g_strdup_printf("Unknown or unrendered control id: %s", id);
+        set_exception(context, exception, message);
+        g_free(message);
+        g_free(id);
+        g_free(language);
+        return JSValueMakeUndefined(context);
+    }
+    view = find_widget(root, GTK_TYPE_TEXT_VIEW);
+    buffer = view != NULL ? gtk_text_view_get_buffer(GTK_TEXT_VIEW(view)) : NULL;
+    if (buffer == NULL ||
+        g_object_get_data(G_OBJECT(buffer), "marino-javascript") == NULL) {
+        char *message = g_strdup_printf("Highlight is not supported by control '%s'.", id);
+        set_exception(context, exception, message);
+        g_free(message);
+        g_free(id);
+        g_free(language);
+        return JSValueMakeUndefined(context);
+    }
+    javascript_highlight_set_language(buffer, language);
+    g_free(id);
+    g_free(language);
+    return JSValueMakeUndefined(context);
+}
+
+static JSValueRef
 dom_set_visible(JSContextRef context,
                 JSObjectRef function,
                 JSObjectRef this_object,
@@ -1470,6 +2385,225 @@ dom_revise_text(JSContextRef context,
     g_free(id);
     g_free(value);
     return JSValueMakeUndefined(context);
+}
+
+static gboolean
+js_selection_index(JSContextRef context, JSValueRef value, int *index, JSValueRef *exception)
+{
+    double number;
+    if (!JSValueIsNumber(context, value)) {
+        set_exception(context, exception, "Selection indexes must be zero or greater.");
+        return FALSE;
+    }
+    number = JSValueToNumber(context, value, exception);
+    if (*exception != NULL) return FALSE;
+    if (!(number >= 0) || number > 2000000000.0 || number != (double) (int) number) {
+        set_exception(context, exception, "Selection indexes must be zero or greater.");
+        return FALSE;
+    }
+    *index = (int) number;
+    return TRUE;
+}
+
+static JSValueRef
+dom_get_selection(JSContextRef context,
+                  JSObjectRef function,
+                  JSObjectRef this_object,
+                  size_t count,
+                  const JSValueRef arguments[],
+                  JSValueRef *exception)
+{
+    ActionRuntime *runtime;
+    char *id;
+    GtkWidget *widget;
+    char *text;
+    JSStringRef string;
+    JSValueRef result;
+    (void) function;
+    if (count < 1 || !JSValueIsString(context, arguments[0])) {
+        set_exception(context, exception, "getSelection requires a control id.");
+        return JSValueMakeUndefined(context);
+    }
+    runtime = JSObjectGetPrivate(this_object);
+    id = js_string(context, arguments[0]);
+    widget = text_editor(runtime, id);
+    if (widget == NULL) {
+        char *message = g_strdup_printf("Control '%s' does not expose a selection.", id);
+        set_exception(context, exception, message);
+        g_free(message);
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    g_free(id);
+    text = selected_text(widget);
+    if (text == NULL) text = g_strdup("");
+    string = JSStringCreateWithUTF8CString(text);
+    result = JSValueMakeString(context, string);
+    JSStringRelease(string);
+    g_free(text);
+    return result;
+}
+
+static JSValueRef
+dom_set_selection(JSContextRef context,
+                  JSObjectRef function,
+                  JSObjectRef this_object,
+                  size_t count,
+                  const JSValueRef arguments[],
+                  JSValueRef *exception)
+{
+    ActionRuntime *runtime;
+    char *id;
+    GtkWidget *widget;
+    int start = 0;
+    int end = 0;
+    (void) function;
+    if (count < 3 || !JSValueIsString(context, arguments[0])) {
+        set_exception(context, exception, "setSelection requires a control id, start, and end.");
+        return JSValueMakeUndefined(context);
+    }
+    if (!js_selection_index(context, arguments[1], &start, exception) ||
+        !js_selection_index(context, arguments[2], &end, exception)) {
+        return JSValueMakeUndefined(context);
+    }
+    runtime = JSObjectGetPrivate(this_object);
+    id = js_string(context, arguments[0]);
+    widget = text_editor(runtime, id);
+    if (widget == NULL || !select_text_range(widget, start, end)) {
+        char *message = g_strdup_printf("Control '%s' does not expose a selection.", id);
+        set_exception(context, exception, message);
+        g_free(message);
+    }
+    g_free(id);
+    return JSValueMakeUndefined(context);
+}
+
+static gboolean
+editor_utf16_offsets(GtkWidget *widget, int *caret_units, int *anchor_units)
+{
+    char *text = NULL;
+    int caret_chars = 0;
+    int anchor_chars = 0;
+    if (GTK_IS_TEXT_VIEW(widget)) {
+        GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(widget));
+        GtkTextIter caret;
+        GtkTextIter anchor;
+        GtkTextIter bounds_start;
+        GtkTextIter bounds_end;
+        gtk_text_buffer_get_iter_at_mark(buffer, &caret,
+                                         gtk_text_buffer_get_insert(buffer));
+        gtk_text_buffer_get_iter_at_mark(buffer, &anchor,
+                                         gtk_text_buffer_get_selection_bound(buffer));
+        caret_chars = gtk_text_iter_get_offset(&caret);
+        anchor_chars = gtk_text_iter_get_offset(&anchor);
+        gtk_text_buffer_get_bounds(buffer, &bounds_start, &bounds_end);
+        text = gtk_text_buffer_get_text(buffer, &bounds_start, &bounds_end, FALSE);
+    } else if (GTK_IS_EDITABLE(widget)) {
+        GtkEditable *editable = GTK_EDITABLE(widget);
+        int start = 0;
+        int end = 0;
+        caret_chars = gtk_editable_get_position(editable);
+        if (gtk_editable_get_selection_bounds(editable, &start, &end)) {
+            anchor_chars = caret_chars == start ? end : start;
+        } else {
+            anchor_chars = caret_chars;
+        }
+        text = g_strdup(gtk_editable_get_text(editable));
+    } else {
+        return FALSE;
+    }
+    *caret_units = chars_to_utf16_units(text, caret_chars);
+    *anchor_units = chars_to_utf16_units(text, anchor_chars);
+    g_free(text);
+    return TRUE;
+}
+
+static JSValueRef
+dom_selection_range(JSContextRef context,
+                    JSObjectRef function,
+                    JSObjectRef this_object,
+                    size_t count,
+                    const JSValueRef arguments[],
+                    JSValueRef *exception)
+{
+    ActionRuntime *runtime;
+    char *id;
+    GtkWidget *widget;
+    int caret = 0;
+    int anchor = 0;
+    char buffer[64];
+    JSStringRef string;
+    JSValueRef result;
+    (void) function;
+    if (count < 1 || !JSValueIsString(context, arguments[0])) {
+        set_exception(context, exception, "selectionRange requires a control id.");
+        return JSValueMakeUndefined(context);
+    }
+    runtime = JSObjectGetPrivate(this_object);
+    id = js_string(context, arguments[0]);
+    widget = text_editor(runtime, id);
+    if (widget == NULL || !editor_utf16_offsets(widget, &caret, &anchor)) {
+        char *message = g_strdup_printf("Control '%s' does not expose a selection.", id);
+        set_exception(context, exception, message);
+        g_free(message);
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    g_free(id);
+    g_snprintf(buffer, sizeof buffer, "%d %d", caret, anchor);
+    string = JSStringCreateWithUTF8CString(buffer);
+    result = JSValueMakeString(context, string);
+    JSStringRelease(string);
+    return result;
+}
+
+static int
+editor_page_lines(GtkWidget *widget)
+{
+    GdkRectangle visible;
+    PangoLayout *layout;
+    int height = 0;
+    int lines;
+    if (!GTK_IS_TEXT_VIEW(widget)) return 1;
+    gtk_text_view_get_visible_rect(GTK_TEXT_VIEW(widget), &visible);
+    layout = gtk_widget_create_pango_layout(widget, "M");
+    if (layout == NULL) return 1;
+    pango_layout_get_pixel_size(layout, NULL, &height);
+    g_object_unref(layout);
+    if (height < 1) height = 1;
+    lines = visible.height / height;
+    if (lines < 1) return 1;
+    return lines;
+}
+
+static JSValueRef
+dom_editor_page(JSContextRef context,
+                JSObjectRef function,
+                JSObjectRef this_object,
+                size_t count,
+                const JSValueRef arguments[],
+                JSValueRef *exception)
+{
+    ActionRuntime *runtime;
+    char *id;
+    GtkWidget *widget;
+    (void) function;
+    if (count < 1 || !JSValueIsString(context, arguments[0])) {
+        set_exception(context, exception, "editorPage requires a control id.");
+        return JSValueMakeUndefined(context);
+    }
+    runtime = JSObjectGetPrivate(this_object);
+    id = js_string(context, arguments[0]);
+    widget = text_editor(runtime, id);
+    if (widget == NULL) {
+        char *message = g_strdup_printf("Control '%s' does not expose a selection.", id);
+        set_exception(context, exception, message);
+        g_free(message);
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    g_free(id);
+    return JSValueMakeNumber(context, editor_page_lines(widget));
 }
 
 static JSValueRef
@@ -1602,6 +2736,37 @@ dom_set_status(JSContextRef context,
     return JSValueMakeUndefined(context);
 }
 
+/* The title bar stays one line. A newline would break the header. */
+static JSValueRef
+dom_set_title(JSContextRef context,
+              JSObjectRef function,
+              JSObjectRef this_object,
+              size_t count,
+              const JSValueRef arguments[],
+              JSValueRef *exception)
+{
+    ActionRuntime *runtime;
+    GtkWindow *window;
+    char *text;
+    char *cursor;
+    (void) function;
+    (void) exception;
+    if (count < 1) return JSValueMakeUndefined(context);
+    runtime = JSObjectGetPrivate(this_object);
+    window = action_runtime_window(runtime);
+    text = js_string(context, arguments[0]);
+    if (window != NULL && text != NULL) {
+        for (cursor = text; *cursor != '\0'; cursor++) {
+            if (*cursor == '\n' || *cursor == '\r' || *cursor == '\t') {
+                *cursor = ' ';
+            }
+        }
+        gtk_window_set_title(window, text);
+    }
+    g_free(text);
+    return JSValueMakeUndefined(context);
+}
+
 static JSValueRef
 dom_set_menu_choice(JSContextRef context,
                     JSObjectRef function,
@@ -1627,6 +2792,29 @@ dom_set_menu_choice(JSContextRef context,
     return JSValueMakeUndefined(context);
 }
 
+static JSValueRef
+dom_set_menu_enabled(JSContextRef context,
+                     JSObjectRef function,
+                     JSObjectRef this_object,
+                     size_t count,
+                     const JSValueRef arguments[],
+                     JSValueRef *exception)
+{
+    ActionRuntime *runtime;
+    char *text;
+    (void) function;
+    if (count < 2 || !JSValueIsString(context, arguments[0]) ||
+        !JSValueIsBoolean(context, arguments[1])) {
+        set_exception(context, exception, "setMenuEnabled requires item text and a boolean.");
+        return JSValueMakeUndefined(context);
+    }
+    runtime = JSObjectGetPrivate(this_object);
+    text = js_string(context, arguments[0]);
+    action_runtime_set_menu_enabled(runtime, text, JSValueToBoolean(context, arguments[1]));
+    g_free(text);
+    return JSValueMakeUndefined(context);
+}
+
 static gboolean
 control_is_rendered(ActionRuntime *runtime, const char *id)
 {
@@ -1641,11 +2829,21 @@ unregister_tree(ActionRuntime *runtime, const char *id)
     if (spec != NULL) {
         const char *type = json_object_get_string_member(spec, "type");
         if (type != NULL &&
-            (g_str_equal(type, "panel") || g_str_equal(type, "scrollPanel"))) {
+            (g_str_equal(type, "panel") || g_str_equal(type, "scrollPanel") ||
+             g_str_equal(type, "tabs"))) {
             JsonArray *children = json_object_get_array_member(spec, "children");
-            for (guint index = 0; index < json_array_get_length(children); index++) {
+            guint index;
+            for (index = 0; index < json_array_get_length(children); index++) {
                 unregister_tree(runtime, json_node_get_string(
                     json_array_get_element(children, index)));
+            }
+            if (g_str_equal(type, "tabs") &&
+                json_object_has_member(spec, "leading")) {
+                JsonArray *leading = json_object_get_array_member(spec, "leading");
+                for (index = 0; index < json_array_get_length(leading); index++) {
+                    unregister_tree(runtime, json_node_get_string(
+                        json_array_get_element(leading, index)));
+                }
             }
         }
     }
@@ -1717,6 +2915,12 @@ selection_index(ActionRuntime *runtime, const char *id, int *index)
 {
     const char *type = control_type(runtime, id);
     GtkWidget *root = get_element(runtime, id);
+    if (type != NULL && g_str_equal(type, "tabs")) {
+        int tab = control_renderer_tab_index(root);
+        if (tab < 0) return FALSE;
+        *index = tab;
+        return TRUE;
+    }
     if (g_str_equal(type, "list")) {
         GtkWidget *list = find_widget(root, GTK_TYPE_LIST_BOX);
         if (list == NULL) return FALSE;
@@ -1738,6 +2942,17 @@ gboolean
 action_runtime_is_updating(const ActionRuntime *runtime)
 {
     return runtime != NULL && runtime->updating > 0;
+}
+
+void
+action_runtime_set_quiet(ActionRuntime *runtime, gboolean quiet)
+{
+    if (runtime == NULL) return;
+    if (quiet) {
+        runtime->updating++;
+        return;
+    }
+    if (runtime->updating > 0) runtime->updating--;
 }
 
 static void
@@ -1993,6 +3208,536 @@ dom_get_selected_index(JSContextRef context,
     return JSValueMakeNumber(context, index);
 }
 
+static JSValueRef
+dom_set_selected_index(JSContextRef context,
+                       JSObjectRef function,
+                       JSObjectRef this_object,
+                       size_t count,
+                       const JSValueRef arguments[],
+                       JSValueRef *exception)
+{
+    ActionRuntime *runtime;
+    char *id;
+    double number;
+    const char *type;
+    GtkWidget *widget;
+    (void) function;
+    if (count < 2) {
+        set_exception(context, exception,
+                      "setSelectedIndex requires a control id and an index.");
+        return JSValueMakeUndefined(context);
+    }
+    runtime = JSObjectGetPrivate(this_object);
+    id = js_string(context, arguments[0]);
+    number = JSValueToNumber(context, arguments[1], exception);
+    if ((exception != NULL && *exception != NULL) ||
+        !(number >= 0) || number > 100000 || number != (double) (int) number) {
+        g_free(id);
+        if (exception == NULL || *exception == NULL) {
+            set_exception(context, exception, "selectedIndex is out of range.");
+        }
+        return JSValueMakeUndefined(context);
+    }
+    if (!control_is_rendered(runtime, id) ||
+        (type = control_type(runtime, id)) == NULL ||
+        !g_str_equal(type, "tabs")) {
+        char *message = g_strdup_printf("Control '%s' is not a tabs control.", id);
+        set_exception(context, exception, message);
+        g_free(message);
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    widget = get_element(runtime, id);
+    if (!control_renderer_select_tab(widget, (int) number, FALSE)) {
+        set_exception(context, exception, "selectedIndex is out of range.");
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    g_free(id);
+    return JSValueMakeUndefined(context);
+}
+
+static JSValueRef
+dom_focused(JSContextRef context,
+            JSObjectRef function,
+            JSObjectRef this_object,
+            size_t count,
+            const JSValueRef arguments[],
+            JSValueRef *exception)
+{
+    ActionRuntime *runtime = JSObjectGetPrivate(this_object);
+    char *id;
+    JSStringRef string;
+    JSValueRef value;
+    (void) function;
+    (void) count;
+    (void) arguments;
+    (void) exception;
+    id = focused_control_id(runtime);
+    string = JSStringCreateWithUTF8CString(id);
+    value = JSValueMakeString(context, string);
+    JSStringRelease(string);
+    g_free(id);
+    return value;
+}
+
+static JSValueRef
+dom_set_drop_mark(JSContextRef context,
+                  JSObjectRef function,
+                  JSObjectRef this_object,
+                  size_t count,
+                  const JSValueRef arguments[],
+                  JSValueRef *exception)
+{
+    ActionRuntime *runtime;
+    char *id = NULL;
+    char *place = NULL;
+    double raw;
+    int index;
+    GtkWidget *root;
+    GtkWidget *list;
+    (void) function;
+    if (count < 3 || !JSValueIsString(context, arguments[0]) ||
+        !JSValueIsNumber(context, arguments[1]) ||
+        !JSValueIsString(context, arguments[2])) {
+        set_exception(context, exception,
+                      "setDropMark requires a list, an index, and a place.");
+        return JSValueMakeUndefined(context);
+    }
+    runtime = JSObjectGetPrivate(this_object);
+    id = js_string(context, arguments[0]);
+    place = js_string(context, arguments[2]);
+    raw = JSValueToNumber(context, arguments[1], exception);
+    if ((exception != NULL && *exception != NULL) || raw != raw) {
+        g_free(id);
+        g_free(place);
+        return JSValueMakeUndefined(context);
+    }
+    index = (int) raw;
+    if (!control_is_rendered(runtime, id) || control_type(runtime, id) == NULL ||
+        !g_str_equal(control_type(runtime, id), "list")) {
+        char *message = g_strdup_printf("Control '%s' is not a list.", id);
+        set_exception(context, exception, message);
+        g_free(message);
+        g_free(id);
+        g_free(place);
+        return JSValueMakeUndefined(context);
+    }
+    root = get_element(runtime, id);
+    list = find_widget(root, GTK_TYPE_LIST_BOX);
+    if (list == NULL) {
+        char *message = g_strdup_printf("Control '%s' is not a list.", id);
+        set_exception(context, exception, message);
+        g_free(message);
+        g_free(id);
+        g_free(place);
+        return JSValueMakeUndefined(context);
+    }
+    if (index < 0 || place[0] == '\0') {
+        control_renderer_set_drop_mark(list, -1, "");
+        g_free(id);
+        g_free(place);
+        return JSValueMakeUndefined(context);
+    }
+    if (!g_str_equal(place, "before") && !g_str_equal(place, "after") &&
+        !g_str_equal(place, "into")) {
+        set_exception(context, exception,
+                      "setDropMark place must be before, after, or into.");
+        g_free(id);
+        g_free(place);
+        return JSValueMakeUndefined(context);
+    }
+    if (gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), index) == NULL) {
+        set_exception(context, exception, "Drop mark index is out of range.");
+        g_free(id);
+        g_free(place);
+        return JSValueMakeUndefined(context);
+    }
+    control_renderer_set_drop_mark(list, index, place);
+    g_free(id);
+    g_free(place);
+    return JSValueMakeUndefined(context);
+}
+
+static int
+list_row_count(GtkWidget *list)
+{
+    int count = 0;
+    if (list == NULL || !GTK_IS_LIST_BOX(list)) return 0;
+    while (gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), count) != NULL) count++;
+    return count;
+}
+
+static JSValueRef
+dom_set_drag_source(JSContextRef context,
+                    JSObjectRef function,
+                    JSObjectRef this_object,
+                    size_t count,
+                    const JSValueRef arguments[],
+                    JSValueRef *exception)
+{
+    ActionRuntime *runtime;
+    char *id;
+    GtkWidget *root;
+    GtkWidget *list;
+    double raw;
+    int rows;
+    char *message;
+    (void) function;
+    runtime = JSObjectGetPrivate(this_object);
+    id = count > 0 ? js_string(context, arguments[0]) : g_strdup("");
+    if (runtime == NULL || !control_is_rendered(runtime, id) ||
+        control_type(runtime, id) == NULL ||
+        !g_str_equal(control_type(runtime, id), "list")) {
+        message = g_strdup_printf("Control '%s' is not a list.", id);
+        set_exception(context, exception, message);
+        g_free(message);
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    root = get_element(runtime, id);
+    list = find_widget(root, GTK_TYPE_LIST_BOX);
+    if (list == NULL) {
+        message = g_strdup_printf("Control '%s' is not a list.", id);
+        set_exception(context, exception, message);
+        g_free(message);
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    if (g_object_get_data(G_OBJECT(list), "marino-reorder") == NULL) {
+        message = g_strdup_printf("Control '%s' does not expose a drag source.", id);
+        set_exception(context, exception, message);
+        g_free(message);
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    rows = list_row_count(list);
+    raw = count > 1 ? JSValueToNumber(context, arguments[1], exception) : -1;
+    if (count < 2 || !JSValueIsNumber(context, arguments[1]) ||
+        (exception != NULL && *exception != NULL) ||
+        raw != raw || !(raw >= 0) || raw >= (double) rows ||
+        raw != (double) (int) raw) {
+        set_exception(context, exception, "Drag source index is out of range.");
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    if (!control_renderer_assign_drag_source(list, (int) raw)) {
+        message = g_strdup_printf("Control '%s' does not expose a drag source.", id);
+        set_exception(context, exception, message);
+        g_free(message);
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    g_free(id);
+    return JSValueMakeUndefined(context);
+}
+
+static void
+menu_error(char **error, const char *message)
+{
+    if (error != NULL && *error == NULL && message != NULL) {
+        *error = g_strdup(message);
+    }
+}
+
+static gboolean
+js_is_array(JSContextRef context, JSValueRef value)
+{
+    JSStringRef name;
+    JSValueRef ctor;
+    if (value == NULL || !JSValueIsObject(context, value)) return FALSE;
+    name = JSStringCreateWithUTF8CString("Array");
+    ctor = JSObjectGetProperty(context, JSContextGetGlobalObject(context), name, NULL);
+    JSStringRelease(name);
+    if (ctor == NULL || !JSValueIsObject(context, ctor)) return FALSE;
+    return JSValueIsInstanceOfConstructor(context, value, (JSObjectRef) ctor, NULL);
+}
+
+static JSValueRef
+js_property(JSContextRef context, JSObjectRef object, const char *name, gboolean *present)
+{
+    JSStringRef property = JSStringCreateWithUTF8CString(name);
+    gboolean has = JSObjectHasProperty(context, object, property);
+    JSValueRef value = NULL;
+    if (has) value = JSObjectGetProperty(context, object, property, NULL);
+    JSStringRelease(property);
+    if (present != NULL) {
+        *present = has && value != NULL && !JSValueIsUndefined(context, value);
+    }
+    return value;
+}
+
+static gboolean
+js_object_length(JSContextRef context, JSObjectRef object, guint *length)
+{
+    JSValueRef value = js_property(context, object, "length", NULL);
+    double raw;
+    if (!JSValueIsNumber(context, value)) return FALSE;
+    raw = JSValueToNumber(context, value, NULL);
+    if (raw != raw || raw < 0 || raw > 100000 || raw != (double) (guint) raw) return FALSE;
+    *length = (guint) raw;
+    return TRUE;
+}
+
+static gboolean
+copy_nonempty_string(JSContextRef context, JSValueRef value, char **owned)
+{
+    char *text;
+    char *trimmed;
+    if (owned != NULL) *owned = NULL;
+    if (value == NULL || !JSValueIsString(context, value)) return FALSE;
+    text = js_string(context, value);
+    trimmed = g_strdup(text);
+    g_strstrip(trimmed);
+    if (trimmed[0] == '\0') {
+        g_free(trimmed);
+        g_free(text);
+        return FALSE;
+    }
+    g_free(trimmed);
+    if (owned != NULL) *owned = text;
+    else g_free(text);
+    return TRUE;
+}
+
+static gboolean
+remember_menu_group(GHashTable *groups, const char *group, const char *text, char **error)
+{
+    GHashTable *seen = g_hash_table_lookup(groups, group);
+    if (seen == NULL) {
+        seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+        g_hash_table_insert(groups, g_strdup(group), seen);
+    }
+    if (g_hash_table_contains(seen, text)) {
+        if (error != NULL && *error == NULL) {
+            *error = g_strdup_printf("Menu group '%s' repeats '%s'.", group, text);
+        }
+        return FALSE;
+    }
+    g_hash_table_insert(seen, g_strdup(text), GINT_TO_POINTER(1));
+    return TRUE;
+}
+
+static void
+unref_json_array(gpointer data)
+{
+    if (data != NULL) json_array_unref(data);
+}
+
+static JsonArray *
+context_items_from_js(JSContextRef context, JSValueRef value, gboolean nested,
+                      GHashTable *groups, char **error)
+{
+    JSObjectRef array_object;
+    JsonArray *array;
+    guint length = 0;
+    guint index;
+    if (error != NULL && *error != NULL) return NULL;
+    if (!js_is_array(context, value)) {
+        menu_error(error, nested
+            ? "menu.items must contain at least one item."
+            : "setContextMenu requires an array of menu items.");
+        return NULL;
+    }
+    array_object = (JSObjectRef) value;
+    if (!js_object_length(context, array_object, &length)) {
+        menu_error(error, nested
+            ? "menu.items must contain at least one item."
+            : "setContextMenu requires an array of menu items.");
+        return NULL;
+    }
+    if (nested && length == 0) {
+        menu_error(error, "menu.items must contain at least one item.");
+        return NULL;
+    }
+    array = json_array_new();
+    for (index = 0; index < length; index++) {
+        JSValueRef element = JSObjectGetPropertyAtIndex(context, array_object, index, NULL);
+        JSObjectRef item;
+        JsonObject *object;
+        char *text = NULL;
+        gboolean has_items = FALSE;
+        gboolean has_action = FALSE;
+        gboolean has_group = FALSE;
+        gboolean has_message = FALSE;
+        JSValueRef items_value;
+        JSValueRef action_value;
+        JSValueRef group_value;
+        JSValueRef message_value;
+        if (element == NULL || JSValueIsNull(context, element) ||
+            !JSValueIsObject(context, element) || js_is_array(context, element)) {
+            menu_error(error, "menu item must be an object.");
+            json_array_unref(array);
+            return NULL;
+        }
+        item = (JSObjectRef) element;
+        if (!copy_nonempty_string(context, js_property(context, item, "text", NULL), &text)) {
+            menu_error(error, "menu item.text must be a non-empty string.");
+            json_array_unref(array);
+            return NULL;
+        }
+        items_value = js_property(context, item, "items", &has_items);
+        action_value = js_property(context, item, "action", &has_action);
+        group_value = js_property(context, item, "group", &has_group);
+        message_value = js_property(context, item, "message", &has_message);
+        object = json_object_new();
+        json_object_set_string_member(object, "text", text);
+        if (has_items) {
+            JsonArray *children;
+            char *message = NULL;
+            if (has_action || has_group) {
+                menu_error(error, "A submenu cannot have an action or a group.");
+                g_free(text);
+                json_object_unref(object);
+                json_array_unref(array);
+                return NULL;
+            }
+            if (has_message) {
+                if (!copy_nonempty_string(context, message_value, &message)) {
+                    menu_error(error, "menu item.message must be a non-empty string.");
+                    g_free(text);
+                    json_object_unref(object);
+                    json_array_unref(array);
+                    return NULL;
+                }
+                json_object_set_string_member(object, "message", message);
+                g_free(message);
+            }
+            children = context_items_from_js(context, items_value, TRUE, groups, error);
+            if (children == NULL) {
+                g_free(text);
+                json_object_unref(object);
+                json_array_unref(array);
+                return NULL;
+            }
+            json_object_set_array_member(object, "items", children);
+        } else {
+            char *message = NULL;
+            if (!copy_nonempty_string(context, message_value, &message)) {
+                menu_error(error, "menu item.message must be a non-empty string.");
+                g_free(text);
+                json_object_unref(object);
+                json_array_unref(array);
+                return NULL;
+            }
+            json_object_set_string_member(object, "message", message);
+            g_free(message);
+            if (has_action) {
+                JSObjectRef action;
+                char *function = NULL;
+                JsonObject *action_object;
+                if (action_value == NULL || JSValueIsNull(context, action_value) ||
+                    !JSValueIsObject(context, action_value) ||
+                    js_is_array(context, action_value)) {
+                    menu_error(error, "menu action must specify a function.");
+                    g_free(text);
+                    json_object_unref(object);
+                    json_array_unref(array);
+                    return NULL;
+                }
+                action = (JSObjectRef) action_value;
+                if (!copy_nonempty_string(context,
+                                          js_property(context, action, "function", NULL),
+                                          &function)) {
+                    menu_error(error, "menu action.function must be a non-empty string.");
+                    g_free(text);
+                    json_object_unref(object);
+                    json_array_unref(array);
+                    return NULL;
+                }
+                action_object = json_object_new();
+                json_object_set_string_member(action_object, "function", function);
+                json_object_set_object_member(object, "action", action_object);
+                g_free(function);
+            }
+            if (has_group) {
+                char *group = NULL;
+                if (!copy_nonempty_string(context, group_value, &group) ||
+                    !remember_menu_group(groups, group, text, error)) {
+                    if (error == NULL || *error == NULL) {
+                        menu_error(error, "menu item.group must be a non-empty string.");
+                    }
+                    g_free(group);
+                    g_free(text);
+                    json_object_unref(object);
+                    json_array_unref(array);
+                    return NULL;
+                }
+                json_object_set_string_member(object, "group", group);
+                g_free(group);
+            }
+        }
+        json_array_add_object_element(array, object);
+        g_free(text);
+    }
+    return array;
+}
+
+static JSValueRef
+dom_set_context_menu(JSContextRef context,
+                     JSObjectRef function,
+                     JSObjectRef this_object,
+                     size_t count,
+                     const JSValueRef arguments[],
+                     JSValueRef *exception)
+{
+    ActionRuntime *runtime;
+    char *id;
+    GtkWidget *root;
+    GtkWidget *list;
+    GHashTable *groups;
+    JsonArray *items;
+    char *error = NULL;
+    char *message;
+    (void) function;
+    runtime = JSObjectGetPrivate(this_object);
+    id = count > 0 ? js_string(context, arguments[0]) : g_strdup("");
+    if (runtime == NULL || !control_is_rendered(runtime, id) ||
+        control_type(runtime, id) == NULL ||
+        !g_str_equal(control_type(runtime, id), "list")) {
+        message = g_strdup_printf("Control '%s' is not a list.", id);
+        set_exception(context, exception, message);
+        g_free(message);
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    root = get_element(runtime, id);
+    list = find_widget(root, GTK_TYPE_LIST_BOX);
+    if (list == NULL) {
+        message = g_strdup_printf("Control '%s' is not a list.", id);
+        set_exception(context, exception, message);
+        g_free(message);
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    if (g_object_get_data(G_OBJECT(list), "marino-context-items") == NULL) {
+        message = g_strdup_printf("Control '%s' does not show a context menu.", id);
+        set_exception(context, exception, message);
+        g_free(message);
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    if (count < 2 || !js_is_array(context, arguments[1])) {
+        set_exception(context, exception, "setContextMenu requires an array of menu items.");
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    groups = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                   (GDestroyNotify) g_hash_table_unref);
+    items = context_items_from_js(context, arguments[1], FALSE, groups, &error);
+    g_hash_table_unref(groups);
+    if (items == NULL) {
+        set_exception(context, exception,
+                      error != NULL ? error : "setContextMenu requires an array of menu items.");
+        g_free(error);
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    g_object_set_data_full(G_OBJECT(list), "marino-context-items", items, unref_json_array);
+    g_free(id);
+    return JSValueMakeUndefined(context);
+}
+
 static void
 set_property(JSContextRef context, JSObjectRef object, const char *name, JSValueRef value)
 {
@@ -2033,6 +3778,25 @@ new_event(ActionRuntime *runtime, const char *id, const char *event_type)
     } else {
         set_property(context, event, "checked", JSValueMakeNull(context));
     }
+    if (g_str_equal(event_type, "reorder")) {
+        set_property(context, event, "from",
+                     JSValueMakeNumber(context, runtime->reorder_from));
+        set_property(context, event, "index",
+                     JSValueMakeNumber(context, runtime->reorder_index));
+        string = JSStringCreateWithUTF8CString(
+            runtime->reorder_place != NULL ? runtime->reorder_place : "");
+    } else if (g_str_equal(event_type, "context")) {
+        set_property(context, event, "from", JSValueMakeNumber(context, -1));
+        set_property(context, event, "index",
+                     JSValueMakeNumber(context, runtime->context_index));
+        string = JSStringCreateWithUTF8CString("");
+    } else {
+        set_property(context, event, "from", JSValueMakeNumber(context, -1));
+        set_property(context, event, "index", JSValueMakeNumber(context, -1));
+        string = JSStringCreateWithUTF8CString("");
+    }
+    set_property(context, event, "place", JSValueMakeString(context, string));
+    JSStringRelease(string);
     return event;
 }
 
@@ -2050,6 +3814,11 @@ new_menu_event(ActionRuntime *runtime)
     JSStringRelease(string);
     set_property(context, event, "value", JSValueMakeNull(context));
     set_property(context, event, "checked", JSValueMakeNull(context));
+    set_property(context, event, "from", JSValueMakeNumber(context, -1));
+    set_property(context, event, "index", JSValueMakeNumber(context, -1));
+    string = JSStringCreateWithUTF8CString("");
+    set_property(context, event, "place", JSValueMakeString(context, string));
+    JSStringRelease(string);
     return event;
 }
 
@@ -2130,7 +3899,7 @@ check_action_syntax(ActionRuntime *runtime,
     return FALSE;
 }
 
-static void
+static JSValueRef
 call_action_source(ActionRuntime *runtime,
                    const char *source,
                    JSObjectRef event,
@@ -2139,10 +3908,11 @@ call_action_source(ActionRuntime *runtime,
     char *program = wrap_action_source(source);
     JSStringRef script = JSStringCreateWithUTF8CString(program);
     JSValueRef value = JSEvaluateScript(runtime->context, script, NULL, NULL, 1, exception);
+    JSValueRef result = NULL;
     JSStringRelease(script);
     g_free(program);
     if (*exception != NULL || value == NULL) {
-        return;
+        return NULL;
     }
     JSObjectRef handler = JSValueToObject(runtime->context, value, exception);
     if (*exception != NULL || handler == NULL ||
@@ -2153,12 +3923,13 @@ call_action_source(ActionRuntime *runtime,
             *exception = JSValueMakeString(runtime->context, message);
             JSStringRelease(message);
         }
-        return;
+        return NULL;
     }
     JSValueProtect(runtime->context, handler);
     JSValueRef arguments[] = { event };
-    JSObjectCallAsFunction(runtime->context, handler, NULL, 1, arguments, exception);
+    result = JSObjectCallAsFunction(runtime->context, handler, NULL, 1, arguments, exception);
     JSValueUnprotect(runtime->context, handler);
+    return result;
 }
 
 static gboolean
@@ -2198,12 +3969,21 @@ action_runtime_new(JsonObject *controls,
     runtime->ready_handlers = g_ptr_array_new();
     runtime->key_handlers = g_ptr_array_new();
     runtime->mutated_text = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    runtime->plain_keys = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    runtime->intervals = g_hash_table_new(g_direct_hash, g_direct_equal);
+    runtime->next_interval = 1;
     runtime->context = JSGlobalContextCreate(NULL);
     runtime->controls = json_object_ref(controls);
     runtime->status = status;
     runtime->elements = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     runtime->loaded_files = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     runtime->menu_groups = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+    runtime->menu_items = g_hash_table_new_full(
+        g_str_hash, g_str_equal, g_free, (GDestroyNotify) g_ptr_array_unref);
+    runtime->reorder_from = -1;
+    runtime->reorder_index = -1;
+    runtime->reorder_place = g_strdup("");
+    runtime->context_index = -1;
 
     JSClassDefinition definition = kJSClassDefinitionEmpty;
     definition.staticFunctions = dom_functions;
@@ -2301,6 +4081,22 @@ action_runtime_new(JsonObject *controls,
     JSClassRelease(sound_class);
 #endif
 
+    {
+        JSClassDefinition clipboard_definition = kJSClassDefinitionEmpty;
+        JSClassRef clipboard_class;
+        JSObjectRef clipboard;
+        JSStringRef clipboard_name;
+        clipboard_definition.className = "MarinoClipboard";
+        clipboard_definition.staticFunctions = clipboard_functions;
+        clipboard_class = JSClassCreate(&clipboard_definition);
+        clipboard = JSObjectMake(runtime->context, clipboard_class, runtime);
+        clipboard_name = JSStringCreateWithUTF8CString("clipboard");
+        JSObjectSetProperty(runtime->context, api, clipboard_name, clipboard,
+                            kJSPropertyAttributeReadOnly, NULL);
+        JSStringRelease(clipboard_name);
+        JSClassRelease(clipboard_class);
+    }
+
 #if MARINO_CAP_GRAPHICS
     graphics_api_install(runtime->context, api);
 #endif
@@ -2357,6 +4153,10 @@ void
 action_runtime_register(ActionRuntime *runtime, const char *control_id, GtkWidget *widget)
 {
     g_hash_table_replace(runtime->elements, g_strdup(control_id), widget);
+    if (widget != NULL && control_id != NULL) {
+        g_object_set_data_full(G_OBJECT(widget), "marino-control-id",
+                               g_strdup(control_id), g_free);
+    }
 }
 
 void
@@ -2378,6 +4178,39 @@ action_runtime_set_menu_choice(ActionRuntime *runtime,
     action = g_hash_table_lookup(runtime->menu_groups, group);
     if (action == NULL) return;
     g_simple_action_set_state(action, g_variant_new_string(text));
+}
+
+void
+action_runtime_register_menu_item(ActionRuntime *runtime,
+                                  const char *text,
+                                  GSimpleAction *action)
+{
+    GPtrArray *items;
+    if (runtime == NULL || runtime->menu_items == NULL || text == NULL ||
+        text[0] == '\0' || action == NULL) {
+        return;
+    }
+    items = g_hash_table_lookup(runtime->menu_items, text);
+    if (items == NULL) {
+        items = g_ptr_array_new_with_free_func(g_object_unref);
+        g_hash_table_insert(runtime->menu_items, g_strdup(text), items);
+    }
+    g_ptr_array_add(items, g_object_ref(action));
+}
+
+void
+action_runtime_set_menu_enabled(ActionRuntime *runtime,
+                                const char *text,
+                                gboolean enabled)
+{
+    GPtrArray *items;
+    guint index;
+    if (runtime == NULL || runtime->menu_items == NULL || text == NULL) return;
+    items = g_hash_table_lookup(runtime->menu_items, text);
+    if (items == NULL) return;
+    for (index = 0; index < items->len; index++) {
+        g_simple_action_set_enabled(g_ptr_array_index(items, index), enabled);
+    }
 }
 
 static void
@@ -2448,6 +4281,67 @@ action_runtime_invoke(ActionRuntime *runtime,
     if (g_str_equal(event_type, "click")) {
         apply_clicked_text(runtime, control_id);
     }
+}
+
+gboolean
+action_runtime_reorder(ActionRuntime *runtime,
+                       const char *control_id,
+                       int from_index,
+                       int index,
+                       const char *place)
+{
+    JsonObject *control;
+    JsonObject *actions;
+    JsonObject *action;
+    const char *source;
+    JSObjectRef event;
+    JSValueRef exception = NULL;
+    JSValueRef result;
+    gboolean accepted = FALSE;
+    if (runtime == NULL || runtime->invoking || control_id == NULL) return FALSE;
+    control = json_object_get_object_member(runtime->controls, control_id);
+    if (control == NULL || !json_object_has_member(control, "actions")) return FALSE;
+    actions = json_object_get_object_member(control, "actions");
+    if (actions == NULL || !json_object_has_member(actions, "reorder")) return FALSE;
+    action = json_object_get_object_member(actions, "reorder");
+    source = action != NULL ? json_object_get_string_member(action, "function") : NULL;
+    if (source == NULL) return FALSE;
+    runtime->reorder_from = from_index;
+    runtime->reorder_index = index;
+    g_free(runtime->reorder_place);
+    runtime->reorder_place = g_strdup(place != NULL ? place : "");
+    event = new_event(runtime, control_id, "reorder");
+    if (runtime->mutated_text != NULL) {
+        g_hash_table_remove_all(runtime->mutated_text);
+    }
+    runtime->invoking = TRUE;
+    result = call_action_source(runtime, source, event, &exception);
+    runtime->invoking = FALSE;
+    if (exception != NULL) {
+        char *message = js_string(runtime->context, exception);
+        char *status = g_strdup_printf("JavaScript action failed: %s", message);
+        control_renderer_set_status(runtime->status, status);
+        if (runtime->status == NULL) {
+            show_message_box(runtime->window, "Script", status);
+        }
+        g_free(status);
+        g_free(message);
+        return FALSE;
+    }
+    if (result != NULL && !JSValueIsUndefined(runtime->context, result)) {
+        accepted = JSValueToBoolean(runtime->context, result);
+    }
+    return accepted;
+}
+
+void
+action_runtime_context(ActionRuntime *runtime,
+                       const char *control_id,
+                       int index)
+{
+    if (runtime == NULL || control_id == NULL) return;
+    runtime->context_index = index;
+    action_runtime_invoke(runtime, control_id, "context");
 }
 
 void
@@ -2603,18 +4497,111 @@ static const char *
 event_key_name(guint keyval, GdkModifierType state, char *buffer, size_t buffer_size)
 {
     const char *base;
-    if ((state & (GDK_ALT_MASK | GDK_SUPER_MASK | GDK_META_MASK)) != 0) {
+    gboolean alt = (state & GDK_ALT_MASK) != 0;
+    gboolean ctrl = (state & GDK_CONTROL_MASK) != 0;
+    if ((state & (GDK_SUPER_MASK | GDK_META_MASK)) != 0 || (alt && ctrl)) {
         return NULL;
     }
     base = mapped_key_name(keyval);
     if (base == NULL) return NULL;
-    if ((state & GDK_CONTROL_MASK) == 0) return base;
+    if (alt) {
+        if ((state & GDK_SHIFT_MASK) != 0) {
+            g_snprintf(buffer, buffer_size, "alt+shift+%s", base);
+        } else {
+            g_snprintf(buffer, buffer_size, "alt+%s", base);
+        }
+        return buffer;
+    }
+    if (!ctrl) return base;
     if ((state & GDK_SHIFT_MASK) != 0) {
         g_snprintf(buffer, buffer_size, "ctrl+shift+%s", base);
     } else {
         g_snprintf(buffer, buffer_size, "ctrl+%s", base);
     }
     return buffer;
+}
+
+static gboolean
+on_pointer_event(GtkEventControllerLegacy *controller,
+                 GdkEvent *event,
+                 gpointer user_data)
+{
+    ActionRuntime *runtime = user_data;
+    guint button;
+    const char *name;
+    (void) controller;
+    if (runtime == NULL || gdk_event_get_event_type(event) != GDK_BUTTON_PRESS) {
+        return GDK_EVENT_PROPAGATE;
+    }
+    /* Thumb buttons. GDK numbers back as 8 and forward as 9. */
+    button = gdk_button_event_get_button(event);
+    if (button == 8) name = "MouseBack";
+    else if (button == 9) name = "MouseForward";
+    else return GDK_EVENT_PROPAGATE;
+    return deliver_key(runtime, name) ? GDK_EVENT_STOP : GDK_EVENT_PROPAGATE;
+}
+
+/* Shifted characters are not in the shortcut names. Vi needs the typed
+ * character, and the editor still receives the key when no handler takes it. */
+static const char *
+editor_key_name(guint keyval, char *buffer, size_t buffer_size)
+{
+    gunichar ch;
+    int bytes;
+    switch (keyval) {
+    case GDK_KEY_Escape: return "Escape";
+    case GDK_KEY_BackSpace: return "Backspace";
+    case GDK_KEY_Delete:
+    case GDK_KEY_KP_Delete: return "Delete";
+    case GDK_KEY_Return:
+    case GDK_KEY_KP_Enter:
+    case GDK_KEY_ISO_Enter: return "Enter";
+    case GDK_KEY_Tab:
+    case GDK_KEY_KP_Tab:
+    case GDK_KEY_ISO_Left_Tab: return "Tab";
+    case GDK_KEY_Left:
+    case GDK_KEY_KP_Left: return "ArrowLeft";
+    case GDK_KEY_Right:
+    case GDK_KEY_KP_Right: return "ArrowRight";
+    case GDK_KEY_Up:
+    case GDK_KEY_KP_Up: return "ArrowUp";
+    case GDK_KEY_Down:
+    case GDK_KEY_KP_Down: return "ArrowDown";
+    default:
+        break;
+    }
+    ch = gdk_keyval_to_unicode(keyval);
+    if (ch < 32 || ch == 127 || buffer_size < 8) return NULL;
+    bytes = g_unichar_to_utf8(ch, buffer);
+    if (bytes <= 0 || (size_t) bytes >= buffer_size) return NULL;
+    buffer[bytes] = '\0';
+    return buffer;
+}
+
+void
+action_runtime_set_plain_keys(ActionRuntime *runtime,
+                              const char *control_id,
+                              gboolean enabled)
+{
+    if (runtime == NULL || runtime->plain_keys == NULL || control_id == NULL) return;
+    if (enabled) {
+        g_hash_table_replace(runtime->plain_keys, g_strdup(control_id), GINT_TO_POINTER(1));
+    } else {
+        g_hash_table_remove(runtime->plain_keys, control_id);
+    }
+}
+
+static gboolean
+focused_has_plain_keys(ActionRuntime *runtime)
+{
+    char *id;
+    gboolean enabled;
+    if (runtime == NULL || runtime->plain_keys == NULL) return FALSE;
+    id = focused_control_id(runtime);
+    enabled = id != NULL && id[0] != '\0' &&
+        g_hash_table_contains(runtime->plain_keys, id);
+    g_free(id);
+    return enabled;
 }
 
 static gboolean
@@ -2629,13 +4616,23 @@ on_key_pressed(GtkEventControllerKey *controller,
     const char *name;
     (void) controller;
     (void) keycode;
-    if (runtime == NULL || runtime->key_handlers == NULL ||
-        runtime->key_handlers->len == 0) {
+    if (runtime == NULL) return FALSE;
+    if ((state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK | GDK_META_MASK)) == 0 &&
+        runtime->window != NULL &&
+        focus_accepts_text(gtk_window_get_focus(runtime->window)) &&
+        (runtime->vi_keys || focused_has_plain_keys(runtime))) {
+        const char *editor = editor_key_name(keyval, shortcut, sizeof shortcut);
+        if (editor != NULL && runtime->key_handlers != NULL &&
+            runtime->key_handlers->len > 0 &&
+            deliver_key(runtime, editor)) {
+            return TRUE;
+        }
         return FALSE;
     }
+    if (runtime->key_handlers == NULL || runtime->key_handlers->len == 0) return FALSE;
     name = event_key_name(keyval, state, shortcut, sizeof shortcut);
     if (name == NULL) return FALSE;
-    if ((state & GDK_CONTROL_MASK) == 0 &&
+    if ((state & (GDK_CONTROL_MASK | GDK_ALT_MASK)) == 0 &&
         runtime->window != NULL &&
         focus_accepts_text(gtk_window_get_focus(runtime->window))) {
         return FALSE;
@@ -2661,10 +4658,14 @@ action_runtime_set_window(ActionRuntime *runtime, GtkWindow *window)
     workspace_client_set_window(runtime->workspace, window);
 #endif
     if (window != NULL && !runtime->keys_attached) {
-        GtkEventController *controller = gtk_event_controller_key_new();
-        gtk_event_controller_set_propagation_phase(controller, GTK_PHASE_CAPTURE);
-        g_signal_connect(controller, "key-pressed", G_CALLBACK(on_key_pressed), runtime);
-        gtk_widget_add_controller(GTK_WIDGET(window), controller);
+        GtkEventController *keys = gtk_event_controller_key_new();
+        GtkEventController *pointer = gtk_event_controller_legacy_new();
+        gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+        gtk_event_controller_set_propagation_phase(pointer, GTK_PHASE_CAPTURE);
+        g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key_pressed), runtime);
+        g_signal_connect(pointer, "event", G_CALLBACK(on_pointer_event), runtime);
+        gtk_widget_add_controller(GTK_WIDGET(window), keys);
+        gtk_widget_add_controller(GTK_WIDGET(window), pointer);
         runtime->keys_attached = TRUE;
     }
 }
@@ -2705,6 +4706,10 @@ action_runtime_free(gpointer data)
         ConfirmRequest *request = runtime->confirm_requests->data;
         confirm_request_clear(request);
     }
+    while (runtime->color_requests != NULL) {
+        ColorRequest *request = runtime->color_requests->data;
+        color_request_clear(request);
+    }
 #if MARINO_CAP_CRYPTO
     crypto_client_free(runtime->crypto);
 #endif
@@ -2736,15 +4741,24 @@ action_runtime_free(gpointer data)
         }
         g_ptr_array_free(runtime->key_handlers, TRUE);
     }
+    interval_clear_all(runtime);
+    drop_clipboard_requests(runtime);
+    if (runtime->plain_keys != NULL) {
+        g_hash_table_unref(runtime->plain_keys);
+    }
     if (runtime->mutated_text != NULL) {
         g_hash_table_unref(runtime->mutated_text);
     }
     if (runtime->menu_groups != NULL) {
         g_hash_table_unref(runtime->menu_groups);
     }
+    if (runtime->menu_items != NULL) {
+        g_hash_table_unref(runtime->menu_items);
+    }
     JSGlobalContextRelease(runtime->context);
     json_object_unref(runtime->controls);
     g_hash_table_unref(runtime->elements);
     g_hash_table_unref(runtime->loaded_files);
+    g_free(runtime->reorder_place);
     g_free(runtime);
 }

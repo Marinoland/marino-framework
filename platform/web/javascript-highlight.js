@@ -263,6 +263,33 @@ function lineSpan(text, line, column) {
   return null;
 }
 
+function appendVisible(html, text, from, to, kind, inError) {
+  const classes = [];
+  if (kind) classes.push(`tok-${kind}`);
+  if (inError) classes.push("tok-error");
+  let index = from;
+  while (index < to) {
+    const mark = text[index];
+    if (mark === " " || mark === "\t") {
+      let end = index + 1;
+      if (mark === " ") {
+        while (end < to && text[end] === " ") end += 1;
+      }
+      const name = mark === " " ? "tok-space" : "tok-tab";
+      html.push(`<span class="${classes.concat(name).join(" ")}">${text.slice(index, end)}</span>`);
+      index = end;
+      continue;
+    }
+    let end = index + 1;
+    while (end < to && text[end] !== " " && text[end] !== "\t") end += 1;
+    const piece = escapeHtml(text.slice(index, end));
+    html.push(classes.length
+      ? `<span class="${classes.join(" ")}">${piece}</span>`
+      : piece);
+    index = end;
+  }
+}
+
 function appendStyled(html, text, from, to, kind, errorStart, errorEnd) {
   let cursor = from;
   while (cursor < to) {
@@ -275,13 +302,7 @@ function appendStyled(html, text, from, to, kind, errorStart, errorEnd) {
         inError = true;
       }
     }
-    const piece = escapeHtml(text.slice(cursor, next));
-    const classes = [];
-    if (kind) classes.push(`tok-${kind}`);
-    if (inError) classes.push("tok-error");
-    html.push(classes.length
-      ? `<span class="${classes.join(" ")}">${piece}</span>`
-      : piece);
+    appendVisible(html, text, cursor, next, kind, inError);
     cursor = next;
   }
 }
@@ -301,6 +322,23 @@ export function renderJavascriptHighlight(text, error) {
   let rendered = html.join("");
   if (!rendered.endsWith("\n")) rendered += "\n";
   return rendered;
+}
+
+export function editorHighlight(text, language) {
+  const source = text == null ? "" : String(text);
+  if (language === "text") {
+    const plain = [];
+    appendVisible(plain, source, 0, source.length, "", false);
+    let html = plain.join("");
+    if (!html.endsWith("\n")) html += "\n";
+    return { html, error: "" };
+  }
+  const issue = javascriptSyntaxError(source);
+  const range = issue ? lineSpan(source, issue.line, issue.column) : null;
+  return {
+    html: renderJavascriptHighlight(source, range),
+    error: javascriptErrorDescription(issue),
+  };
 }
 
 function gcd(left, right) {
@@ -596,18 +634,71 @@ function applyIndentEdit(textarea, change) {
   textarea.setSelectionRange(caret, caret);
 }
 
+function syncEditorChrome(editor, textarea, highlight) {
+  const gutter = editor.querySelector(".code-gutter-rows");
+  const measure = editor.querySelector(".code-measure");
+  if (!gutter || !measure) return;
+  const lines = textarea.value.split("\n");
+  const digits = Math.max(2, String(lines.length).length);
+  editor.style.setProperty("--gutter-ch", String(digits + 1.4));
+  while (gutter.childElementCount < lines.length) gutter.append(document.createElement("div"));
+  while (measure.childElementCount < lines.length) measure.append(document.createElement("div"));
+  while (gutter.childElementCount > lines.length) gutter.lastElementChild.remove();
+  while (measure.childElementCount > lines.length) measure.lastElementChild.remove();
+  const style = getComputedStyle(textarea);
+  const left = parseFloat(style.paddingLeft) || 0;
+  const right = parseFloat(style.paddingRight) || 0;
+  const width = Math.max(1, textarea.clientWidth - left - right);
+  measure.style.width = `${width}px`;
+  for (let index = 0; index < lines.length; index += 1) {
+    const label = String(index + 1);
+    const row = gutter.children[index];
+    if (row.textContent !== label) row.textContent = label;
+    const sample = lines[index].length ? lines[index] : " ";
+    const cell = measure.children[index];
+    if (cell.textContent !== sample) cell.textContent = sample;
+  }
+  if (width < 2) {
+    gutter.style.transform = `translateY(${-textarea.scrollTop}px)`;
+    highlight.scrollTop = textarea.scrollTop;
+    highlight.scrollLeft = textarea.scrollLeft;
+    return;
+  }
+  let fallback = parseFloat(style.lineHeight);
+  if (!Number.isFinite(fallback) || fallback <= 0) {
+    const fontSize = parseFloat(style.fontSize);
+    fallback = (Number.isFinite(fontSize) ? fontSize : 16) * 1.45;
+  }
+  for (let index = 0; index < lines.length; index += 1) {
+    const height = measure.children[index].offsetHeight || fallback;
+    gutter.children[index].style.height = `${height}px`;
+  }
+  gutter.style.transform = `translateY(${-textarea.scrollTop}px)`;
+  highlight.scrollTop = textarea.scrollTop;
+  highlight.scrollLeft = textarea.scrollLeft;
+}
+
 export function mountJavascriptEditor(textarea) {
   const stack = document.createElement("div");
   stack.className = "code-stack";
   const editor = document.createElement("div");
   editor.className = "code-editor";
+  const gutter = document.createElement("div");
+  gutter.className = "code-gutter";
+  gutter.setAttribute("aria-hidden", "true");
+  const rows = document.createElement("div");
+  rows.className = "code-gutter-rows";
+  gutter.append(rows);
   const highlight = document.createElement("pre");
   highlight.className = "code-highlight";
   highlight.setAttribute("aria-hidden", "true");
+  const measure = document.createElement("div");
+  measure.className = "code-measure";
+  measure.setAttribute("aria-hidden", "true");
   const error = document.createElement("div");
   error.className = "code-error";
   error.setAttribute("role", "status");
-  editor.append(highlight, textarea);
+  editor.append(highlight, textarea, measure, gutter);
   stack.append(editor, error);
   textarea.spellcheck = false;
   textarea.autocomplete = "off";
@@ -615,17 +706,18 @@ export function mountJavascriptEditor(textarea) {
   textarea.setAttribute("autocorrect", "off");
   textarea.wrap = "soft";
   const paint = () => {
-    const issue = javascriptSyntaxError(textarea.value);
-    const range = issue ? lineSpan(textarea.value, issue.line, issue.column) : null;
-    highlight.innerHTML = renderJavascriptHighlight(textarea.value, range);
-    error.textContent = javascriptErrorDescription(issue);
+    const view = editorHighlight(textarea.value, textarea.highlightLanguage || "javascript");
+    highlight.innerHTML = view.html;
+    error.textContent = view.error;
     highlight.scrollTop = textarea.scrollTop;
     highlight.scrollLeft = textarea.scrollLeft;
   };
-  textarea.addEventListener("scroll", () => {
-    highlight.scrollTop = textarea.scrollTop;
-    highlight.scrollLeft = textarea.scrollLeft;
-  });
+  const placeGutter = () => syncEditorChrome(editor, textarea, highlight);
+  textarea.addEventListener("scroll", placeGutter);
+  if (typeof ResizeObserver === "function") {
+    const observer = new ResizeObserver(placeGutter);
+    observer.observe(editor);
+  }
   textarea.addEventListener("keydown", (event) => {
     if (textarea.readOnly || event.isComposing) return;
     if (event.ctrlKey || event.altKey || event.metaKey) return;
@@ -645,8 +737,12 @@ export function mountJavascriptEditor(textarea) {
     event.preventDefault();
     applyIndentEdit(textarea, change);
   });
-  textarea.addEventListener("input", paint);
-  textarea.refreshHighlight = paint;
-  paint();
+  const show = () => {
+    paint();
+    syncEditorChrome(editor, textarea, highlight);
+  };
+  textarea.addEventListener("input", show);
+  textarea.refreshHighlight = show;
+  show();
   return stack;
 }

@@ -494,8 +494,6 @@ typedef struct {
     int loaded_width;
     int loaded_height;
     int loaded_maximized;
-    int baseline_width;
-    int baseline_height;
     int saved_x;
     int saved_y;
     int saved_width;
@@ -503,9 +501,9 @@ typedef struct {
     int saved_maximized;
     char *session_id;
     char *saved_session;
-    int session_restored;
-    int user_changed;
     int applying;
+    int restore_maximized;
+    int apply_waits;
     int move_on_map;
     int move_x;
     int move_y;
@@ -892,33 +890,46 @@ geometry_directory_file(const char *project_name)
 }
 
 static int
+window_is_maximized(GtkWindow *window)
+{
+    GdkSurface *surface;
+    if (gtk_window_is_maximized(window)) {
+        return 1;
+    }
+    if (!gtk_widget_get_mapped(GTK_WIDGET(window))) {
+        return 0;
+    }
+    surface = gtk_native_get_surface(GTK_NATIVE(window));
+    if (surface != NULL && GDK_IS_TOPLEVEL(surface) &&
+        (gdk_toplevel_get_state(GDK_TOPLEVEL(surface)) & GDK_TOPLEVEL_STATE_MAXIMIZED) != 0) {
+        return 1;
+    }
+    return 0;
+}
+
+static int
 geometry_record(Geometry *state, int *x, int *y, int *width, int *height, int *maximized)
 {
     int live_width = 0;
     int live_height = 0;
     int live_maximized;
     gtk_window_get_default_size(state->window, &live_width, &live_height);
-    live_maximized = gtk_window_is_maximized(state->window) ? 1 : 0;
+    live_maximized = window_is_maximized(state->window);
     remember_position(state);
-    if (state->session_restored && !state->user_changed &&
-        gtk_widget_get_mapped(GTK_WIDGET(state->window)) &&
-        (live_width != state->baseline_width || live_height != state->baseline_height ||
-         live_maximized != state->loaded_maximized)) {
-        state->user_changed = 1;
+    /* The compositor confirms maximize after the window is shown. Until then,
+     * keep the restored flag so the small initial size is not saved over it. */
+    if (state->restore_maximized) {
+        if (live_maximized) {
+            state->restore_maximized = 0;
+        } else {
+            live_maximized = 1;
+        }
     }
-    if (state->session_restored && !state->user_changed) {
-        *x = state->loaded_x;
-        *y = state->loaded_y;
-        *width = state->loaded_width;
-        *height = state->loaded_height;
-        *maximized = state->loaded_maximized;
-    } else {
-        *x = state->x;
-        *y = state->y;
-        *width = live_width;
-        *height = live_height;
-        *maximized = live_maximized;
-    }
+    *x = state->x;
+    *y = state->y;
+    *width = live_width;
+    *height = live_height;
+    *maximized = live_maximized;
     return *width >= GEOMETRY_MIN_WIDTH && *height >= GEOMETRY_MIN_HEIGHT;
 }
 
@@ -1024,6 +1035,12 @@ static gboolean
 end_applying(gpointer user_data)
 {
     Geometry *state = user_data;
+    state->apply_waits++;
+    if (state->restore_maximized && !window_is_maximized(state->window) &&
+        state->apply_waits < 5) {
+        return G_SOURCE_CONTINUE;
+    }
+    state->restore_maximized = 0;
     state->applying_source = 0;
     state->applying = FALSE;
     schedule_save(state);
@@ -1172,7 +1189,6 @@ window_geometry_attach(GtkWindow *window, const char *project_name,
     MonitorRect *monitors = NULL;
     int monitor_count = 0;
     Placement placement;
-    int restored = 0;
     state->window = window;
     state->path = geometry_directory_file(project_name);
     load_file(state, default_width, default_height);
@@ -1188,26 +1204,26 @@ window_geometry_attach(GtkWindow *window, const char *project_name,
     state->saved_maximized = state->loaded_maximized;
     state->saved_session = g_strdup(state->session_id != NULL ? state->session_id : "-");
 #ifdef MARINO_HAVE_WAYLAND_SESSION
-    restored = wayland_prepare(window, state);
+    /* The session id is recorded for the compositor. A restored session object
+     * does not mean this window came back maximized, so the saved placement is
+     * applied either way. */
+    wayland_prepare(window, state);
 #endif
-    state->session_restored = restored;
     state->applying = TRUE;
-    if (!restored) {
-        gtk_window_set_default_size(window, placement.width, placement.height);
-        if (placement.maximized) {
-            gtk_window_maximize(window);
-        }
-#ifdef MARINO_HAVE_X11
-        if (placement.has_position && !placement.maximized &&
-            GDK_IS_X11_DISPLAY(gtk_widget_get_display(GTK_WIDGET(window)))) {
-            state->move_on_map = TRUE;
-            state->move_x = placement.x;
-            state->move_y = placement.y;
-            g_signal_connect(window, "map", G_CALLBACK(on_map_move), state);
-        }
-#endif
+    state->restore_maximized = placement.maximized;
+    gtk_window_set_default_size(window, placement.width, placement.height);
+    if (placement.maximized) {
+        gtk_window_maximize(window);
     }
-    gtk_window_get_default_size(window, &state->baseline_width, &state->baseline_height);
+#ifdef MARINO_HAVE_X11
+    if (placement.has_position && !placement.maximized &&
+        GDK_IS_X11_DISPLAY(gtk_widget_get_display(GTK_WIDGET(window)))) {
+        state->move_on_map = TRUE;
+        state->move_x = placement.x;
+        state->move_y = placement.y;
+        g_signal_connect(window, "map", G_CALLBACK(on_map_move), state);
+    }
+#endif
     g_signal_connect(window, "close-request", G_CALLBACK(on_close_request), state);
     g_signal_connect(window, "destroy", G_CALLBACK(on_destroy), state);
     state->poll_source = g_timeout_add(500, poll_geometry, state);

@@ -1,6 +1,8 @@
 package org.marino.starter
 
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -16,9 +18,69 @@ open class NativeApi(private val activity: MainActivity) {
     private lateinit var scope: Scriptable
     private val readyHandlers = mutableListOf<Function>()
     private var readyNotified = false
+    private val intervals = mutableMapOf<Int, Runnable>()
+    private val intervalLock = Any()
+    private var nextIntervalId = 1
+    private var intervalsClosed = false
+    val clipboard = ClipboardApi()
 
     open fun attach(scope: Scriptable) {
         this.scope = scope
+    }
+
+    fun setInterval(handler: Any?, milliseconds: Any?): Int {
+        val callback = handler as? Function
+            ?: throw IllegalArgumentException("setInterval requires a function.")
+        val delay = intervalDelay(milliseconds)
+        val id = synchronized(intervalLock) {
+            val assigned = nextIntervalId
+            nextIntervalId = assigned + 1
+            assigned
+        }
+        val task = object : Runnable {
+            override fun run() {
+                if (!intervalRuntimeReady()) {
+                    synchronized(intervalLock) { intervals.remove(id) }
+                    return
+                }
+                val active = synchronized(intervalLock) { intervals.containsKey(id) }
+                if (!active) return
+                val context = enterJavaScript()
+                try {
+                    callback.call(context, scope, scope, emptyArray())
+                } catch (exception: RhinoException) {
+                    Log.w("marino", "JavaScript action failed", exception)
+                    messageBox("Script", "JavaScript action failed: ${exception.message}")
+                } finally {
+                    Context.exit()
+                }
+                if (synchronized(intervalLock) { intervals.containsKey(id) } && intervalRuntimeReady()) {
+                    mainHandler.postDelayed(this, delay)
+                }
+            }
+        }
+        synchronized(intervalLock) {
+            if (!intervalRuntimeReady()) return id
+            intervals[id] = task
+        }
+        mainHandler.postDelayed(task, delay)
+        return id
+    }
+
+    fun clearInterval(id: Any?) {
+        val key = intervalKey(id) ?: return
+        val task = synchronized(intervalLock) { intervals.remove(key) } ?: return
+        mainHandler.removeCallbacks(task)
+    }
+
+    internal fun cancelIntervals() {
+        intervalsClosed = true
+        val tasks = synchronized(intervalLock) {
+            val copy = intervals.values.toList()
+            intervals.clear()
+            copy
+        }
+        for (task in tasks) mainHandler.removeCallbacks(task)
     }
 
     fun onKey(handler: Any?) {
@@ -105,6 +167,24 @@ open class NativeApi(private val activity: MainActivity) {
         presentMessageBox(title, message, true)
     }
 
+    fun pickColor(): Any = pickColor(null)
+
+    fun pickColor(color: Any?): Any {
+        if (color != null && color !is Undefined && color !is String) {
+            throw IllegalArgumentException("pickColor requires a color.")
+        }
+        val pending = JsThenable(scope, { runnable -> mainHandler.post(runnable) }) { _, value -> value }
+        val initial = jsText(color)
+        runOnMain {
+            if (activity.isFinishing || activity.isDestroyed) {
+                pending.resolve(null)
+                return@runOnMain
+            }
+            ColorPicker.show(activity, initial) { chosen -> pending.resolve(chosen) }
+        }
+        return pending
+    }
+
     fun confirm(title: Any?): Any = confirmDialog(title, null, false, null, null)
 
     fun confirm(title: Any?, message: Any?): Any = confirmDialog(title, message, true, null, null)
@@ -181,5 +261,108 @@ open class NativeApi(private val activity: MainActivity) {
         }
         val context = Context.getCurrentContext() ?: return value.toString()
         return Context.toString(value)
+    }
+
+    private fun intervalRuntimeReady(): Boolean =
+        !intervalsClosed && !activity.isDestroyed && ::scope.isInitialized
+
+    private fun intervalDelay(value: Any?): Long {
+        val number = value as? Number
+            ?: throw IllegalArgumentException(
+                "setInterval requires a millisecond count of 100 or more."
+            )
+        val delay = number.toDouble()
+        if (!delay.isFinite() || delay % 1.0 != 0.0 || delay < 100.0) {
+            throw IllegalArgumentException(
+                "setInterval requires a millisecond count of 100 or more."
+            )
+        }
+        return delay.toLong()
+    }
+
+    private fun intervalKey(value: Any?): Int? {
+        val number = (value as? Number)?.toDouble() ?: return null
+        if (!number.isFinite() || number % 1.0 != 0.0 || number < 1.0 || number > Int.MAX_VALUE) {
+            return null
+        }
+        return number.toInt()
+    }
+
+    private fun promise(): JsThenable? {
+        if (!::scope.isInitialized) return null
+        return JsThenable(scope, { runnable -> mainHandler.post(runnable) }) { _, value -> value }
+    }
+
+    private fun unavailable(method: String): JsThenable {
+        val context = enterJavaScript()
+        try {
+            val fallback = if (::scope.isInitialized) scope else context.initStandardObjects()
+            val pending = JsThenable(
+                fallback,
+                { runnable -> mainHandler.post(runnable) }
+            ) { _, value -> value }
+            pending.reject("clipboard.$method is unavailable.")
+            return pending
+        } finally {
+            Context.exit()
+        }
+    }
+
+    inner class ClipboardApi {
+        fun write(text: Any?): JsThenable {
+            val pending = promise() ?: return unavailable("write")
+            val content = jsString(text)
+            if (content == null) {
+                pending.reject("clipboard.write requires a string.")
+                return pending
+            }
+            runOnMain {
+                if (activity.isFinishing || activity.isDestroyed) {
+                    pending.reject("clipboard.write is unavailable.")
+                    return@runOnMain
+                }
+                try {
+                    val manager = activity.getSystemService(ClipboardManager::class.java)
+                    if (manager == null) {
+                        pending.reject("clipboard.write is unavailable.")
+                        return@runOnMain
+                    }
+                    manager.setPrimaryClip(ClipData.newPlainText("marino", content))
+                    pending.resolve(null)
+                } catch (exception: Exception) {
+                    Log.w("marino", "clipboard.write failed", exception)
+                    pending.reject("clipboard.write is unavailable.")
+                }
+            }
+            return pending
+        }
+
+        fun read(): JsThenable {
+            val pending = promise() ?: return unavailable("read")
+            runOnMain {
+                if (activity.isFinishing || activity.isDestroyed) {
+                    pending.reject("clipboard.read is unavailable.")
+                    return@runOnMain
+                }
+                try {
+                    val manager = activity.getSystemService(ClipboardManager::class.java)
+                    val clip = manager?.primaryClip
+                    if (manager == null) {
+                        pending.reject("clipboard.read is unavailable.")
+                        return@runOnMain
+                    }
+                    if (clip == null || clip.itemCount == 0) {
+                        pending.resolve("")
+                        return@runOnMain
+                    }
+                    val text = clip.getItemAt(0).coerceToText(activity)?.toString() ?: ""
+                    pending.resolve(text)
+                } catch (exception: Exception) {
+                    Log.w("marino", "clipboard.read failed", exception)
+                    pending.reject("clipboard.read is unavailable.")
+                }
+            }
+            return pending
+        }
     }
 }

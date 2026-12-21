@@ -1,4 +1,7 @@
+import { ClipboardApi } from "./clipboard-api.js";
+import { createIntervals } from "./host-model.js";
 import { installCapabilities } from "./capability-modules.js";
+import { normalizeHex, showColorPicker } from "./color-picker.js";
 
 let messageBoxSerial = 0;
 let busyDialog = null;
@@ -117,7 +120,21 @@ export class NativeApi {
     this.readyHandlers = [];
     this.keyHandlers = [];
     this.readyNotified = false;
+    this.clipboard = new ClipboardApi();
+    this.intervals = createIntervals(
+      (fn, ms) => globalThis.setInterval(fn, ms),
+      (token) => globalThis.clearInterval(token),
+      (message) => this.messageBox("Script", `JavaScript action failed: ${message}`),
+    );
     installCapabilities(this);
+  }
+
+  setInterval(handler, milliseconds) {
+    return this.intervals.setInterval(handler, milliseconds);
+  }
+
+  clearInterval(id) {
+    this.intervals.clearInterval(id);
   }
 
   platform() {
@@ -174,6 +191,13 @@ export class NativeApi {
     }
     const caption = messageBoxText(title);
     showMessageBox(caption === "" ? "Message" : caption, messageBoxText(message));
+  }
+
+  pickColor(color) {
+    if (color !== undefined && color !== null && typeof color !== "string") {
+      throw new Error("pickColor requires a color.");
+    }
+    return showColorPicker(normalizeHex(color) || "#000000");
   }
 
   confirm(title, message, confirmLabel, cancelLabel) {

@@ -33,11 +33,16 @@ public sealed class NativeApi
 #if MARINO_CAP_WORKSPACE
     public WorkspaceApi workspace { get; }
 #endif
+    public ClipboardApi clipboard { get; }
     internal List<JsValue> KeyHandlers { get; } = new();
+    internal Action<string>? ReportFailure { get; set; }
+    private readonly Dictionary<int, IntervalSlot> intervals = new();
+    private int nextInterval = 1;
 
     public NativeApi(Engine engine)
     {
         this.engine = engine;
+        clipboard = new ClipboardApi(engine);
 #if MARINO_CAP_HTTP
         http = new HttpClientApi(engine);
 #endif
@@ -115,6 +120,81 @@ public sealed class NativeApi
 #endif
 
     public string platform() => "windows";
+
+    public int setInterval(JsValue handler, JsValue milliseconds)
+    {
+        if (!handler.IsObject() || handler.AsObject() is not Function)
+        {
+            throw new JavaScriptException(new JsString("setInterval requires a function."));
+        }
+        if (!TryWhole(milliseconds, out int ms) || ms < 100)
+        {
+            throw new JavaScriptException(new JsString(
+                "setInterval requires a millisecond count of 100 or more."));
+        }
+        int id = nextInterval++;
+        var slot = new IntervalSlot();
+        intervals[id] = slot;
+        void Start()
+        {
+            if (slot.Cleared) return;
+            var timer = new System.Windows.Forms.Timer { Interval = ms };
+            slot.Timer = timer;
+            timer.Tick += (_, _) =>
+            {
+                if (slot.Cleared) return;
+                try
+                {
+                    engine.Invoke(handler);
+                }
+                catch (JavaScriptException exception)
+                {
+                    string message = "JavaScript action failed: " + exception.Message;
+                    if (ReportFailure != null) ReportFailure(message);
+                    else messageBox(new JsString("Script"), new JsString(message));
+                }
+            };
+            if (!slot.Cleared) timer.Start();
+        }
+        SynchronizationContext? context = SynchronizationContext.Current;
+        if (context == null) Start();
+        else context.Post(_ => Start(), null);
+        return id;
+    }
+
+    public void clearInterval(JsValue id)
+    {
+        if (!TryWhole(id, out int key)) return;
+        if (!intervals.Remove(key, out IntervalSlot? slot)) return;
+        slot.Cleared = true;
+        System.Windows.Forms.Timer? timer = slot.Timer;
+        if (timer == null) return;
+        void Stop()
+        {
+            timer.Stop();
+            timer.Dispose();
+        }
+        SynchronizationContext? context = SynchronizationContext.Current;
+        if (context == null) Stop();
+        else context.Post(_ => Stop(), null);
+    }
+
+    private static bool TryWhole(JsValue value, out int number)
+    {
+        number = 0;
+        if (!value.IsNumber()) return false;
+        double raw = value.AsNumber();
+        if (!double.IsFinite(raw) || raw != Math.Truncate(raw)) return false;
+        if (raw < int.MinValue || raw > int.MaxValue) return false;
+        number = (int)raw;
+        return true;
+    }
+
+    private sealed class IntervalSlot
+    {
+        internal System.Windows.Forms.Timer? Timer;
+        internal bool Cleared;
+    }
 
     private Form? window;
 
@@ -253,6 +333,55 @@ public sealed class NativeApi
     private Panel? busyPanel;
     private Label? busyLabel;
 
+    public ColorThenable pickColor() => PickColor(JsValue.Undefined);
+
+    public ColorThenable pickColor(JsValue color) => PickColor(color);
+
+    private ColorThenable PickColor(JsValue color)
+    {
+        if (!color.IsUndefined() && !color.IsNull() && !color.IsString())
+        {
+            throw new JavaScriptException(new JsString("pickColor requires a color."));
+        }
+        System.Drawing.Color start = ParseHexColor(DisplayText(color));
+        string? chosen = null;
+        void Show()
+        {
+            using var dialog = new ColorDialog
+            {
+                Color = start,
+                FullOpen = true,
+                AnyColor = true,
+                SolidColorOnly = false
+            };
+            Form? owner = Form.ActiveForm;
+            if (owner != null && owner.IsDisposed) owner = null;
+            DialogResult result = owner == null
+                ? dialog.ShowDialog()
+                : dialog.ShowDialog(owner);
+            if (result == DialogResult.OK)
+            {
+                System.Drawing.Color picked = dialog.Color;
+                chosen = $"#{picked.R:x2}{picked.G:x2}{picked.B:x2}";
+            }
+        }
+        SynchronizationContext? context = SynchronizationContext.Current;
+        if (context == null) Show();
+        else context.Send(_ => Show(), null);
+        return ColorThenable.Resolved(engine, chosen, context);
+    }
+
+    private static System.Drawing.Color ParseHexColor(string text)
+    {
+        if (text.Length == 7 && text[0] == '#' &&
+            int.TryParse(text.AsSpan(1), System.Globalization.NumberStyles.HexNumber,
+                null, out int rgb))
+        {
+            return System.Drawing.Color.FromArgb((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
+        }
+        return System.Drawing.Color.Black;
+    }
+
     public ConfirmThenable confirm(JsValue title) =>
         AskConfirm(title, JsValue.Undefined, false, null, null);
 
@@ -371,6 +500,62 @@ public sealed class NativeApi
             return "";
         }
         return value.IsString() ? value.AsString() : value.ToString();
+    }
+}
+
+public sealed class ColorThenable
+{
+    private readonly Engine engine;
+    private readonly Task<JsValue> task;
+    private readonly SynchronizationContext? context;
+
+    private ColorThenable(Engine engine, Task<JsValue> task, SynchronizationContext? context)
+    {
+        this.engine = engine;
+        this.task = task;
+        this.context = context;
+    }
+
+    public static ColorThenable Resolved(Engine engine, string? color, SynchronizationContext? context)
+    {
+        JsValue value = color == null ? JsValue.Null : new JsString(color);
+        return new ColorThenable(engine, Task.FromResult(value), context);
+    }
+
+    public void then(JsValue onFulfilled) => Arm(onFulfilled, JsValue.Undefined);
+
+    public void then(JsValue onFulfilled, JsValue onRejected) => Arm(onFulfilled, onRejected);
+
+    private void Arm(JsValue onFulfilled, JsValue onRejected)
+    {
+        task.ContinueWith(completed =>
+        {
+            void Deliver()
+            {
+                try
+                {
+                    if (completed.IsFaulted || completed.IsCanceled)
+                    {
+                        string error = completed.Exception?.GetBaseException().Message ?? "Color picker failed.";
+                        Invoke(onRejected, error);
+                        return;
+                    }
+                    Invoke(onFulfilled, completed.Result);
+                }
+                catch (JavaScriptException)
+                {
+                }
+            }
+
+            if (context != null) context.Post(_ => Deliver(), null);
+            else Deliver();
+        }, TaskScheduler.Default);
+    }
+
+    private void Invoke(JsValue callback, object argument)
+    {
+        if (callback.IsUndefined() || callback.IsNull()) return;
+        engine.Invoke(callback, argument);
     }
 }
 

@@ -34,6 +34,22 @@ void control_renderer_set_status(GtkWidget *status, const char *text);
 gboolean control_renderer_set_wireframe(GtkWidget *widget,
                                         const char *json,
                                         const char **error);
+/* Show a button icon inside a group, sized to the group's content box.
+ * An empty name clears the glyph. name is a logical icon or "". */
+void control_renderer_set_icon(GtkWidget *widget, const char *name);
+/* Select a tabs page. reveal shows that page; otherwise a closed body stays
+ * closed and only the highlight moves. Returns false when index is out of range. */
+gboolean control_renderer_select_tab(GtkWidget *tabs, int index, gboolean reveal);
+/* The selected page, or -1 when widget is not a tabs control. */
+int control_renderer_tab_index(GtkWidget *tabs);
+/* Marks one list row as the drag source, or clears that mark when index < 0.
+ * The drop line is separate and is not cleared here. */
+void control_renderer_set_drag_source(GtkWidget *list, int index);
+/* Points the list's reorder drag at index. When the drag is armed, the row
+ * highlight follows. Returns FALSE when the list has no reorder drag. */
+gboolean control_renderer_assign_drag_source(GtkWidget *list, int index);
+/* Draws a before, after, or into line on one row. index < 0 clears it. */
+void control_renderer_set_drop_mark(GtkWidget *list, int index, const char *place);
 gboolean control_renderer_render(const char *control_id,
                                  JsonObject *spec,
                                  JsonObject *controls,

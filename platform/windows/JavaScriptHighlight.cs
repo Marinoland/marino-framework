@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -198,10 +199,40 @@ internal static class JavaScriptHighlight
         return message;
     }
 
+    private sealed class HighlightMode
+    {
+        public string Language = "javascript";
+        public Label? Message;
+    }
+
+    private static readonly ConditionalWeakTable<RichTextBox, HighlightMode> Modes = new();
+
+    internal static void Attach(RichTextBox box, Label message)
+    {
+        Modes.GetOrCreateValue(box).Message = message;
+    }
+
+    internal static bool UsesJavaScript(RichTextBox box) =>
+        !Modes.TryGetValue(box, out HighlightMode? mode) || mode.Language != "text";
+
+    internal static void SetLanguage(RichTextBox box, string language)
+    {
+        HighlightMode mode = Modes.GetOrCreateValue(box);
+        mode.Language = language == "text" ? "text" : "javascript";
+        SyntaxIssue? issue = mode.Language == "javascript" ? Check(box.Text) : null;
+        if (mode.Message is Label message)
+        {
+            string description = Describe(issue);
+            message.Text = description;
+            message.Visible = description.Length > 0;
+        }
+        Apply(box, issue, mode.Language == "javascript");
+    }
+
     internal static bool IsUpdating(RichTextBox box) =>
         Underlines.TryGetValue(box, out UnderlineMark? mark) && mark.Depth > 0;
 
-    internal static void Apply(RichTextBox box, SyntaxIssue? issue)
+    internal static void Apply(RichTextBox box, SyntaxIssue? issue, bool colorTokens = true)
     {
         UnderlineMark mark = Underlines.GetOrCreateValue(box);
         ScrollPoint scroll = new();
@@ -221,14 +252,17 @@ internal static class JavaScriptHighlight
                 box.Select(start, end - start);
                 box.SelectionColor = plain;
             }
-            foreach (Token token in Tokenize(text))
+            if (colorTokens)
             {
-                if (token.End <= start || token.Start >= end) continue;
-                int from = Math.Max(token.Start, start);
-                int to = Math.Min(token.End, end);
-                if (to <= from) continue;
-                box.Select(from, to - from);
-                box.SelectionColor = TokenColor(token.Kind, dark);
+                foreach (Token token in Tokenize(text))
+                {
+                    if (token.End <= start || token.Start >= end) continue;
+                    int from = Math.Max(token.Start, start);
+                    int to = Math.Min(token.End, end);
+                    if (to <= from) continue;
+                    box.Select(from, to - from);
+                    box.SelectionColor = TokenColor(token.Kind, dark);
+                }
             }
             ClearUnderline(box, text, mark);
             (int Start, int Length)? range = issue is SyntaxIssue found
@@ -913,5 +947,167 @@ internal static class JavaScriptHighlight
             blockEnd,
             string.Join("\n", nextParts),
             MapIndentCaret(blockStart, parts, nextParts, to, shift));
+    }
+}
+
+internal sealed class CodeTextBox : RichTextBox
+{
+    private const int WM_PAINT = 0x000F;
+
+    internal EditorGutter? Gutter { get; set; }
+
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        if (m.Msg != WM_PAINT || IsDisposed || !IsHandleCreated) return;
+        PaintWhitespace();
+        if (Gutter != null && !Gutter.IsDisposed) Gutter.Invalidate();
+    }
+
+    private void PaintWhitespace()
+    {
+        string text = Text ?? "";
+        if (text.Length == 0 || ClientSize.Height <= 0) return;
+        int first = GetCharIndexFromPosition(new Point(0, 0));
+        int last = GetCharIndexFromPosition(new Point(0, ClientSize.Height - 1));
+        if (first < 0) first = 0;
+        if (last < first) last = first;
+        if (first > text.Length) first = text.Length;
+        if (last > text.Length) last = text.Length;
+        int start = first == 0 ? 0 : text.LastIndexOf('\n', first - 1);
+        start = start < 0 ? 0 : start + 1;
+        int end = text.IndexOf('\n', last);
+        if (end < 0) end = text.Length;
+        Color ink = Color.FromArgb(120, ForeColor);
+        using Graphics graphics = CreateGraphics();
+        using var brush = new SolidBrush(ink);
+        using var pen = new Pen(ink, 1f);
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        pen.StartCap = LineCap.Round;
+        pen.EndCap = LineCap.Round;
+        for (int index = start; index < end && index < text.Length; index++)
+        {
+            char character = text[index];
+            if (character != ' ' && character != '\t') continue;
+            Point origin = GetPositionFromCharIndex(index);
+            if (origin.Y > ClientSize.Height || origin.Y + Font.Height < 0) continue;
+            int right = origin.X + Font.Height;
+            if (index + 1 <= TextLength)
+            {
+                Point next = GetPositionFromCharIndex(index + 1);
+                if (next.Y == origin.Y && next.X > origin.X) right = next.X;
+            }
+            int mid = origin.Y + Font.Height / 2;
+            if (character == ' ')
+            {
+                int center = (origin.X + right) / 2;
+                graphics.FillEllipse(brush, center - 1, mid - 1, 2, 2);
+            }
+            else
+            {
+                int length = Math.Min(Math.Max(right - origin.X - 2, 4), 12);
+                int ax = origin.X + 1;
+                graphics.DrawLine(pen, ax, mid, ax + length, mid);
+                graphics.DrawLine(pen, ax + length - 3, mid - 3, ax + length, mid);
+                graphics.DrawLine(pen, ax + length - 3, mid + 3, ax + length, mid);
+            }
+        }
+    }
+}
+
+internal sealed class EditorGutter : Control
+{
+    private readonly CodeTextBox box;
+
+    internal EditorGutter(CodeTextBox box)
+    {
+        this.box = box;
+        SetStyle(
+            ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.ResizeRedraw |
+            ControlStyles.UserPaint,
+            true);
+        TabStop = false;
+        Font = box.Font;
+        BackColor = SystemColors.Window;
+        ForeColor = SystemColors.GrayText;
+        box.TextChanged += (_, _) => SyncWidth();
+        box.VScroll += (_, _) => Invalidate();
+        box.Resize += (_, _) => Invalidate();
+        box.FontChanged += (_, _) =>
+        {
+            Font = box.Font;
+            SyncWidth();
+        };
+        SyncWidth();
+    }
+
+    private static int LineCount(string text)
+    {
+        int lines = 1;
+        for (int index = 0; index < text.Length; index++)
+        {
+            if (text[index] == '\n') lines++;
+        }
+        return lines;
+    }
+
+    private void SyncWidth()
+    {
+        string text = box.Text ?? "";
+        int digits = Math.Max(2, LineCount(text).ToString().Length);
+        int digit = TextRenderer.MeasureText(
+            "0", Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width;
+        if (digit < 1) digit = 8;
+        int next = digit * digits + 10;
+        if (Width != next) Width = next;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        if (box.IsDisposed || !box.IsHandleCreated || ClientSize.Height <= 0) return;
+        string text = box.Text ?? "";
+        int first = box.GetCharIndexFromPosition(new Point(0, 0));
+        int last = box.GetCharIndexFromPosition(new Point(0, box.ClientSize.Height - 1));
+        if (first < 0) first = 0;
+        if (last < first) last = first;
+        if (first > text.Length) first = text.Length;
+        if (last > text.Length) last = text.Length;
+        int start = first == 0 ? 0 : text.LastIndexOf('\n', first - 1);
+        start = start < 0 ? 0 : start + 1;
+        int end = text.IndexOf('\n', last);
+        if (end < 0) end = text.Length;
+        int line = 1;
+        for (int index = 0; index < start; index++)
+        {
+            if (text[index] == '\n') line++;
+        }
+        Point boxOrigin = box.PointToScreen(Point.Empty);
+        Point origin = PointToScreen(Point.Empty);
+        int dy = boxOrigin.Y - origin.Y;
+        Color ink = Color.FromArgb(150, box.ForeColor);
+        TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.Right |
+                                TextFormatFlags.VerticalCenter | TextFormatFlags.NoClipping;
+        int index = start;
+        while (index <= end && index <= text.Length)
+        {
+            Point pos = box.GetPositionFromCharIndex(Math.Min(index, box.TextLength));
+            int y = pos.Y + dy;
+            if (y <= ClientSize.Height && y + box.Font.Height >= 0)
+            {
+                var rect = new Rectangle(0, y, Math.Max(1, Width - 6), box.Font.Height);
+                TextRenderer.DrawText(e.Graphics, line.ToString(), Font, rect, ink, flags);
+            }
+            if (y > ClientSize.Height) break;
+            if (index >= text.Length) break;
+            int next = text.IndexOf('\n', index);
+            if (next < 0) break;
+            index = next + 1;
+            line++;
+        }
+        using var pen = new Pen(Color.FromArgb(90, box.ForeColor));
+        e.Graphics.DrawLine(pen, Width - 1, 0, Width - 1, Height);
     }
 }

@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Windows.Forms;
 using Jint;
 using Jint.Native;
@@ -165,23 +164,34 @@ public sealed class GraphicsStage
 {
     readonly GraphicsApi api;
     readonly GraphicsControl control;
+    readonly GraphicsWorld world;
     readonly GraphicsSceneState scene = new();
+    readonly Dictionary<string, JsValue> behaviors = new();
+    readonly string? scenePath;
     bool hasFrame;
     JsValue frameHandler = JsValue.Undefined;
     bool hasPointer;
     JsValue pointerHandler = JsValue.Undefined;
 
-    internal GraphicsStage(GraphicsApi api, GraphicsControl control)
+    internal GraphicsStage(GraphicsApi api, GraphicsControl control, string viewId, string? scenePath)
     {
         this.api = api;
         this.control = control;
+        this.scenePath = scenePath;
+        world = new GraphicsWorld(viewId);
     }
 
     internal GraphicsSceneState Scene => scene;
 
+    internal GraphicsWorld World => world;
+
     internal Engine Engine => api.Engine;
 
     internal bool HasFrame => hasFrame;
+
+    internal bool IsPaused => world.Paused;
+
+    internal string ScenePath => string.IsNullOrEmpty(scenePath) ? "app.scene" : scenePath;
 
     internal void ApplyClear(byte red, byte green, byte blue)
     {
@@ -194,93 +204,29 @@ public sealed class GraphicsStage
     {
         Guard();
         JsObject source = RequireObject(description, "sprite");
-        string id = RequireId(source);
-        if (scene.Nodes.ContainsKey(id))
-        {
-            throw new JavaScriptException(new JsString($"A graphics object with id '{id}' already exists."));
-        }
-        var node = new GraphicsNode
-        {
-            Id = id,
-            X = OptionalNumber(source, "x") ?? 0,
-            Y = OptionalNumber(source, "y") ?? 0,
-            Width = Positive(OptionalNumber(source, "width"), 32, "width"),
-            Height = Positive(OptionalNumber(source, "height"), 32, "height"),
-            Rotation = OptionalNumber(source, "rotation") ?? 0,
-            AnchorX = OptionalNumber(source, "anchorX") ?? 0.5,
-            AnchorY = OptionalNumber(source, "anchorY") ?? 0.5,
-            Circle = OptionalBoolean(source, "circle") ?? false,
-            Color = ColorOf(source, "#ffffff"),
-            Image = ReadImage(source) ?? ""
-        };
-        scene.Nodes[id] = node;
-        scene.Order.Add(node);
-        control.InvalidateScene();
+        world.Place(world.FromCall("sprite", source));
+        FinishWorldEdit();
     }
 
     public void mesh(JsValue description)
     {
         Guard();
         JsObject source = RequireObject(description, "mesh");
-        string id = RequireId(source);
-        if (scene.Nodes.ContainsKey(id))
-        {
-            throw new JavaScriptException(new JsString($"A graphics object with id '{id}' already exists."));
-        }
-        string shape = "box";
-        if (source.HasProperty("shape") && !source.Get("shape").IsUndefined())
-        {
-            JsValue value = source.Get("shape");
-            shape = value.IsString() ? value.AsString() : "";
-        }
-        if (shape != "box")
-        {
-            throw new JavaScriptException(new JsString("shape must be \"box\"."));
-        }
-        var node = new GraphicsNode
-        {
-            Id = id,
-            Mesh = true,
-            X = OptionalNumber(source, "x") ?? 0,
-            Y = OptionalNumber(source, "y") ?? 0,
-            Z = OptionalNumber(source, "z") ?? 0,
-            Width = Positive(OptionalNumber(source, "width"), 1, "width"),
-            Height = Positive(OptionalNumber(source, "height"), 1, "height"),
-            Depth = Positive(OptionalNumber(source, "depth"), 1, "depth"),
-            RotationX = OptionalNumber(source, "rotationX") ?? 0,
-            RotationY = OptionalNumber(source, "rotationY") ?? 0,
-            RotationZ = OptionalNumber(source, "rotationZ") ?? 0,
-            Color = ColorOf(source, "#ffffff")
-        };
-        scene.Nodes[id] = node;
-        scene.Order.Add(node);
-        control.InvalidateScene();
+        world.Place(world.FromCall("mesh", source));
+        FinishWorldEdit();
     }
 
     public void camera(JsValue description)
     {
         Guard();
         JsObject source = RequireObject(description, "camera");
-        double x = NumberOr(source, "x", scene.CameraX);
-        double y = NumberOr(source, "y", scene.CameraY);
-        double z = NumberOr(source, "z", scene.CameraZ);
-        double targetX = NumberOr(source, "targetX", scene.TargetX);
-        double targetY = NumberOr(source, "targetY", scene.TargetY);
-        double targetZ = NumberOr(source, "targetZ", scene.TargetZ);
-        double fov = NumberOr(source, "fov", scene.Fov);
-        string? error = GraphicsMath.CameraError(x, y, z, targetX, targetY, targetZ, fov);
-        if (error != null)
-        {
-            throw new JavaScriptException(new JsString(error));
-        }
-        scene.CameraX = x;
-        scene.CameraY = y;
-        scene.CameraZ = z;
-        scene.TargetX = targetX;
-        scene.TargetY = targetY;
-        scene.TargetZ = targetZ;
-        scene.Fov = fov;
-        control.InvalidateScene();
+        Dictionary<string, double> fields = world.ReadCameraFields(source);
+        CameraState next = world.PeekCamera(fields);
+        string? error = GraphicsMath.CameraError(
+            next.X, next.Y, next.Z, next.TargetX, next.TargetY, next.TargetZ, next.Fov);
+        if (error != null) throw new JavaScriptException(new JsString(error));
+        world.CommitCamera(next);
+        FinishWorldEdit();
     }
 
     public void set(JsValue id, JsValue description)
@@ -290,40 +236,9 @@ public sealed class GraphicsStage
         {
             throw new JavaScriptException(new JsString("set requires a graphics object id."));
         }
-        string name = id.AsString();
-        if (!scene.Nodes.TryGetValue(name, out GraphicsNode? node))
-        {
-            throw new JavaScriptException(new JsString($"No graphics object with id '{name}'."));
-        }
         JsObject source = RequireObject(description, "set");
-        string? image = node.Mesh ? null : ReadImage(source);
-        if (!node.Mesh)
-        {
-            Apply(source, "x", value => node.X = value);
-            Apply(source, "y", value => node.Y = value);
-            Apply(source, "rotation", value => node.Rotation = value);
-            Apply(source, "anchorX", value => node.AnchorX = value);
-            Apply(source, "anchorY", value => node.AnchorY = value);
-            if (Present(source, "width")) node.Width = Positive(OptionalNumber(source, "width"), 0, "width");
-            if (Present(source, "height")) node.Height = Positive(OptionalNumber(source, "height"), 0, "height");
-            bool? circle = OptionalBoolean(source, "circle");
-            if (circle != null) node.Circle = circle.Value;
-            if (image != null) node.Image = image;
-        }
-        else
-        {
-            Apply(source, "x", value => node.X = value);
-            Apply(source, "y", value => node.Y = value);
-            Apply(source, "z", value => node.Z = value);
-            Apply(source, "rotationX", value => node.RotationX = value);
-            Apply(source, "rotationY", value => node.RotationY = value);
-            Apply(source, "rotationZ", value => node.RotationZ = value);
-            if (Present(source, "width")) node.Width = Positive(OptionalNumber(source, "width"), 0, "width");
-            if (Present(source, "height")) node.Height = Positive(OptionalNumber(source, "height"), 0, "height");
-            if (Present(source, "depth")) node.Depth = Positive(OptionalNumber(source, "depth"), 0, "depth");
-        }
-        if (Present(source, "color")) node.Color = ColorOf(source, "");
-        control.InvalidateScene();
+        world.SetFromJs(id.AsString(), source);
+        FinishWorldEdit();
     }
 
     public JsValue get(JsValue id)
@@ -333,67 +248,131 @@ public sealed class GraphicsStage
         {
             throw new JavaScriptException(new JsString("get requires a graphics object id."));
         }
-        string name = id.AsString();
-        if (!scene.Nodes.TryGetValue(name, out GraphicsNode? node) || node == null)
-        {
-            throw new JavaScriptException(new JsString($"No graphics object with id '{name}'."));
-        }
+        VisualSnapshot visual = world.Visual(id.AsString());
         var result = new JsObject(api.Engine);
-        result.Set("kind", node.Mesh ? "mesh" : "sprite");
-        result.Set("x", node.X);
-        result.Set("y", node.Y);
-        result.Set("z", node.Z);
-        result.Set("width", node.Width);
-        result.Set("height", node.Height);
-        result.Set("color", FormatColor(node.Color));
-        if (node.Mesh)
+        result.Set("kind", visual.Mesh ? "mesh" : "sprite");
+        result.Set("x", visual.X);
+        result.Set("y", visual.Y);
+        result.Set("z", visual.Z);
+        result.Set("width", visual.Width);
+        result.Set("height", visual.Height);
+        result.Set("color", visual.Color);
+        if (visual.Mesh)
         {
-            result.Set("shape", "box");
-            result.Set("depth", node.Depth);
-            result.Set("rotationX", node.RotationX);
-            result.Set("rotationY", node.RotationY);
-            result.Set("rotationZ", node.RotationZ);
+            result.Set("shape", visual.Shape);
+            result.Set("depth", visual.Depth);
+            result.Set("rotationX", visual.RotationX);
+            result.Set("rotationY", visual.RotationY);
+            result.Set("rotationZ", visual.RotationZ);
         }
         else
         {
-            result.Set("rotation", node.Rotation);
-            result.Set("anchorX", node.AnchorX);
-            result.Set("anchorY", node.AnchorY);
-            result.Set("circle", node.Circle);
-            result.Set("image", node.Image ?? "");
+            result.Set("rotation", visual.Rotation);
+            result.Set("anchorX", visual.AnchorX);
+            result.Set("anchorY", visual.AnchorY);
+            result.Set("circle", visual.Circle);
+            result.Set("image", visual.Image ?? "");
         }
         return result;
     }
 
-    static string FormatColor(float[] color)
+    public JsValue node(JsValue id)
     {
-        int Channel(float channel)
+        Guard();
+        if (!id.IsString() || id.AsString().Length == 0)
         {
-            int value = (int)Math.Round(channel * 255f);
-            if (value < 0) return 0;
-            if (value > 255) return 255;
-            return value;
+            throw new JavaScriptException(new JsString("node requires a graphics object id."));
         }
-        int red = Channel(color[0]);
-        int green = Channel(color[1]);
-        int blue = Channel(color[2]);
-        int alpha = Channel(color[3]);
-        string hex = $"{red:x2}{green:x2}{blue:x2}";
-        return alpha == 255 ? "#" + hex : "#" + hex + $"{alpha:x2}";
+        NodeSnapshot described = world.Describe(id.AsString());
+        var result = new JsObject(api.Engine);
+        result.Set("id", described.Id);
+        result.Set("parent", described.Parent);
+        var children = new JsArray(api.Engine, described.Children.Select(item => (JsValue)item).ToArray());
+        result.Set("children", children);
+        result.Set("x", described.Local.X);
+        result.Set("y", described.Local.Y);
+        result.Set("z", described.Local.Z);
+        result.Set("rotation", described.Local.Rotation);
+        result.Set("rotationX", described.Local.RotationX);
+        result.Set("rotationY", described.Local.RotationY);
+        result.Set("rotationZ", described.Local.RotationZ);
+        result.Set("scaleX", described.Local.ScaleX);
+        result.Set("scaleY", described.Local.ScaleY);
+        result.Set("scaleZ", described.Local.ScaleZ);
+        result.Set("worldX", described.World.X);
+        result.Set("worldY", described.World.Y);
+        result.Set("worldZ", described.World.Z);
+        result.Set("worldRotation", described.World.Rotation);
+        result.Set("worldRotationX", described.World.RotationX);
+        result.Set("worldRotationY", described.World.RotationY);
+        result.Set("worldRotationZ", described.World.RotationZ);
+        result.Set("worldScaleX", described.World.ScaleX);
+        result.Set("worldScaleY", described.World.ScaleY);
+        result.Set("worldScaleZ", described.World.ScaleZ);
+        var components = new JsArray(api.Engine, described.Components.Select(ExportComponent).ToArray());
+        result.Set("components", components);
+        return result;
+    }
+
+    public string instantiate(JsValue description)
+    {
+        Guard();
+        JsObject source = RequireObject(description, "instantiate");
+        List<string> before = world.OrderIds();
+        try
+        {
+            Realized realized = world.Instantiate(source, ScenePath);
+            world.Place(realized);
+            world.Drain(InvokeCall);
+            FinishWorldEdit();
+            return realized.Id;
+        }
+        catch
+        {
+            world.DiscardFresh(before);
+            FinishWorldEdit();
+            throw;
+        }
+    }
+
+    public void setPause(JsValue paused)
+    {
+        Guard();
+        if (!paused.IsBoolean())
+        {
+            throw new JavaScriptException(new JsString("setPause requires a boolean."));
+        }
+        world.SetPause(paused.AsBoolean());
+        RefreshAnimation();
+    }
+
+    public void setTimeScale(JsValue scale)
+    {
+        Guard();
+        if (!scale.IsNumber())
+        {
+            throw new JavaScriptException(new JsString("timeScale must be a finite number."));
+        }
+        world.SetTimeScale(scale.AsNumber());
+    }
+
+    public double time()
+    {
+        Guard();
+        return world.Time;
     }
 
     public void remove(JsValue id)
     {
         Guard();
         string name = id.IsString() ? id.AsString() : id.ToString();
-        GraphicsNode? node = null;
-        bool found = id.IsString() && name.Length > 0 && scene.Nodes.Remove(name, out node);
-        if (!found || node == null)
+        if (!id.IsString() || name.Length == 0)
         {
             throw new JavaScriptException(new JsString($"No graphics object with id '{name}'."));
         }
-        scene.Order.Remove(node);
-        control.InvalidateScene();
+        world.Remove(name);
+        world.Drain(InvokeCall);
+        FinishWorldEdit();
     }
 
     public void onFrame(JsValue handler)
@@ -402,7 +381,8 @@ public sealed class GraphicsStage
         if (handler.IsNull() || handler.IsUndefined())
         {
             hasFrame = false;
-            control.SetAnimating(false);
+            frameHandler = JsValue.Undefined;
+            RefreshAnimation();
             return;
         }
         if (!handler.IsObject() || handler.AsObject() is not Jint.Native.Function.Function)
@@ -411,7 +391,7 @@ public sealed class GraphicsStage
         }
         frameHandler = handler;
         hasFrame = true;
-        control.SetAnimating(true);
+        RefreshAnimation();
     }
 
     public void onPointer(JsValue handler)
@@ -444,7 +424,7 @@ public sealed class GraphicsStage
         catch (Exception exception)
         {
             hasFrame = false;
-            control.SetAnimating(false);
+            RefreshAnimation();
             control.Report(exception.Message);
         }
     }
@@ -468,6 +448,157 @@ public sealed class GraphicsStage
         }
     }
 
+    internal void InvokeCall(ScriptCall call)
+    {
+        if (!behaviors.TryGetValue(call.Source, out JsValue? handler))
+        {
+            try
+            {
+                handler = api.Engine.Evaluate("(function(event) {\n" + call.Source + "\n})");
+            }
+            catch (Exception exception)
+            {
+                control.Report("JavaScript action failed: " + exception.Message);
+                return;
+            }
+            behaviors[call.Source] = handler;
+        }
+        try
+        {
+            var scriptEvent = new JsObject(api.Engine);
+            scriptEvent.Set("type", call.Type);
+            scriptEvent.Set("targetId", call.TargetId);
+            scriptEvent.Set("view", world.ViewId);
+            scriptEvent.Set("time", call.Time);
+            scriptEvent.Set("dt", call.Dt);
+            scriptEvent.Set("text", "");
+            scriptEvent.Set("value", JsValue.Null);
+            scriptEvent.Set("checked", JsValue.Null);
+            scriptEvent.Set("from", -1);
+            scriptEvent.Set("index", -1);
+            scriptEvent.Set("place", "");
+            api.Engine.Invoke(handler, scriptEvent);
+        }
+        catch (Exception exception)
+        {
+            control.Report("JavaScript action failed: " + exception.Message);
+        }
+    }
+
+    internal void StepWorld(double dt)
+    {
+        if (world.Paused) return;
+        try
+        {
+            world.BeginFrame(dt);
+            world.Drain(InvokeCall);
+            world.QueuePhase("update");
+            world.Drain(InvokeCall);
+            world.QueuePhase("lateUpdate");
+            world.Drain(InvokeCall);
+        }
+        catch (Exception exception)
+        {
+            control.Report(exception.Message);
+        }
+        SyncFromWorld();
+    }
+
+    internal void FinishWorldEdit()
+    {
+        SyncFromWorld();
+        RefreshAnimation();
+        control.PresentScene();
+    }
+
+    internal void RefreshAnimation()
+    {
+        bool run = !world.Paused && (hasFrame || world.HasMotion());
+        control.SetAnimating(run);
+    }
+
+    internal void SyncFromWorld()
+    {
+        scene.Nodes.Clear();
+        scene.Order.Clear();
+        foreach (VisualSnapshot visual in world.Visuals())
+        {
+            var node = new GraphicsNode
+            {
+                Id = visual.Id,
+                Mesh = visual.Mesh,
+                X = visual.X,
+                Y = visual.Y,
+                Z = visual.Z,
+                Width = visual.Width,
+                Height = visual.Height,
+                Depth = visual.Depth,
+                Rotation = visual.Rotation,
+                RotationX = visual.RotationX,
+                RotationY = visual.RotationY,
+                RotationZ = visual.RotationZ,
+                AnchorX = visual.AnchorX,
+                AnchorY = visual.AnchorY,
+                Circle = visual.Circle,
+                Color = GraphicsWorld.ToColor(visual.Color),
+                Image = visual.Image ?? "",
+            };
+            scene.Nodes[visual.Id] = node;
+            scene.Order.Add(node);
+        }
+        List<CameraState> cameras = world.Cameras();
+        if (cameras.Count > 0)
+        {
+            CameraState camera = cameras[0];
+            scene.CameraX = camera.X;
+            scene.CameraY = camera.Y;
+            scene.CameraZ = camera.Z;
+            scene.TargetX = camera.TargetX;
+            scene.TargetY = camera.TargetY;
+            scene.TargetZ = camera.TargetZ;
+            scene.Fov = camera.Fov;
+        }
+    }
+
+    JsValue ExportComponent(GfxComponent component)
+    {
+        var result = new JsObject(api.Engine);
+        result.Set("type", component.Type);
+        switch (component.Type)
+        {
+            case "sprite":
+                result.Set("width", component.Width);
+                result.Set("height", component.Height);
+                result.Set("anchorX", component.AnchorX);
+                result.Set("anchorY", component.AnchorY);
+                result.Set("circle", component.Circle);
+                result.Set("color", component.Color);
+                result.Set("image", component.Image ?? "");
+                break;
+            case "mesh":
+                result.Set("shape", component.Shape);
+                result.Set("width", component.Width);
+                result.Set("height", component.Height);
+                result.Set("depth", component.Depth);
+                result.Set("color", component.Color);
+                break;
+            case "camera":
+                result.Set("targetX", component.TargetX);
+                result.Set("targetY", component.TargetY);
+                result.Set("targetZ", component.TargetZ);
+                result.Set("fov", component.Fov);
+                break;
+            case "script":
+                if (component.Awake != null) result.Set("awake", component.Awake);
+                if (component.Start != null) result.Set("start", component.Start);
+                if (component.Update != null) result.Set("update", component.Update);
+                if (component.LateUpdate != null) result.Set("lateUpdate", component.LateUpdate);
+                if (component.OnDestroy != null) result.Set("onDestroy", component.OnDestroy);
+                break;
+        }
+        return result;
+    }
+
     void Guard()
     {
         if (control.Failed)
@@ -484,301 +615,32 @@ public sealed class GraphicsStage
         }
         return source;
     }
-
-    static string RequireId(JsObject source)
-    {
-        if (!source.HasProperty("id") || !source.Get("id").IsString() || source.Get("id").AsString().Length == 0)
-        {
-            throw new JavaScriptException(new JsString("A graphics object requires a non-empty id."));
-        }
-        return source.Get("id").AsString();
-    }
-
-    static bool Present(JsObject source, string name)
-    {
-        return source.HasProperty(name) && !source.Get(name).IsUndefined();
-    }
-
-    static double? OptionalNumber(JsObject source, string name)
-    {
-        if (!Present(source, name)) return null;
-        JsValue value = source.Get(name);
-        if (!value.IsNumber() || !double.IsFinite(value.AsNumber()))
-        {
-            throw new JavaScriptException(new JsString($"{name} must be a finite number."));
-        }
-        return value.AsNumber();
-    }
-
-    static double NumberOr(JsObject source, string name, double fallback)
-    {
-        return OptionalNumber(source, name) ?? fallback;
-    }
-
-    static void Apply(JsObject source, string name, Action<double> write)
-    {
-        double? value = OptionalNumber(source, name);
-        if (value != null) write(value.Value);
-    }
-
-    static string? ReadImage(JsObject source)
-    {
-        if (!Present(source, "image")) return null;
-        JsValue value = source.Get("image");
-        if (!value.IsString())
-        {
-            throw new JavaScriptException(new JsString("image must be a string."));
-        }
-        string text = value.AsString();
-        if (text.Length == 0) return "";
-        try
-        {
-            return SpriteImages.Load(text);
-        }
-        catch (JavaScriptException)
-        {
-            throw;
-        }
-        catch (FileNotFoundException error)
-        {
-            throw new JavaScriptException(new JsString(error.Message));
-        }
-        catch (InvalidDataException error)
-        {
-            throw new JavaScriptException(new JsString(error.Message));
-        }
-        catch (Exception)
-        {
-            throw new JavaScriptException(new JsString("image must be a JPEG, PNG, or GIF file."));
-        }
-    }
-
-    static bool? OptionalBoolean(JsObject source, string name)
-    {
-        if (!Present(source, name)) return null;
-        JsValue value = source.Get(name);
-        if (!value.IsBoolean())
-        {
-            throw new JavaScriptException(new JsString($"{name} must be a boolean."));
-        }
-        return value.AsBoolean();
-    }
-
-    static double Positive(double? value, double fallback, string name)
-    {
-        double number = value ?? fallback;
-        if (!(number > 0))
-        {
-            throw new JavaScriptException(new JsString($"{name} must be greater than 0."));
-        }
-        return number;
-    }
-
-    static float[] ColorOf(JsObject source, string fallback)
-    {
-        string text = fallback;
-        if (Present(source, "color"))
-        {
-            JsValue value = source.Get("color");
-            text = value.IsString() ? value.AsString() : "";
-        }
-        if (text.Length != 7 && text.Length != 9 || text.Length == 0 || text[0] != '#')
-        {
-            throw new JavaScriptException(new JsString("color must be #RRGGBB or #RRGGBBAA."));
-        }
-        for (int index = 1; index < text.Length; index++)
-        {
-            if (!Uri.IsHexDigit(text[index]))
-            {
-                throw new JavaScriptException(new JsString("color must be #RRGGBB or #RRGGBBAA."));
-            }
-        }
-        int red = Convert.ToInt32(text.Substring(1, 2), 16);
-        int green = Convert.ToInt32(text.Substring(3, 2), 16);
-        int blue = Convert.ToInt32(text.Substring(5, 2), 16);
-        int alpha = text.Length == 9 ? Convert.ToInt32(text.Substring(7, 2), 16) : 255;
-        return new[] { red / 255f, green / 255f, blue / 255f, alpha / 255f };
-    }
 }
 
 static class GraphicsSceneFile
 {
-    static readonly string[] ComponentFields =
-    {
-        "shape", "x", "y", "z", "width", "height", "depth", "rotation",
-        "rotationX", "rotationY", "rotationZ", "anchorX", "anchorY", "color", "circle", "image"
-    };
-
-    static readonly string[] InstanceFields =
-    {
-        "x", "y", "z", "rotation", "rotationX", "rotationY", "rotationZ",
-        "width", "height", "depth", "color", "circle", "image"
-    };
-
-    static readonly string[] CameraFields = { "x", "y", "z", "targetX", "targetY", "targetZ", "fov" };
-
     internal static void Apply(GraphicsStage stage, string scenePath)
     {
-        JsonElement root = ParseObject(ReadText(scenePath), "Scene", scenePath);
-        var created = new List<string>();
+        List<string> before = stage.World.OrderIds();
         try
         {
-            if (root.TryGetProperty("objects", out JsonElement objects))
+            LoadedScene loaded = GraphicsWorld.LoadFile(scenePath);
+            foreach (Realized placement in loaded.Placements) stage.World.Place(placement);
+            stage.World.Drain(stage.InvokeCall);
+            if (loaded.Camera != null)
             {
-                if (objects.ValueKind != JsonValueKind.Array)
-                {
-                    throw new JavaScriptException(new JsString("Scene objects must be an array."));
-                }
-                var seen = new HashSet<string>();
-                foreach (JsonElement instance in objects.EnumerateArray())
-                {
-                    if (instance.ValueKind != JsonValueKind.Object)
-                    {
-                        throw new JavaScriptException(new JsString("A scene object must be an object."));
-                    }
-                    string id = RequireText(instance, "id", "A scene object requires a non-empty id.");
-                    if (!seen.Add(id))
-                    {
-                        throw new JavaScriptException(new JsString($"A graphics object with id '{id}' already exists."));
-                    }
-                    string component = RequireText(instance, "component", $"Scene object '{id}' requires a component.");
-                    string componentPath = Resolve(scenePath, component);
-                    JsonElement source = ParseObject(ReadText(componentPath), "Component", componentPath);
-                    JsObject description = Merge(stage, source, instance, id, componentPath);
-                    string kind = description.Get("kind").AsString();
-                    if (kind == "sprite") stage.sprite(description);
-                    else stage.mesh(description);
-                    created.Add(id);
-                }
+                CameraState next = stage.World.PeekCamera(loaded.Camera);
+                string? error = GraphicsMath.CameraError(
+                    next.X, next.Y, next.Z, next.TargetX, next.TargetY, next.TargetZ, next.Fov);
+                if (error != null) throw new JavaScriptException(new JsString(error));
+                stage.World.CommitCamera(next);
             }
-            if (root.TryGetProperty("camera", out JsonElement camera))
-            {
-                if (camera.ValueKind != JsonValueKind.Object)
-                {
-                    throw new JavaScriptException(new JsString("Scene camera must be an object."));
-                }
-                stage.camera(CopyObject(stage, camera, CameraFields));
-            }
+            stage.FinishWorldEdit();
         }
         catch
         {
-            foreach (string id in created) stage.remove(new JsString(id));
-            throw;
-        }
-    }
-
-    static JsObject Merge(GraphicsStage stage, JsonElement component, JsonElement instance, string id, string componentPath)
-    {
-        if (!component.TryGetProperty("kind", out JsonElement kindValue) ||
-            kindValue.ValueKind != JsonValueKind.String ||
-            (kindValue.GetString() != "sprite" && kindValue.GetString() != "mesh"))
-        {
-            throw new JavaScriptException(new JsString(
-                $"Component '{componentPath}' kind must be \"sprite\" or \"mesh\"."));
-        }
-        var description = new JsObject(Engine(stage));
-        description.Set("kind", kindValue.GetString());
-        description.Set("id", id);
-        CopyOnto(component, description, ComponentFields);
-        CopyOnto(instance, description, InstanceFields);
-        return description;
-    }
-
-    static JsObject CopyObject(GraphicsStage stage, JsonElement source, string[] names)
-    {
-        var description = new JsObject(Engine(stage));
-        CopyOnto(source, description, names);
-        return description;
-    }
-
-    static void CopyOnto(JsonElement source, JsObject target, string[] names)
-    {
-        foreach (string name in names)
-        {
-            if (!source.TryGetProperty(name, out JsonElement value)) continue;
-            if (name is "color" or "image" or "shape")
-            {
-                if (value.ValueKind != JsonValueKind.String)
-                {
-                    throw new JavaScriptException(new JsString(
-                        name == "color" ? "color must be #RRGGBB or #RRGGBBAA." : $"{name} must be a string."));
-                }
-                target.Set(name, value.GetString());
-            }
-            else if (name == "circle")
-            {
-                if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
-                {
-                    throw new JavaScriptException(new JsString("circle must be a boolean."));
-                }
-                target.Set(name, value.GetBoolean());
-            }
-            else
-            {
-                if (value.ValueKind != JsonValueKind.Number ||
-                    !value.TryGetDouble(out double number) || !double.IsFinite(number))
-                {
-                    throw new JavaScriptException(new JsString($"{name} must be a finite number."));
-                }
-                target.Set(name, number);
-            }
-        }
-    }
-
-    static Engine Engine(GraphicsStage stage) => stage.Engine;
-
-    static string RequireText(JsonElement source, string name, string message)
-    {
-        if (!source.TryGetProperty(name, out JsonElement value) ||
-            value.ValueKind != JsonValueKind.String ||
-            string.IsNullOrEmpty(value.GetString()))
-        {
-            throw new JavaScriptException(new JsString(message));
-        }
-        return value.GetString()!;
-    }
-
-    static string ReadText(string path)
-    {
-        try
-        {
-            return EmbeddedResources.ReadText(path);
-        }
-        catch (Exception error) when (error is FileNotFoundException or InvalidDataException)
-        {
-            throw new JavaScriptException(new JsString(error.Message));
-        }
-    }
-
-    static string Resolve(string scenePath, string component)
-    {
-        try
-        {
-            return EmbeddedResources.Resolve(scenePath, component);
-        }
-        catch (InvalidDataException error)
-        {
-            throw new JavaScriptException(new JsString(error.Message));
-        }
-    }
-
-    static JsonElement ParseObject(string text, string label, string path)
-    {
-        try
-        {
-            using JsonDocument document = JsonDocument.Parse(text);
-            if (document.RootElement.ValueKind != JsonValueKind.Object)
-            {
-                throw new JavaScriptException(new JsString($"{label} file '{path}' must be an object."));
-            }
-            return document.RootElement.Clone();
-        }
-        catch (JsonException)
-        {
-            throw new JavaScriptException(new JsString($"{label} file '{path}' is not valid JSON."));
-        }
-        catch (JavaScriptException)
-        {
+            stage.World.DiscardFresh(before);
+            stage.FinishWorldEdit();
             throw;
         }
     }
@@ -796,13 +658,17 @@ internal sealed class GraphicsControl : Control
     bool reported;
     bool animating;
     bool drawing;
+    bool stepping;
+    bool haveTick;
+    bool everTicked;
+    double lastTick;
 
     internal GraphicsControl(string id, GraphicsApi api, Color background, string? scene)
     {
         this.api = api;
         scenePath = string.IsNullOrEmpty(scene) ? null : scene;
         sceneLoaded = scenePath == null;
-        Stage = new GraphicsStage(api, this);
+        Stage = new GraphicsStage(api, this, id, scenePath);
         BackColor = background;
         Stage.ApplyClear(background.R, background.G, background.B);
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.Opaque | ControlStyles.UserPaint, true);
@@ -833,8 +699,16 @@ internal sealed class GraphicsControl : Control
         if (value)
         {
             if (!clock.IsRunning) clock.Start();
-            timer.Start();
-            InvalidateScene();
+            if (!timer.Enabled)
+            {
+                // The paused gap is not part of the next dt. The first tick stays at dt 0.
+                if (everTicked)
+                {
+                    lastTick = clock.Elapsed.TotalSeconds;
+                    haveTick = true;
+                }
+                timer.Start();
+            }
         }
         else if (!failed)
         {
@@ -846,6 +720,8 @@ internal sealed class GraphicsControl : Control
     {
         if (!animating) Draw();
     }
+
+    internal void PresentScene() => Draw();
 
     internal void Report(string message)
     {
@@ -945,16 +821,36 @@ internal sealed class GraphicsControl : Control
 
     void Tick()
     {
-        if (failed)
+        if (failed || stepping)
+        {
+            if (failed) timer.Stop();
+            return;
+        }
+        if (Stage.IsPaused)
         {
             timer.Stop();
             return;
         }
-        if (Stage.HasFrame && ClientSize.Width >= 1 && ClientSize.Height >= 1)
+        stepping = true;
+        try
         {
-            Stage.DeliverFrame(clock.Elapsed.TotalSeconds, ClientSize.Width, ClientSize.Height);
+            double now = clock.Elapsed.TotalSeconds;
+            double dt = haveTick ? Math.Max(0, now - lastTick) : 0;
+            lastTick = now;
+            haveTick = true;
+            everTicked = true;
+            Stage.StepWorld(dt);
+            if (!failed && !Stage.IsPaused && Stage.HasFrame && ClientSize.Width >= 1 && ClientSize.Height >= 1)
+            {
+                Stage.DeliverFrame(now, ClientSize.Width, ClientSize.Height);
+            }
+            if (!failed) Draw();
+            if (!failed) Stage.RefreshAnimation();
         }
-        if (!failed && animating) Draw();
+        finally
+        {
+            stepping = false;
+        }
     }
 
     void ResizeDevice()

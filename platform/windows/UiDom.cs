@@ -3,6 +3,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows.Forms;
+using Jint;
 using Jint.Native;
 using Jint.Runtime;
 
@@ -16,9 +17,20 @@ public sealed class UiDom
     private readonly Dictionary<string, Dictionary<Control, Color>> originalBack = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<Control, Color>> originalFore = new(StringComparer.Ordinal);
     private readonly HashSet<string> mutatedText = new(StringComparer.Ordinal);
+    private readonly Dictionary<Control, string> groupIcons = new();
+    internal readonly Dictionary<Control, TabStripState> TabStrips = new();
+    internal ControlRenderer? Icons;
+    private readonly HashSet<Control> iconResizeHooked = new();
     private bool actionOpen;
+    public bool ViKeys { get; private set; }
+    private readonly HashSet<string> plainKeys = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<MenuEntry>> contextMenus =
+        new(StringComparer.Ordinal);
     private Control? mountParent;
     private readonly Dictionary<string, List<ToolStripMenuItem>> menuGroups =
+        new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> menuChoices = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<ToolStripMenuItem>> menuCommands =
         new(StringComparer.Ordinal);
     private readonly Dictionary<string, Form> dialogs = new(StringComparer.Ordinal);
     private Func<string, Control>? renderControl;
@@ -44,6 +56,28 @@ public sealed class UiDom
         items.Add(item);
     }
 
+    internal void ReleaseMenuItem(ToolStripMenuItem item)
+    {
+        foreach (List<ToolStripMenuItem> items in menuGroups.Values) items.Remove(item);
+        foreach (List<ToolStripMenuItem> items in menuCommands.Values) items.Remove(item);
+    }
+
+    internal void RegisterMenuCommand(string text, ToolStripMenuItem item)
+    {
+        if (!menuCommands.TryGetValue(text, out List<ToolStripMenuItem>? items))
+        {
+            items = new List<ToolStripMenuItem>();
+            menuCommands[text] = items;
+        }
+        items.Add(item);
+    }
+
+    public void setMenuEnabled(string text, bool enabled)
+    {
+        if (text == null || !menuCommands.TryGetValue(text, out List<ToolStripMenuItem>? items)) return;
+        foreach (ToolStripMenuItem item in items) item.Enabled = enabled;
+    }
+
     public void setMenuChoice(string group, string text)
     {
         if (!menuGroups.TryGetValue(group, out List<ToolStripMenuItem>? items)) return;
@@ -53,9 +87,18 @@ public sealed class UiDom
             if (item.Text == text) found = true;
         }
         if (!found) return;
+        menuChoices[group] = text;
         foreach (ToolStripMenuItem item in items)
         {
             item.Checked = item.Text == text;
+        }
+    }
+
+    internal void ApplyMenuChoices()
+    {
+        foreach (KeyValuePair<string, string> choice in menuChoices.ToArray())
+        {
+            setMenuChoice(choice.Key, choice.Value);
         }
     }
 
@@ -114,6 +157,89 @@ public sealed class UiDom
     }
 
     public void setText(string id, string text) => SetText(id, text);
+
+    public void setIcon(string id, string? name)
+    {
+        string icon = name ?? "";
+        JsonElement definition = Definition(id);
+        Control control = Element(id);
+        if (UiDefinition.GetString(definition, "type") == "button")
+        {
+            if (control is not Button button ||
+                icon.Length == 0 ||
+                !UiDefinition.IsButtonIcon(icon))
+            {
+                throw new JavaScriptException(new JsString(
+                    "Icon must be add, apply, assets, back, delete, design, down, edit, embed, forward, import, open, preview, save, script, settings, or up."));
+            }
+            if (Icons != null)
+            {
+                Icons.SetButtonIcon(button, icon);
+            }
+            else
+            {
+                Image? previous = button.Image;
+                button.Image = ButtonIcons.Draw(icon, button.ForeColor);
+                button.Text = "";
+                previous?.Dispose();
+            }
+            return;
+        }
+        if (UiDefinition.GetString(definition, "type") != "group")
+        {
+            throw new JavaScriptException(new JsString($"Control '{id}' does not display an icon."));
+        }
+        if (icon.Length > 0 && !UiDefinition.IsButtonIcon(icon))
+        {
+            throw new JavaScriptException(new JsString(
+                "Icon must be add, apply, assets, back, delete, design, down, edit, embed, forward, import, open, preview, save, script, settings, or up."));
+        }
+        groupIcons[control] = icon;
+        if (iconResizeHooked.Add(control))
+        {
+            control.Resize += (_, _) => FitGroupIcon(control);
+        }
+        FitGroupIcon(control);
+    }
+
+    private void FitGroupIcon(Control control)
+    {
+        if (!groupIcons.TryGetValue(control, out string? icon)) return;
+        PictureBox? box = null;
+        foreach (Control child in control.Controls)
+        {
+            if (child is PictureBox picture && picture.Tag as string == "marino-icon")
+            {
+                box = picture;
+            }
+        }
+        if (icon.Length == 0)
+        {
+            if (box == null) return;
+            control.Controls.Remove(box);
+            box.Image?.Dispose();
+            box.Dispose();
+            return;
+        }
+        int limit = Math.Min(control.ClientSize.Width, control.ClientSize.Height);
+        if (limit < 8) limit = Math.Min(control.Width, control.Height);
+        int side = Math.Max(1, limit - 4);
+        if (box == null)
+        {
+            box = new PictureBox
+            {
+                Tag = "marino-icon",
+                SizeMode = PictureBoxSizeMode.Zoom,
+                BackColor = Color.Transparent,
+                Margin = new Padding(2)
+            };
+            control.Controls.Add(box);
+        }
+        box.Size = new Size(side, side);
+        Image? previous = box.Image;
+        box.Image = ButtonIcons.Draw(icon, control.ForeColor, side);
+        previous?.Dispose();
+    }
 
     public void setImage(string id, string? data)
     {
@@ -351,6 +477,42 @@ public sealed class UiDom
         JavaScriptHighlight.Configure(useTabs, spaces);
     }
 
+    public void setViKeys(bool enabled)
+    {
+        ViKeys = enabled;
+    }
+
+    public void setPlainKeys(string id, bool enabled)
+    {
+        string type = UiDefinition.GetString(Definition(id), "type");
+        if (type is not ("textField" or "textArea"))
+        {
+            throw new JavaScriptException(new JsString(
+                $"Control '{id}' does not accept plain keys."));
+        }
+        if (enabled) plainKeys.Add(id);
+        else plainKeys.Remove(id);
+    }
+
+    public bool HasPlainKeys(string id) => id != null && plainKeys.Contains(id);
+
+    public void setHighlight(string id, string language)
+    {
+        if (language != "javascript" && language != "text")
+        {
+            throw new JavaScriptException(new JsString(
+                "setHighlight language must be \"javascript\" or \"text\"."));
+        }
+        Control control = Element(id);
+        RichTextBox? box = control as RichTextBox ?? Find<RichTextBox>(control);
+        if (box == null)
+        {
+            throw new JavaScriptException(new JsString(
+                $"Highlight is not supported by control '{id}'."));
+        }
+        JavaScriptHighlight.SetLanguage(box, language);
+    }
+
     public void setVisible(string id, bool visible)
     {
         if (dialogs.TryGetValue(id, out Form? dialog))
@@ -515,6 +677,74 @@ public sealed class UiDom
         }
     }
 
+    public string getSelection(string id)
+    {
+        TextBoxBase editor = TextEditor(id);
+        return editor.SelectedText ?? "";
+    }
+
+    public string selectionRange(string id)
+    {
+        TextBoxBase editor = TextEditor(id);
+        return editor.SelectionStart + " " + (editor.SelectionStart + editor.SelectionLength);
+    }
+
+    public int editorPage(string id)
+    {
+        TextBoxBase editor = TextEditor(id);
+        int fontHeight = editor.Font == null ? 0 : editor.Font.Height;
+        int lines;
+        if (fontHeight < 1) fontHeight = 1;
+        lines = editor.ClientSize.Height / fontHeight;
+        if (lines < 1) return 1;
+        return lines;
+    }
+
+    public void setSelection(string id, int start, int end)
+    {
+        if (start < 0 || end < 0)
+        {
+            throw new InvalidDataException("Selection indexes must be zero or greater.");
+        }
+        TextBoxBase editor = TextEditor(id);
+        int length = editor.TextLength;
+        int from = Math.Min(start, length);
+        int to = Math.Min(end, length);
+        if (to < from)
+        {
+            int swap = from;
+            from = to;
+            to = swap;
+        }
+        editor.HideSelection = false;
+        editor.Focus();
+        editor.Select(from, 0);
+        editor.ScrollToCaret();
+        ScrollPoint scroll = new();
+        if (editor.IsHandleCreated)
+        {
+            SendMessagePoint(editor.Handle, EM_GETSCROLLPOS, IntPtr.Zero, ref scroll);
+        }
+        editor.Select(from, to - from);
+        if (editor.IsHandleCreated)
+        {
+            SendMessagePoint(editor.Handle, EM_SETSCROLLPOS, IntPtr.Zero, ref scroll);
+        }
+    }
+
+    private TextBoxBase TextEditor(string id)
+    {
+        string type = UiDefinition.GetString(Definition(id), "type");
+        if (type is not ("textField" or "textArea"))
+        {
+            throw new InvalidDataException($"Control '{id}' does not expose a selection.");
+        }
+        Control control = Element(id);
+        if (control is TextBoxBase editor) return editor;
+        if (Find<TextBoxBase>(control) is TextBoxBase nested) return nested;
+        throw new InvalidDataException($"Control '{id}' does not expose a selection.");
+    }
+
     public bool GetChecked(string id)
     {
         if (Find<CheckBox>(Element(id)) is CheckBox checkBox)
@@ -582,6 +812,26 @@ public sealed class UiDom
     }
     public void setStatus(string text) => SetStatus(text);
 
+    public void SetTitle(string? text)
+    {
+        if (DialogOwner == null) return;
+        DialogOwner.Text = WindowTitle(text);
+    }
+
+    public void setTitle(string? text) => SetTitle(text);
+
+    private static string WindowTitle(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return "";
+        var chars = new char[text.Length];
+        for (int index = 0; index < text.Length; index++)
+        {
+            char ch = text[index];
+            chars[index] = ch == '\n' || ch == '\r' || ch == '\t' ? ' ' : ch;
+        }
+        return new string(chars);
+    }
+
     public void AddPanel(string id) => addPanel(id);
 
     public void addPanel(string id)
@@ -616,6 +866,104 @@ public sealed class UiDom
         UnregisterTree(id);
         control.Parent?.Controls.Remove(control);
         control.Dispose();
+    }
+
+    public void setDropMark(string id, int index, string place)
+    {
+        if (UiDefinition.GetString(Definition(id), "type") != "list")
+        {
+            throw new InvalidDataException($"Control '{id}' is not a list.");
+        }
+        if (Find<ListBox>(Element(id)) is not ListBox list)
+        {
+            throw new InvalidDataException($"Control '{id}' is not a list.");
+        }
+        if (index < 0 || string.IsNullOrEmpty(place))
+        {
+            ListReorder.SetMark(list, -1, "");
+            return;
+        }
+        if (place is not ("before" or "after" or "into"))
+        {
+            throw new InvalidDataException("setDropMark place must be before, after, or into.");
+        }
+        if (index >= list.Items.Count)
+        {
+            throw new InvalidDataException("Drop mark index is out of range.");
+        }
+        ListReorder.SetMark(list, index, place);
+    }
+
+    public void setDragSource(string id, int index)
+    {
+        try
+        {
+            ApplyDragSource(id, index);
+        }
+        catch (InvalidDataException exception)
+        {
+            throw new JavaScriptException(new JsString(exception.Message));
+        }
+    }
+
+    public void setDragSource(string id, JsValue index)
+    {
+        if (!TryWhole(index, out int row))
+        {
+            throw new JavaScriptException(new JsString("Drag source index is out of range."));
+        }
+        setDragSource(id, row);
+    }
+
+    private void ApplyDragSource(string id, int index)
+    {
+        if (UiDefinition.GetString(Definition(id), "type") != "list")
+        {
+            throw new InvalidDataException($"Control '{id}' is not a list.");
+        }
+        if (Find<ListBox>(Element(id)) is not ListBox list)
+        {
+            throw new InvalidDataException($"Control '{id}' is not a list.");
+        }
+        if (!ListReorder.HasDragSource(list))
+        {
+            throw new InvalidDataException($"Control '{id}' does not expose a drag source.");
+        }
+        ListReorder.SetSource(list, index);
+    }
+
+    internal void StoreContextMenu(string id, List<MenuEntry> items) => contextMenus[id] = items;
+
+    internal bool ShowsContextMenu(string id) => contextMenus.ContainsKey(id);
+
+    internal IReadOnlyList<MenuEntry> ContextMenuItems(string id) =>
+        contextMenus.TryGetValue(id, out List<MenuEntry>? items)
+            ? items
+            : Array.Empty<MenuEntry>();
+
+    public void setContextMenu(string id, JsValue items)
+    {
+        if (UiDefinition.GetString(Definition(id), "type") != "list")
+        {
+            throw new JavaScriptException(new JsString($"Control '{id}' is not a list."));
+        }
+        if (!ShowsContextMenu(id))
+        {
+            throw new JavaScriptException(new JsString(
+                $"Control '{id}' does not show a context menu."));
+        }
+        contextMenus[id] = MenuRenderer.ParseScript(items);
+    }
+
+    private static bool TryWhole(JsValue index, out int row)
+    {
+        row = 0;
+        if (!index.IsNumber()) return false;
+        double number = index.AsNumber();
+        if (!double.IsFinite(number) || number != Math.Truncate(number)) return false;
+        if (number < int.MinValue || number > int.MaxValue) return false;
+        row = (int)number;
+        return true;
     }
 
     public void setOptions(string id, string[] options) => SetOptions(id, options, null);
@@ -676,6 +1024,21 @@ public sealed class UiDom
         combo.SelectedIndex = index;
     }
 
+    public string focused()
+    {
+        if (DialogOwner == null || Form.ActiveForm != DialogOwner) return "";
+        Control? control = DialogOwner.ActiveControl;
+        while (control != null)
+        {
+            foreach (KeyValuePair<string, Control> pair in elements)
+            {
+                if (ReferenceEquals(pair.Value, control)) return pair.Key;
+            }
+            control = control.Parent;
+        }
+        return "";
+    }
+
     public int GetSelectedIndex(string id) => getSelectedIndex(id);
 
     public int getSelectedIndex(string id)
@@ -690,7 +1053,25 @@ public sealed class UiDom
         {
             return combo.SelectedIndex;
         }
+        if (type == "tabs" && TabStrips.TryGetValue(control, out TabStripState? tabs))
+        {
+            return tabs.Index;
+        }
         throw new InvalidDataException($"Control '{id}' does not expose a selection index.");
+    }
+
+    public void setSelectedIndex(string id, int index)
+    {
+        Control control = Element(id);
+        if (UiDefinition.GetString(Definition(id), "type") != "tabs" ||
+            !TabStrips.TryGetValue(control, out TabStripState? tabs))
+        {
+            throw new JavaScriptException(new JsString($"Control '{id}' is not a tabs control."));
+        }
+        if (!tabs.Select(index, false))
+        {
+            throw new JavaScriptException(new JsString("selectedIndex is out of range."));
+        }
     }
 
     private void UnregisterTree(string id)
@@ -698,11 +1079,20 @@ public sealed class UiDom
         if (definitions.TryGetProperty(id, out JsonElement definition))
         {
             string type = UiDefinition.GetString(definition, "type");
-            if (type is "panel" or "scrollPanel")
+            if (type is "panel" or "scrollPanel" or "tabs")
             {
                 foreach (JsonElement child in UiDefinition.GetArray(definition, "children").EnumerateArray())
                 {
                     UnregisterTree(child.GetString()!);
+                }
+                if (type == "tabs" &&
+                    definition.TryGetProperty("leading", out JsonElement leading) &&
+                    leading.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (JsonElement child in leading.EnumerateArray())
+                    {
+                        UnregisterTree(child.GetString()!);
+                    }
                 }
             }
         }

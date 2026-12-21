@@ -3,6 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+import java.util.Properties
+
 val marinoProjectProperty = providers.gradleProperty("marinoProject")
 val marinoProject = if (marinoProjectProperty.isPresent) {
     marinoProjectProperty.get()
@@ -47,6 +49,11 @@ val generateEmbeddedResources = tasks.register<Exec>("generateEmbeddedResources"
     inputs.file(embedScript)
     inputs.files(fileTree(projectDirectory) {
         exclude("build/**")
+        exclude("android-signing.properties")
+        exclude("*.keystore")
+        exclude("**/*.keystore")
+        exclude("*.jks")
+        exclude("**/*.jks")
     })
     outputs.file(generatedFile)
     doFirst {
@@ -79,6 +86,28 @@ val applicationIdentifier = run {
     }
     text
 }
+
+fun readAppVersion(flag: String): String {
+    val script = repoDir.file("tools/app_version.py").asFile
+    val process = ProcessBuilder(
+        pythonExe,
+        script.absolutePath,
+        flag,
+        "--project-dir",
+        projectDirectory.absolutePath
+    ).start()
+    val text = process.inputStream.bufferedReader().readText().trim()
+    val errors = process.errorStream.bufferedReader().readText().trim()
+    val code = process.waitFor()
+    if (code != 0 || text.isEmpty()) {
+        throw GradleException(errors.ifBlank { "Could not read application version." })
+    }
+    return text
+}
+
+val applicationVersion = readAppVersion("--print-version")
+val applicationVersionCode = readAppVersion("--print-version-code").toIntOrNull()
+    ?: throw GradleException("application.versionCode must be a positive integer.")
 
 val androidOauthClientId = if (!capabilityEnabled("oauth")) {
     ""
@@ -128,6 +157,11 @@ val generateLauncherIcon = tasks.register<Exec>("generateLauncherIcon") {
     inputs.file(script)
     inputs.files(fileTree(projectDirectory) {
         exclude("build/**")
+        exclude("android-signing.properties")
+        exclude("*.keystore")
+        exclude("**/*.keystore")
+        exclude("*.jks")
+        exclude("**/*.jks")
     })
     inputs.property("oauthRedirectScheme", oauthRedirectScheme)
     outputs.dir(generatedDir)
@@ -186,6 +220,11 @@ val generateCapabilities = tasks.register<Exec>("generateCapabilities") {
     inputs.file(capabilityScript)
     inputs.files(fileTree(projectDirectory) {
         exclude("build/**")
+        exclude("android-signing.properties")
+        exclude("*.keystore")
+        exclude("**/*.keystore")
+        exclude("*.jks")
+        exclude("**/*.jks")
     })
     outputs.file(generatedFile)
     doFirst {
@@ -241,6 +280,11 @@ val generateAppName = tasks.register<Exec>("generateAppName") {
     inputs.file(embedScript)
     inputs.files(fileTree(projectDirectory) {
         exclude("build/**")
+        exclude("android-signing.properties")
+        exclude("*.keystore")
+        exclude("**/*.keystore")
+        exclude("*.jks")
+        exclude("**/*.jks")
     })
     outputs.file(generatedFile)
     doFirst {
@@ -255,9 +299,70 @@ val generateAppName = tasks.register<Exec>("generateAppName") {
     )
 }
 
+fun envSet(name: String) = System.getenv(name) != null
+
+val androidSigningNames = listOf(
+    "MARINO_ANDROID_KEYSTORE",
+    "MARINO_ANDROID_KEYSTORE_PASSWORD",
+    "MARINO_ANDROID_KEY_ALIAS",
+    "MARINO_ANDROID_KEY_PASSWORD"
+)
+val androidSigningFile = File(projectDirectory, "android-signing.properties")
+val androidSigningProperties = Properties().apply {
+    if (androidSigningFile.isFile) {
+        androidSigningFile.inputStream().use { load(it) }
+    }
+}
+val androidEnvProvided = androidSigningNames.count { envSet(it) }
+
+fun signingText(envName: String, propertyName: String): String? {
+    if (androidEnvProvided > 0) return System.getenv(envName)
+    return androidSigningProperties.getProperty(propertyName)
+}
+
+fun absoluteSigningPath(path: String): String {
+    if (path.isEmpty()) return ""
+    val file = File(path)
+    return (if (file.isAbsolute) file else File(projectDirectory, path)).absolutePath
+}
+
+val androidKeystore = absoluteSigningPath(signingText("MARINO_ANDROID_KEYSTORE", "storeFile")?.trim().orEmpty())
+val androidKeyAlias = signingText("MARINO_ANDROID_KEY_ALIAS", "keyAlias")?.trim().orEmpty()
+val androidKeystorePassword = signingText("MARINO_ANDROID_KEYSTORE_PASSWORD", "storePassword")
+val androidKeyPassword = signingText("MARINO_ANDROID_KEY_PASSWORD", "keyPassword")
+val androidSigningProvided = if (androidEnvProvided > 0) {
+    androidEnvProvided
+} else {
+    listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+        .count { androidSigningProperties.getProperty(it) != null }
+}
+val androidReleaseSigning = androidSigningProvided == 4 &&
+    androidKeystore.isNotEmpty() &&
+    androidKeyAlias.isNotEmpty() &&
+    androidKeystorePassword != null &&
+    androidKeyPassword != null
+val androidReleaseRequested = gradle.startParameter.taskNames.any { taskName ->
+    val leaf = taskName.substringAfterLast(':')
+    leaf.equals("assemble", ignoreCase = true) ||
+        leaf.equals("build", ignoreCase = true) ||
+        leaf.equals("bundle", ignoreCase = true) ||
+        leaf.contains("Release", ignoreCase = true)
+}
+if (androidReleaseRequested && androidSigningProvided != 0 && !androidReleaseSigning) {
+    throw GradleException(
+        "Android release signing needs storeFile, storePassword, keyAlias, and " +
+            "keyPassword in android-signing.properties, or MARINO_ANDROID_KEYSTORE, " +
+            "MARINO_ANDROID_KEYSTORE_PASSWORD, MARINO_ANDROID_KEY_ALIAS, and " +
+            "MARINO_ANDROID_KEY_PASSWORD."
+    )
+}
+if (androidReleaseRequested && androidReleaseSigning && !File(androidKeystore).isFile) {
+    throw GradleException("Android keystore not found: $androidKeystore")
+}
+
 android {
     namespace = "org.marino.starter"
-    compileSdk = 35
+    compileSdk = 36
 
     kotlinOptions {
         jvmTarget = "1.8"
@@ -270,11 +375,29 @@ android {
     defaultConfig {
         applicationId = applicationIdentifier
         minSdk = if (capabilityEnabled("ads")) 24 else 23
-        targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        targetSdk = 36
+        versionCode = applicationVersionCode
+        versionName = applicationVersion
         buildConfigField("String", "MARINO_PROJECT", "\"$marinoProject\"")
         buildConfigField("String", "OAUTH_REDIRECT_URI", "\"$oauthRedirectUri\"")
+    }
+
+    if (androidReleaseSigning) {
+        val storePassword = androidKeystorePassword ?: ""
+        val keyPassword = androidKeyPassword ?: ""
+        signingConfigs {
+            create("release") {
+                storeFile = File(androidKeystore)
+                this.storePassword = storePassword
+                this.keyAlias = androidKeyAlias
+                this.keyPassword = keyPassword
+            }
+        }
+        buildTypes {
+            release {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
     }
 
     // Each build type accepts one manifest overlay. The launcher icon already

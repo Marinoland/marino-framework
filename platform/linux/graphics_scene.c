@@ -1,4 +1,5 @@
 #include "graphics_view.h"
+#include "graphics_world.h"
 #include "embedded_resources.h"
 
 #include <json-glib/json-glib.h>
@@ -6,14 +7,12 @@
 #include <stdarg.h>
 #include <string.h>
 
-/* A .scene file places .component files. Component paths are relative to the
- * scene file. Instance fields replace the same fields from the component.
- * Motion stays in the script. */
+/* A .scene file places component files or inline parts. Paths are relative
+ * to the file that names them. Instance fields replace the component. */
 
 static char *scene_printf(const char *format, ...) G_GNUC_PRINTF(1, 2);
 
-static char *
-scene_printf(const char *format, ...)
+static char *scene_printf(const char *format, ...)
 {
     va_list args;
     char *text;
@@ -23,177 +22,143 @@ scene_printf(const char *format, ...)
     return text;
 }
 
-static int
-hex_byte(const char *text)
+static gboolean text_blank(const char *text)
 {
-    int value = 0;
-    int index;
-    for (index = 0; index < 2; index++) {
-        char character = text[index];
-        int digit;
-        if (character >= '0' && character <= '9') digit = character - '0';
-        else if (character >= 'a' && character <= 'f') digit = character - 'a' + 10;
-        else if (character >= 'A' && character <= 'F') digit = character - 'A' + 10;
-        else return -1;
-        value = (value * 16) + digit;
+    const char *cursor = text;
+    if (text == NULL || text[0] == '\0') return TRUE;
+    while (*cursor != '\0') {
+        gunichar character = g_utf8_get_char_validated(cursor, -1);
+        if (character == (gunichar) -1 || character == (gunichar) -2) return FALSE;
+        if (!g_unichar_isspace(character)) return FALSE;
+        cursor = g_utf8_next_char(cursor);
     }
-    return value;
+    return TRUE;
 }
 
-static char *
-parse_color(const char *text, float color[4])
-{
-    size_t length;
-    int red;
-    int green;
-    int blue;
-    int alpha = 255;
-    if (text == NULL) return g_strdup("color must be #RRGGBB or #RRGGBBAA.");
-    length = strlen(text);
-    if (text[0] != '#' || (length != 7 && length != 9)) {
-        return g_strdup("color must be #RRGGBB or #RRGGBBAA.");
-    }
-    red = hex_byte(text + 1);
-    green = hex_byte(text + 3);
-    blue = hex_byte(text + 5);
-    if (length == 9) alpha = hex_byte(text + 7);
-    if (red < 0 || green < 0 || blue < 0 || alpha < 0) {
-        return g_strdup("color must be #RRGGBB or #RRGGBBAA.");
-    }
-    color[0] = red / 255.0f;
-    color[1] = green / 255.0f;
-    color[2] = blue / 255.0f;
-    color[3] = alpha / 255.0f;
-    return NULL;
-}
+typedef struct {
+    unsigned mask;
+    GraphicsPose pose;
+} PosePatch;
 
-typedef enum {
-    VALUE_ABSENT,
-    VALUE_OK,
-    VALUE_BAD
-} ValueStatus;
-
-static ValueStatus
-read_number(JsonObject *object, const char *name, double *slot, char **error)
+static char *read_number(JsonObject *object, const char *name, double *slot, gboolean *present)
 {
     JsonNode *node;
     GType type;
     double value;
-    if (!json_object_has_member(object, name)) return VALUE_ABSENT;
+    *present = FALSE;
+    if (!json_object_has_member(object, name)) return NULL;
     node = json_object_get_member(object, name);
-    if (!JSON_NODE_HOLDS_VALUE(node)) {
-        *error = scene_printf("%s must be a finite number.", name);
-        return VALUE_BAD;
-    }
+    if (!JSON_NODE_HOLDS_VALUE(node)) return scene_printf("%s must be a finite number.", name);
     type = json_node_get_value_type(node);
     if (type == G_TYPE_INT64) value = (double) json_node_get_int(node);
     else if (type == G_TYPE_DOUBLE) value = json_node_get_double(node);
-    else {
-        *error = scene_printf("%s must be a finite number.", name);
-        return VALUE_BAD;
-    }
-    if (!isfinite(value)) {
-        *error = scene_printf("%s must be a finite number.", name);
-        return VALUE_BAD;
-    }
+    else return scene_printf("%s must be a finite number.", name);
+    if (!isfinite(value)) return scene_printf("%s must be a finite number.", name);
     *slot = value;
-    return VALUE_OK;
-}
-
-static char *
-apply_number(JsonObject *object, const char *name, unsigned bit,
-              double *slot, unsigned *fields)
-{
-    char *error = NULL;
-    ValueStatus status = read_number(object, name, slot, &error);
-    if (status == VALUE_BAD) return error;
-    if (status == VALUE_OK) *fields |= bit;
+    *present = TRUE;
     return NULL;
 }
 
-static char *
-apply_pose(JsonObject *object, GraphicsDesc *desc, gboolean mesh)
+static char *read_positive(JsonObject *object, const char *name, double *slot, gboolean *present)
 {
-    char *error;
-    error = apply_number(object, "x", GRAPHICS_X, &desc->x, &desc->fields);
-    if (error == NULL) error = apply_number(object, "y", GRAPHICS_Y, &desc->y, &desc->fields);
-    if (error == NULL && mesh) {
-        error = apply_number(object, "z", GRAPHICS_Z, &desc->z, &desc->fields);
-    }
-    if (error == NULL) error = apply_number(object, "width", GRAPHICS_WIDTH, &desc->width, &desc->fields);
-    if (error == NULL) error = apply_number(object, "height", GRAPHICS_HEIGHT, &desc->height, &desc->fields);
-    if (error == NULL && mesh) {
-        error = apply_number(object, "depth", GRAPHICS_DEPTH, &desc->depth, &desc->fields);
-    }
-    if (error == NULL && !mesh) {
-        error = apply_number(object, "rotation", GRAPHICS_ROTATION, &desc->rotation, &desc->fields);
-        if (error == NULL) {
-            error = apply_number(object, "anchorX", GRAPHICS_ANCHOR_X, &desc->anchor_x, &desc->fields);
-        }
-        if (error == NULL) {
-            error = apply_number(object, "anchorY", GRAPHICS_ANCHOR_Y, &desc->anchor_y, &desc->fields);
-        }
-    }
-    if (error == NULL && mesh) {
-        error = apply_number(object, "rotationX", GRAPHICS_ROTATION_X, &desc->rotation_x, &desc->fields);
-        if (error == NULL) {
-            error = apply_number(object, "rotationY", GRAPHICS_ROTATION_Y, &desc->rotation_y, &desc->fields);
-        }
-        if (error == NULL) {
-            error = apply_number(object, "rotationZ", GRAPHICS_ROTATION_Z, &desc->rotation_z, &desc->fields);
-        }
-    }
-    return error;
-}
-
-static char *
-apply_look(JsonObject *object, GraphicsDesc *desc, gboolean from_instance)
-{
-    JsonNode *node;
-    char *owned = NULL;
-    const char *text;
-    if (json_object_has_member(object, "color")) {
-        node = json_object_get_member(object, "color");
-        if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_STRING) {
-            return g_strdup("color must be #RRGGBB or #RRGGBBAA.");
-        }
-        text = json_node_get_string(node);
-        owned = parse_color(text, desc->color);
-        if (owned != NULL) return owned;
-        desc->fields |= GRAPHICS_COLOR;
-    }
-    if (!from_instance && json_object_has_member(object, "shape")) {
-        node = json_object_get_member(object, "shape");
-        if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_STRING) {
-            return g_strdup("shape must be \"box\".");
-        }
-        text = json_node_get_string(node);
-        if (text == NULL || !g_str_equal(text, "box")) return g_strdup("shape must be \"box\".");
-        desc->shape = "box";
-    }
-    if (json_object_has_member(object, "circle")) {
-        node = json_object_get_member(object, "circle");
-        if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_BOOLEAN) {
-            return g_strdup("circle must be a boolean.");
-        }
-        desc->circle = json_node_get_boolean(node);
-        desc->fields |= GRAPHICS_CIRCLE;
-    }
-    if (json_object_has_member(object, "image")) {
-        node = json_object_get_member(object, "image");
-        if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_STRING) {
-            return g_strdup("image must be a string.");
-        }
-        text = json_node_get_string(node);
-        g_free((char *) desc->image);
-        desc->image = g_strdup(text != NULL ? text : "");
-        desc->fields |= GRAPHICS_IMAGE;
+    char *error = read_number(object, name, slot, present);
+    if (error != NULL || !*present) return error;
+    if (!(*slot > 0.0)) {
+        if (g_str_equal(name, "width")) return g_strdup("width must be greater than 0.");
+        if (g_str_equal(name, "height")) return g_strdup("height must be greater than 0.");
+        if (g_str_equal(name, "depth")) return g_strdup("depth must be greater than 0.");
+        if (g_str_equal(name, "scaleX")) return g_strdup("scaleX must be greater than 0.");
+        if (g_str_equal(name, "scaleY")) return g_strdup("scaleY must be greater than 0.");
+        if (g_str_equal(name, "scaleZ")) return g_strdup("scaleZ must be greater than 0.");
+        return scene_printf("%s must be greater than 0.", name);
     }
     return NULL;
 }
 
-static char *
-read_json_object(const char *path, const char *label, JsonParser **parser_out, JsonObject **object_out)
+static void pose_apply(GraphicsPose *pose, const PosePatch *patch)
+{
+    if (patch->mask & GRAPHICS_POSE_X) pose->x = patch->pose.x;
+    if (patch->mask & GRAPHICS_POSE_Y) pose->y = patch->pose.y;
+    if (patch->mask & GRAPHICS_POSE_Z) pose->z = patch->pose.z;
+    if (patch->mask & GRAPHICS_POSE_ROTATION) pose->rotation = patch->pose.rotation;
+    if (patch->mask & GRAPHICS_POSE_ROTATION_X) pose->rotation_x = patch->pose.rotation_x;
+    if (patch->mask & GRAPHICS_POSE_ROTATION_Y) pose->rotation_y = patch->pose.rotation_y;
+    if (patch->mask & GRAPHICS_POSE_ROTATION_Z) pose->rotation_z = patch->pose.rotation_z;
+    if (patch->mask & GRAPHICS_POSE_SCALE_X) pose->scale_x = patch->pose.scale_x;
+    if (patch->mask & GRAPHICS_POSE_SCALE_Y) pose->scale_y = patch->pose.scale_y;
+    if (patch->mask & GRAPHICS_POSE_SCALE_Z) pose->scale_z = patch->pose.scale_z;
+}
+
+static char *read_pose(JsonObject *object, PosePatch *patch)
+{
+    static const struct {
+        const char *name;
+        unsigned bit;
+        gboolean scale;
+    } fields[] = {
+        { "x", GRAPHICS_POSE_X, FALSE },
+        { "y", GRAPHICS_POSE_Y, FALSE },
+        { "z", GRAPHICS_POSE_Z, FALSE },
+        { "rotation", GRAPHICS_POSE_ROTATION, FALSE },
+        { "rotationX", GRAPHICS_POSE_ROTATION_X, FALSE },
+        { "rotationY", GRAPHICS_POSE_ROTATION_Y, FALSE },
+        { "rotationZ", GRAPHICS_POSE_ROTATION_Z, FALSE },
+        { "scaleX", GRAPHICS_POSE_SCALE_X, TRUE },
+        { "scaleY", GRAPHICS_POSE_SCALE_Y, TRUE },
+        { "scaleZ", GRAPHICS_POSE_SCALE_Z, TRUE }
+    };
+    guint index;
+    memset(patch, 0, sizeof *patch);
+    for (index = 0; index < G_N_ELEMENTS(fields); index++) {
+        gboolean present = FALSE;
+        double value = 0.0;
+        char *error = fields[index].scale
+            ? read_positive(object, fields[index].name, &value, &present)
+            : read_number(object, fields[index].name, &value, &present);
+        if (error != NULL) return error;
+        if (!present) continue;
+        patch->mask |= fields[index].bit;
+        if (fields[index].bit == GRAPHICS_POSE_X) patch->pose.x = value;
+        else if (fields[index].bit == GRAPHICS_POSE_Y) patch->pose.y = value;
+        else if (fields[index].bit == GRAPHICS_POSE_Z) patch->pose.z = value;
+        else if (fields[index].bit == GRAPHICS_POSE_ROTATION) patch->pose.rotation = value;
+        else if (fields[index].bit == GRAPHICS_POSE_ROTATION_X) patch->pose.rotation_x = value;
+        else if (fields[index].bit == GRAPHICS_POSE_ROTATION_Y) patch->pose.rotation_y = value;
+        else if (fields[index].bit == GRAPHICS_POSE_ROTATION_Z) patch->pose.rotation_z = value;
+        else if (fields[index].bit == GRAPHICS_POSE_SCALE_X) patch->pose.scale_x = value;
+        else if (fields[index].bit == GRAPHICS_POSE_SCALE_Y) patch->pose.scale_y = value;
+        else patch->pose.scale_z = value;
+    }
+    return NULL;
+}
+
+static char *reject_unknown(JsonObject *object, const char **allowed, int count, const char *type)
+{
+    GList *members = json_object_get_members(object);
+    GList *item;
+    for (item = members; item != NULL; item = item->next) {
+        const char *key = item->data;
+        int index;
+        gboolean known = FALSE;
+        if (g_str_equal(key, "type")) continue;
+        for (index = 0; index < count; index++) {
+            if (g_str_equal(key, allowed[index])) {
+                known = TRUE;
+                break;
+            }
+        }
+        if (!known) {
+            char *error = scene_printf("%s does not support '%s'.", type, key);
+            g_list_free(members);
+            return error;
+        }
+    }
+    g_list_free(members);
+    return NULL;
+}
+
+static char *read_json_object(const char *path, const char *label, JsonParser **parser_out,
+                              JsonObject **object_out)
 {
     GError *gerror = NULL;
     gsize length = 0;
@@ -225,200 +190,490 @@ read_json_object(const char *path, const char *label, JsonParser **parser_out, J
     return NULL;
 }
 
-static char *
-member_string(JsonObject *object, const char *name, const char **value)
-{
-    JsonNode *node;
-    if (!json_object_has_member(object, name)) return scene_printf("Missing %s.", name);
-    node = json_object_get_member(object, name);
-    if (!JSON_NODE_HOLDS_VALUE(node) ||
-        json_node_get_value_type(node) != G_TYPE_STRING ||
-        json_node_get_string(node) == NULL ||
-        json_node_get_string(node)[0] == '\0') {
-        return scene_printf("%s must be a non-empty string.", name);
-    }
-    *value = json_node_get_string(node);
-    return NULL;
-}
+static const char *sprite_names[] = {
+    "width", "height", "anchorX", "anchorY", "circle", "color", "image"
+};
+static const char *mesh_names[] = { "shape", "width", "height", "depth", "color" };
+static const char *camera_names[] = { "targetX", "targetY", "targetZ", "fov" };
+static const char *script_names[] = { "awake", "start", "update", "lateUpdate", "onDestroy" };
 
-static void
-rollback(GraphicsView *view, GPtrArray *created)
+static char *fill_visual_numbers(JsonObject *object, GraphicsPart *part, gboolean mesh)
 {
-    guint index;
-    for (index = created->len; index > 0; index--) {
-        graphics_view_remove(view, g_ptr_array_index(created, index - 1));
-    }
-}
-
-static char *
-place_object(GraphicsView *view, const char *scene_path, JsonObject *instance, GHashTable *ids)
-{
-    const char *id = NULL;
-    const char *component = NULL;
+    gboolean present = FALSE;
+    double value = 0.0;
     char *error;
-    char *component_path = NULL;
-    JsonParser *parser = NULL;
-    JsonObject *source = NULL;
-    JsonNode *kind_node;
-    const char *kind;
-    gboolean mesh;
-    GraphicsDesc desc;
-    const char *status;
-    error = member_string(instance, "id", &id);
-    if (error != NULL) {
-        g_free(error);
-        return g_strdup("A scene object requires a non-empty id.");
+    error = read_positive(object, "width", &value, &present);
+    if (error == NULL && present) part->width = value;
+    if (error == NULL) error = read_positive(object, "height", &value, &present);
+    if (error == NULL && present) part->height = value;
+    if (error == NULL && mesh) {
+        error = read_positive(object, "depth", &value, &present);
+        if (error == NULL && present) part->depth = value;
     }
-    if (g_hash_table_contains(ids, id)) {
-        return scene_printf("A graphics object with id '%s' already exists.", id);
+    if (error == NULL && !mesh) {
+        error = read_number(object, "anchorX", &value, &present);
+        if (error == NULL && present) part->anchor_x = value;
+        if (error == NULL) error = read_number(object, "anchorY", &value, &present);
+        if (error == NULL && present) part->anchor_y = value;
     }
-    error = member_string(instance, "component", &component);
-    if (error != NULL) {
-        g_free(error);
-        return scene_printf("Scene object '%s' requires a component.", id);
-    }
-    {
-        GError *gerror = NULL;
-        component_path = marino_resource_resolve(scene_path, component, &gerror);
-        if (component_path == NULL) {
-            error = g_strdup(gerror != NULL && gerror->message != NULL
-                ? gerror->message : "The component path must stay inside the project.");
-            g_clear_error(&gerror);
-            return error;
-        }
-    }
-    error = read_json_object(component_path, "Component", &parser, &source);
-    if (error != NULL) {
-        g_free(component_path);
-        return error;
-    }
-    if (!json_object_has_member(source, "kind")) {
-        error = scene_printf("Component '%s' kind must be \"sprite\" or \"mesh\".", component_path);
-        g_object_unref(parser);
-        g_free(component_path);
-        return error;
-    }
-    kind_node = json_object_get_member(source, "kind");
-    kind = JSON_NODE_HOLDS_VALUE(kind_node) && json_node_get_value_type(kind_node) == G_TYPE_STRING
-        ? json_node_get_string(kind_node) : NULL;
-    if (kind == NULL || (!g_str_equal(kind, "sprite") && !g_str_equal(kind, "mesh"))) {
-        error = scene_printf("Component '%s' kind must be \"sprite\" or \"mesh\".", component_path);
-        g_object_unref(parser);
-        g_free(component_path);
-        return error;
-    }
-    mesh = g_str_equal(kind, "mesh");
-    memset(&desc, 0, sizeof desc);
-    desc.color[0] = desc.color[1] = desc.color[2] = desc.color[3] = 1.0f;
-    desc.shape = "box";
-    if (mesh) {
-        desc.width = 1;
-        desc.height = 1;
-        desc.depth = 1;
-    } else {
-        desc.width = 32;
-        desc.height = 32;
-        desc.anchor_x = 0.5;
-        desc.anchor_y = 0.5;
-    }
-    desc.id = id;
-    error = apply_pose(source, &desc, mesh);
-    if (error == NULL) error = apply_look(source, &desc, FALSE);
-    if (error == NULL) error = apply_pose(instance, &desc, mesh);
-    if (error == NULL) error = apply_look(instance, &desc, TRUE);
-    if (error != NULL) {
-        g_free((char *) desc.image);
-        g_object_unref(parser);
-        g_free(component_path);
-        return error;
-    }
-    status = mesh ? graphics_view_mesh(view, &desc) : graphics_view_sprite(view, &desc);
-    if (status != NULL) error = g_strdup(status);
-    g_free((char *) desc.image);
-    g_object_unref(parser);
-    g_free(component_path);
-    if (error == NULL) g_hash_table_add(ids, g_strdup(id));
     return error;
 }
 
-static char *
-apply_camera(GraphicsView *view, JsonObject *camera)
+static char *fill_visual_text(JsonObject *object, GraphicsPart *part, gboolean mesh)
 {
-    GraphicsDesc desc;
-    char *error = NULL;
-    const char *status;
-    memset(&desc, 0, sizeof desc);
-    error = apply_number(camera, "x", GRAPHICS_X, &desc.x, &desc.fields);
-    if (error == NULL) error = apply_number(camera, "y", GRAPHICS_Y, &desc.y, &desc.fields);
-    if (error == NULL) error = apply_number(camera, "z", GRAPHICS_Z, &desc.z, &desc.fields);
-    if (error == NULL) {
-        error = apply_number(camera, "targetX", GRAPHICS_ROTATION_X, &desc.rotation_x, &desc.fields);
+    JsonNode *node;
+    if (json_object_has_member(object, "color")) {
+        const char *error = NULL;
+        char *color;
+        node = json_object_get_member(object, "color");
+        if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_STRING) {
+            return g_strdup("color must be #RRGGBB or #RRGGBBAA.");
+        }
+        color = graphics_color_normalize(json_node_get_string(node), &error);
+        if (color == NULL) return g_strdup(error);
+        g_free(part->color);
+        part->color = color;
     }
-    if (error == NULL) {
-        error = apply_number(camera, "targetY", GRAPHICS_ROTATION_Y, &desc.rotation_y, &desc.fields);
+    if (!mesh && json_object_has_member(object, "image")) {
+        node = json_object_get_member(object, "image");
+        if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_STRING) {
+            return g_strdup("image must be a string.");
+        }
+        g_free(part->image);
+        part->image = g_strdup(json_node_get_string(node) != NULL ? json_node_get_string(node) : "");
     }
-    if (error == NULL) {
-        error = apply_number(camera, "targetZ", GRAPHICS_ROTATION_Z, &desc.rotation_z, &desc.fields);
+    if (mesh && json_object_has_member(object, "shape")) {
+        const char *shape;
+        node = json_object_get_member(object, "shape");
+        if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_STRING) {
+            return g_strdup("shape must be a string.");
+        }
+        shape = json_node_get_string(node);
+        if (shape == NULL || !g_str_equal(shape, "box")) return g_strdup("shape must be \"box\".");
+        g_free(part->shape);
+        part->shape = g_strdup(shape);
     }
-    if (error == NULL) error = apply_number(camera, "fov", GRAPHICS_ROTATION, &desc.rotation, &desc.fields);
-    if (error != NULL) return error;
-    if (desc.fields == 0) return NULL;
-    status = graphics_view_camera(view, &desc);
-    return status == NULL ? NULL : g_strdup(status);
+    if (!mesh && json_object_has_member(object, "circle")) {
+        node = json_object_get_member(object, "circle");
+        if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_BOOLEAN) {
+            return g_strdup("circle must be a boolean.");
+        }
+        part->circle = json_node_get_boolean(node);
+    }
+    return NULL;
 }
 
-char *
-graphics_view_apply_scene(GraphicsView *view)
+static char *normalize_sprite(JsonObject *object, gboolean reject, GraphicsPart **out)
 {
-    const char *scene_path;
-    JsonParser *parser = NULL;
-    JsonObject *root = NULL;
-    JsonNode *objects_node;
-    JsonArray *objects;
-    GHashTable *ids;
-    GPtrArray *created;
     char *error = NULL;
-    guint index;
-    if (view == NULL) return g_strdup("Graphics is unavailable.");
-    scene_path = graphics_view_scene_path(view);
-    if (scene_path == NULL || scene_path[0] == '\0') {
-        graphics_view_set_scene_loaded(view, TRUE);
-        return NULL;
+    GraphicsPart *part = graphics_part_new(GRAPHICS_PART_SPRITE);
+    if (reject) error = reject_unknown(object, sprite_names, G_N_ELEMENTS(sprite_names), "sprite");
+    if (error == NULL) error = fill_visual_numbers(object, part, FALSE);
+    if (error == NULL) error = fill_visual_text(object, part, FALSE);
+    if (error != NULL) {
+        graphics_part_free(part);
+        return error;
     }
-    error = read_json_object(scene_path, "Scene", &parser, &root);
+    *out = part;
+    return NULL;
+}
+
+static char *normalize_mesh(JsonObject *object, gboolean reject, GraphicsPart **out)
+{
+    char *error = NULL;
+    GraphicsPart *part = graphics_part_new(GRAPHICS_PART_MESH);
+    if (reject) error = reject_unknown(object, mesh_names, G_N_ELEMENTS(mesh_names), "mesh");
+    if (error == NULL) error = fill_visual_numbers(object, part, TRUE);
+    if (error == NULL) error = fill_visual_text(object, part, TRUE);
+    if (error != NULL) {
+        graphics_part_free(part);
+        return error;
+    }
+    *out = part;
+    return NULL;
+}
+
+static char *normalize_camera(JsonObject *object, GraphicsPart **out)
+{
+    GraphicsPart *part;
+    char *error;
+    gboolean present = FALSE;
+    double value = 0.0;
+    error = reject_unknown(object, camera_names, G_N_ELEMENTS(camera_names), "camera");
     if (error != NULL) return error;
-    ids = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-    created = g_ptr_array_new();
-    if (json_object_has_member(root, "objects")) {
-        objects_node = json_object_get_member(root, "objects");
-        if (!JSON_NODE_HOLDS_ARRAY(objects_node)) {
-            error = g_strdup("Scene objects must be an array.");
-        } else {
-            objects = json_node_get_array(objects_node);
-            for (index = 0; error == NULL && index < json_array_get_length(objects); index++) {
-                JsonNode *element = json_array_get_element(objects, index);
-                if (!JSON_NODE_HOLDS_OBJECT(element)) {
-                    error = g_strdup("A scene object must be an object.");
-                } else {
-                    error = place_object(view, scene_path, json_node_get_object(element), ids);
-                    if (error == NULL) {
-                        const char *id = NULL;
-                        member_string(json_node_get_object(element), "id", &id);
-                        if (id != NULL) g_ptr_array_add(created, (gpointer) id);
-                    }
-                }
-            }
+    part = graphics_part_new(GRAPHICS_PART_CAMERA);
+    error = read_number(object, "targetX", &value, &present);
+    if (error == NULL && present) part->target_x = value;
+    if (error == NULL) error = read_number(object, "targetY", &value, &present);
+    if (error == NULL && present) part->target_y = value;
+    if (error == NULL) error = read_number(object, "targetZ", &value, &present);
+    if (error == NULL && present) part->target_z = value;
+    if (error == NULL) error = read_number(object, "fov", &value, &present);
+    if (error == NULL && present) part->fov = value;
+    if (error == NULL && !(part->fov > 0.0 && part->fov < 180.0)) {
+        error = g_strdup("fov must be between 0 and 180 degrees.");
+    }
+    if (error != NULL) {
+        graphics_part_free(part);
+        return error;
+    }
+    *out = part;
+    return NULL;
+}
+
+static char *script_hook(JsonObject *object, const char *name, char **source, gboolean *found)
+{
+    JsonNode *node;
+    JsonObject *action;
+    JsonNode *function_node;
+    const char *function;
+    *source = NULL;
+    if (!json_object_has_member(object, name)) return NULL;
+    node = json_object_get_member(object, name);
+    if (!JSON_NODE_HOLDS_OBJECT(node)) {
+        return scene_printf("script %s must specify a function.", name);
+    }
+    action = json_node_get_object(node);
+    if (!json_object_has_member(action, "function")) {
+        return scene_printf("script %s.function must be a non-empty string.", name);
+    }
+    function_node = json_object_get_member(action, "function");
+    if (!JSON_NODE_HOLDS_VALUE(function_node) ||
+        json_node_get_value_type(function_node) != G_TYPE_STRING) {
+        return scene_printf("script %s.function must be a non-empty string.", name);
+    }
+    function = json_node_get_string(function_node);
+    if (text_blank(function)) {
+        return scene_printf("script %s.function must be a non-empty string.", name);
+    }
+    *source = g_strdup(function);
+    *found = TRUE;
+    return NULL;
+}
+
+static char *normalize_script(JsonObject *object, GraphicsPart **out)
+{
+    GraphicsPart *part;
+    char *error;
+    gboolean found = FALSE;
+    error = reject_unknown(object, script_names, G_N_ELEMENTS(script_names), "script");
+    if (error != NULL) return error;
+    part = graphics_part_new(GRAPHICS_PART_SCRIPT);
+    error = script_hook(object, "awake", &part->awake, &found);
+    if (error == NULL) error = script_hook(object, "start", &part->start, &found);
+    if (error == NULL) error = script_hook(object, "update", &part->update, &found);
+    if (error == NULL) error = script_hook(object, "lateUpdate", &part->late_update, &found);
+    if (error == NULL) error = script_hook(object, "onDestroy", &part->on_destroy, &found);
+    if (error == NULL && !found) error = g_strdup("script requires a lifecycle function.");
+    if (error != NULL) {
+        graphics_part_free(part);
+        return error;
+    }
+    *out = part;
+    return NULL;
+}
+
+static char *normalize_component(JsonNode *node, GraphicsPart **out)
+{
+    JsonObject *object;
+    JsonNode *type_node;
+    const char *type;
+    *out = NULL;
+    if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) return g_strdup("A component must be an object.");
+    object = json_node_get_object(node);
+    if (!json_object_has_member(object, "type")) {
+        return g_strdup("component.type must be a non-empty string.");
+    }
+    type_node = json_object_get_member(object, "type");
+    if (!JSON_NODE_HOLDS_VALUE(type_node) || json_node_get_value_type(type_node) != G_TYPE_STRING) {
+        return g_strdup("component.type must be a non-empty string.");
+    }
+    type = json_node_get_string(type_node);
+    if (text_blank(type)) return g_strdup("component.type must be a non-empty string.");
+    if (g_str_equal(type, "sprite")) return normalize_sprite(object, TRUE, out);
+    if (g_str_equal(type, "mesh")) return normalize_mesh(object, TRUE, out);
+    if (g_str_equal(type, "camera")) return normalize_camera(object, out);
+    if (g_str_equal(type, "script")) return normalize_script(object, out);
+    return scene_printf("Unknown component type '%s'.", type);
+}
+
+static char *components_from_array(JsonArray *array, GPtrArray **parts_out)
+{
+    GPtrArray *parts = g_ptr_array_new_with_free_func(graphics_part_free);
+    guint index;
+    *parts_out = NULL;
+    if (array == NULL) {
+        g_ptr_array_free(parts, TRUE);
+        return g_strdup("components must be an array.");
+    }
+    for (index = 0; index < json_array_get_length(array); index++) {
+        GraphicsPart *part = NULL;
+        char *error = normalize_component(json_array_get_element(array, index), &part);
+        if (error != NULL) {
+            g_ptr_array_free(parts, TRUE);
+            graphics_part_free(part);
+            return error;
         }
+        g_ptr_array_add(parts, part);
     }
-    if (error == NULL && json_object_has_member(root, "camera")) {
-        JsonNode *camera = json_object_get_member(root, "camera");
-        if (!JSON_NODE_HOLDS_OBJECT(camera)) error = g_strdup("Scene camera must be an object.");
-        else error = apply_camera(view, json_node_get_object(camera));
+    *parts_out = parts;
+    return NULL;
+}
+
+static gboolean stack_has(GPtrArray *stack, const char *path)
+{
+    guint index;
+    for (index = 0; index < stack->len; index++) {
+        if (g_str_equal(g_ptr_array_index(stack, index), path)) return TRUE;
     }
-    if (error != NULL) rollback(view, created);
-    else graphics_view_set_scene_loaded(view, TRUE);
-    g_ptr_array_free(created, TRUE);
-    g_hash_table_destroy(ids);
-    g_object_unref(parser);
+    return FALSE;
+}
+
+static char *member_id(JsonObject *object, gboolean nested, const char **id)
+{
+    JsonNode *node;
+    const char *text;
+    *id = NULL;
+    if (!json_object_has_member(object, "id")) {
+        return g_strdup(nested
+            ? "A child object requires a non-empty id."
+            : "A scene object requires a non-empty id.");
+    }
+    node = json_object_get_member(object, "id");
+    if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_STRING) {
+        return g_strdup(nested
+            ? "A child object requires a non-empty id."
+            : "A scene object requires a non-empty id.");
+    }
+    text = json_node_get_string(node);
+    if (text == NULL || text[0] == '\0') {
+        return g_strdup(nested
+            ? "A child object requires a non-empty id."
+            : "A scene object requires a non-empty id.");
+    }
+    *id = text;
+    return NULL;
+}
+
+static char *read_parent(JsonObject *object, char **parent)
+{
+    JsonNode *node;
+    *parent = g_strdup("");
+    if (!json_object_has_member(object, "parent")) return NULL;
+    node = json_object_get_member(object, "parent");
+    if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_STRING) {
+        g_free(*parent);
+        *parent = NULL;
+        return g_strdup("parent must be a string.");
+    }
+    g_free(*parent);
+    *parent = g_strdup(json_node_get_string(node) != NULL ? json_node_get_string(node) : "");
+    return NULL;
+}
+
+static char *look_from_object(JsonObject *object, GraphicsChanges *changes)
+{
+    gboolean present = FALSE;
+    double value = 0.0;
+    char *error = NULL;
+    JsonNode *node;
+    memset(changes, 0, sizeof *changes);
+    error = read_positive(object, "width", &value, &present);
+    if (error == NULL && present) {
+        changes->look_mask |= GRAPHICS_LOOK_WIDTH;
+        changes->width = value;
+    }
+    if (error == NULL) error = read_positive(object, "height", &value, &present);
+    if (error == NULL && present) {
+        changes->look_mask |= GRAPHICS_LOOK_HEIGHT;
+        changes->height = value;
+    }
+    if (error == NULL) error = read_positive(object, "depth", &value, &present);
+    if (error == NULL && present) {
+        changes->look_mask |= GRAPHICS_LOOK_DEPTH;
+        changes->depth = value;
+    }
+    if (error == NULL) error = read_number(object, "anchorX", &value, &present);
+    if (error == NULL && present) {
+        changes->look_mask |= GRAPHICS_LOOK_ANCHOR_X;
+        changes->anchor_x = value;
+    }
+    if (error == NULL) error = read_number(object, "anchorY", &value, &present);
+    if (error == NULL && present) {
+        changes->look_mask |= GRAPHICS_LOOK_ANCHOR_Y;
+        changes->anchor_y = value;
+    }
+    if (error != NULL) return error;
+    if (json_object_has_member(object, "color")) {
+        const char *color_error = NULL;
+        node = json_object_get_member(object, "color");
+        if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_STRING) {
+            return g_strdup("color must be #RRGGBB or #RRGGBBAA.");
+        }
+        changes->color = graphics_color_normalize(json_node_get_string(node), &color_error);
+        if (changes->color == NULL) return g_strdup(color_error);
+        changes->look_mask |= GRAPHICS_LOOK_COLOR;
+    }
+    if (json_object_has_member(object, "circle")) {
+        node = json_object_get_member(object, "circle");
+        if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_BOOLEAN) {
+            g_free((char *) changes->color);
+            return g_strdup("circle must be a boolean.");
+        }
+        changes->circle = json_node_get_boolean(node);
+        changes->look_mask |= GRAPHICS_LOOK_CIRCLE;
+    }
+    if (json_object_has_member(object, "image")) {
+        node = json_object_get_member(object, "image");
+        if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_STRING) {
+            g_free((char *) changes->color);
+            return g_strdup("image must be a string.");
+        }
+        changes->image = g_strdup(json_node_get_string(node) != NULL ? json_node_get_string(node) : "");
+        changes->look_mask |= GRAPHICS_LOOK_IMAGE;
+    }
+    if (json_object_has_member(object, "shape")) {
+        const char *shape;
+        node = json_object_get_member(object, "shape");
+        if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_STRING) {
+            g_free((char *) changes->color);
+            g_free((char *) changes->image);
+            return g_strdup("shape must be a string.");
+        }
+        shape = json_node_get_string(node);
+        if (shape == NULL || !g_str_equal(shape, "box")) {
+            g_free((char *) changes->color);
+            g_free((char *) changes->image);
+            return g_strdup("shape must be \"box\".");
+        }
+        changes->shape = g_strdup(shape);
+        changes->look_mask |= GRAPHICS_LOOK_SHAPE;
+    }
+    return NULL;
+}
+
+static void clear_look(GraphicsChanges *changes)
+{
+    g_free((char *) changes->color);
+    g_free((char *) changes->image);
+    g_free((char *) changes->shape);
+    changes->color = NULL;
+    changes->image = NULL;
+    changes->shape = NULL;
+}
+
+static char *child_array(JsonObject *object, JsonArray **children)
+{
+    JsonNode *node;
+    *children = NULL;
+    if (!json_object_has_member(object, "children")) return NULL;
+    node = json_object_get_member(object, "children");
+    if (!JSON_NODE_HOLDS_ARRAY(node)) return g_strdup("children must be an array.");
+    *children = json_node_get_array(node);
+    return NULL;
+}
+
+static char *realize(JsonObject *source, gboolean nested, const char *base_path,
+                     GPtrArray *stack, GHashTable *seen, GraphicsWorld *world,
+                     GraphicsPlacement **out);
+
+static char *realize_list(JsonArray *children, const char *base_path, GPtrArray *stack,
+                          GHashTable *seen, GraphicsWorld *world, GPtrArray *into)
+{
+    guint index;
+    if (children == NULL) return NULL;
+    for (index = 0; index < json_array_get_length(children); index++) {
+        JsonNode *element = json_array_get_element(children, index);
+        GraphicsPlacement *child = NULL;
+        char *error;
+        if (!JSON_NODE_HOLDS_OBJECT(element)) return g_strdup("A child object must be an object.");
+        error = realize(json_node_get_object(element), TRUE, base_path, stack, seen, world, &child);
+        if (error != NULL) {
+            graphics_placement_free(child);
+            return error;
+        }
+        g_free(child->parent);
+        child->parent = g_strdup("");
+        g_ptr_array_add(into, child);
+    }
+    return NULL;
+}
+
+static char *kind_parts(JsonObject *document, const char *path, GPtrArray **parts_out)
+{
+    JsonNode *kind_node;
+    const char *kind;
+    GraphicsPart *part = NULL;
+    char *error;
+    gboolean mesh;
+    *parts_out = NULL;
+    if (!json_object_has_member(document, "kind")) {
+        return scene_printf("Component '%s' kind must be \"sprite\" or \"mesh\".", path);
+    }
+    kind_node = json_object_get_member(document, "kind");
+    kind = JSON_NODE_HOLDS_VALUE(kind_node) && json_node_get_value_type(kind_node) == G_TYPE_STRING
+        ? json_node_get_string(kind_node) : NULL;
+    if (kind == NULL || (!g_str_equal(kind, "sprite") && !g_str_equal(kind, "mesh"))) {
+        return scene_printf("Component '%s' kind must be \"sprite\" or \"mesh\".", path);
+    }
+    mesh = g_str_equal(kind, "mesh");
+    error = mesh ? normalize_mesh(document, FALSE, &part) : normalize_sprite(document, FALSE, &part);
+    if (error != NULL) return error;
+    *parts_out = g_ptr_array_new_with_free_func(graphics_part_free);
+    g_ptr_array_add(*parts_out, part);
+    return NULL;
+}
+
+static char *realize(JsonObject *source, gboolean nested, const char *base_path,
+                     GPtrArray *stack, GHashTable *seen, GraphicsWorld *world,
+                     GraphicsPlacement **out)
+{
+    const char *id = NULL;
+    char *error;
+    gboolean has_path;
+    gboolean has_inline;
+    JsonArray *inline_items = NULL;
+    JsonArray *instance_children = NULL;
+    const char *component = NULL;
+    char *component_path = NULL;
+    JsonParser *parser = NULL;
+    JsonObject *document = NULL;
+    PosePatch defined_pose;
+    PosePatch instance_pose;
+    GPtrArray *parts = NULL;
+    JsonArray *defined_children = NULL;
+    GraphicsChanges look;
+    GraphicsPlacement *placement;
+    *out = NULL;
+    memset(&look, 0, sizeof look);
+    memset(&defined_pose, 0, sizeof defined_pose);
+    if (source == NULL) {
+        return g_strdup(nested ? "A child object must be an object." : "A scene object must be an object.");
+    }
+    error = member_id(source, nested, &id);
+    if (error != NULL) return error;
+    if (g_hash_table_contains(seen, id)) {
+        return scene_printf("A graphics object with id '%s' already exists.", id);
+    }
+    g_hash_table_add(seen, g_strdup(id));
+    has_path = json_object_has_member(source, "component");
+    has_inline = json_object_has_member(source, "components");
+    if (has_path && has_inline) {
+        return scene_printf("Scene object '%s' cannot set component and components.", id);
+    }
+    if (!has_path && !has_inline) return scene_printf("Scene object '%s' requires a component.", id);
+    if (has_inline) {
+        JsonNode *node = json_object_get_member(source, "components");
+        if (!JSON_NODE_HOLDS_ARRAY(node)) return g_strdup("components must be an array.");
+        inline_items = json_node_get_array(node);
+    } else {
+        JsonNode *node = json_object_get_member(source, "component");
+        if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_STRING ||
+            json_node_get_string(node) == NULL || json_node_get_string(node)[0] == '\0') {
+            return scene_printf("Scene object '%s' requires a component.", id);
+        }
+        component = json_node_get_string(node);
+    }
+    error = read_parent(source, &placement_parent_slot);
     return error;
 }

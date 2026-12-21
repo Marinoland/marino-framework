@@ -17,11 +17,14 @@ function requireButtonText(value, name) {
 
 export const buttonIconNames = new Set([
   "add", "apply", "assets", "back", "delete", "design", "down",
-  "edit", "embed", "import", "open", "preview", "save", "script", "settings", "up",
+  "edit", "embed", "forward", "import", "open", "preview", "save", "script", "settings", "up",
 ]);
 
-const buttonIconMessage =
-  "button.icon must be add, apply, assets, back, delete, design, down, edit, embed, import, open, preview, save, script, settings, or up.";
+export const buttonIconMessage =
+  "button.icon must be add, apply, assets, back, delete, design, down, edit, embed, forward, import, open, preview, save, script, settings, or up.";
+
+export const iconNameMessage =
+  "Icon must be add, apply, assets, back, delete, design, down, edit, embed, forward, import, open, preview, save, script, settings, or up.";
 
 function isInt32(value) {
   return Number.isInteger(value) && value >= -2147483648 && value <= 2147483647;
@@ -102,6 +105,9 @@ function validateControl(control) {
   if (control.center !== undefined && typeof control.center !== "boolean") {
     throw new Error("control.center must be a boolean.");
   }
+  if (control.matchField !== undefined && typeof control.matchField !== "boolean") {
+    throw new Error("control.matchField must be a boolean.");
+  }
   for (const dimension of ["width", "height"]) {
     if (control[dimension] !== undefined) {
       validateDimension(control[dimension], `control.${dimension}`);
@@ -120,6 +126,15 @@ function validateControl(control) {
     validateControlMedia(control.media);
   }
   validateActions(control);
+  if (control.contextMenu !== undefined) {
+    if (control.type !== "list") {
+      throw new Error("Only a list can have a contextMenu.");
+    }
+    validateMenuItems(control.contextMenu, new Map());
+  }
+  if (control.title !== undefined) {
+    requireString(control.title, "control.title");
+  }
 
   switch (control.type) {
     case "label":
@@ -135,7 +150,11 @@ function validateControl(control) {
     case "comboBox":
     case "radioGroup":
     case "list": {
-      requireString(control.label, `${control.type}.label`);
+      if (control.type === "comboBox") {
+        if (control.label !== undefined) requireString(control.label, "comboBox.label");
+      } else {
+        requireString(control.label, `${control.type}.label`);
+      }
       const options = requireOptions(control.options, `${control.type}.options`);
       if (
         !isInt32(control.selectedIndex) ||
@@ -159,6 +178,9 @@ function validateControl(control) {
       if (control.autocomplete !== undefined && typeof control.autocomplete !== "string") {
         throw new Error("textField.autocomplete must be a string.");
       }
+      if (control.plainKeys !== undefined && typeof control.plainKeys !== "boolean") {
+        throw new Error("textField.plainKeys must be a boolean.");
+      }
       break;
     case "textArea":
       requireString(control.label, "textArea.label");
@@ -173,6 +195,9 @@ function validateControl(control) {
       }
       if (control.followEnd !== undefined && typeof control.followEnd !== "boolean") {
         throw new Error("textArea.followEnd must be a boolean.");
+      }
+      if (control.plainKeys !== undefined && typeof control.plainKeys !== "boolean") {
+        throw new Error("textArea.plainKeys must be a boolean.");
       }
       break;
     case "checkbox":
@@ -244,6 +269,30 @@ function validateControl(control) {
         requireString(id, `dialog.children[${index}]`),
       );
       break;
+    case "tabs": {
+      if (!Array.isArray(control.children) || control.children.length === 0) {
+        throw new Error("tabs.children must contain a page.");
+      }
+      control.children.forEach((id, index) =>
+        requireString(id, `tabs.children[${index}]`),
+      );
+      if (
+        !isInt32(control.selectedIndex) ||
+        control.selectedIndex < 0 ||
+        control.selectedIndex >= control.children.length
+      ) {
+        throw new Error("tabs.selectedIndex is out of range.");
+      }
+      if (control.leading !== undefined) {
+        if (!Array.isArray(control.leading)) {
+          throw new Error("tabs.leading must be an array.");
+        }
+        control.leading.forEach((id, index) =>
+          requireString(id, `tabs.leading[${index}]`),
+        );
+      }
+      break;
+    }
     default:
       throw new Error(`Unsupported control type: ${control.type}`);
   }
@@ -353,13 +402,15 @@ function validateActions(control) {
 
   const eventTypes = {
     button: ["click"],
+    group: ["click"],
     comboBox: ["change"],
     textField: ["input", "enter"],
     textArea: ["input"],
     checkbox: ["change"],
     radioGroup: ["change"],
     slider: ["input"],
-    list: ["change"],
+    list: ["change", "reorder", "context"],
+    tabs: ["change"],
   };
   for (const [eventType, action] of Object.entries(control.actions)) {
     if (!eventTypes[control.type]?.includes(eventType)) {
@@ -379,18 +430,19 @@ function registerControl(flat, id, spec) {
   }
   const stored = { ...spec };
   delete stored.id;
-  if (spec.children !== undefined) {
-    if (!Array.isArray(spec.children)) {
-      throw new Error(`Control '${id}' children must be an array.`);
+  for (const member of ["children", "leading"]) {
+    if (spec[member] === undefined) continue;
+    if (!Array.isArray(spec[member])) {
+      throw new Error(`Control '${id}' ${member} must be an array.`);
     }
-    stored.children = spec.children.map((child, index) => {
+    stored[member] = spec[member].map((child, index) => {
       if (typeof child === "string") {
-        return requireString(child, `${id}.children[${index}]`);
+        return requireString(child, `${id}.${member}[${index}]`);
       }
       if (child === null || typeof child !== "object" || Array.isArray(child)) {
-        throw new Error(`${id}.children[${index}] must be a control object.`);
+        throw new Error(`${id}.${member}[${index}] must be a control object.`);
       }
-      const childId = requireString(child.id, `${id}.children[${index}].id`);
+      const childId = requireString(child.id, `${id}.${member}[${index}].id`);
       registerControl(flat, childId, child);
       return childId;
     });
@@ -447,8 +499,11 @@ function validateControlTree(order, controls) {
     visiting.add(id);
     const control = controls[id];
     validateControl(control);
-    if (["scrollPanel", "panel", "group", "dialog"].includes(control.type)) {
+    if (["scrollPanel", "panel", "group", "dialog", "tabs"].includes(control.type)) {
       control.children.forEach(visit);
+    }
+    if (control.type === "tabs" && Array.isArray(control.leading)) {
+      control.leading.forEach(visit);
     }
     visiting.delete(id);
     visited.add(id);

@@ -107,6 +107,36 @@ internal static class UiDefinition
             }
             spec["children"] = childIds;
         }
+        if (spec["leading"] is JsonNode leadingNode)
+        {
+            if (leadingNode is not JsonArray leading)
+            {
+                throw new InvalidDataException($"Control '{id}' leading must be an array.");
+            }
+            var leadingIds = new JsonArray();
+            foreach (JsonNode? child in leading.ToArray())
+            {
+                if (child is JsonValue childValue && childValue.TryGetValue(out string? childId))
+                {
+                    if (string.IsNullOrWhiteSpace(childId))
+                    {
+                        throw new InvalidDataException("Control references must be non-empty strings.");
+                    }
+                    leadingIds.Add(childId);
+                    continue;
+                }
+                if (child is JsonObject childSpec)
+                {
+                    JsonObject nested = childSpec.DeepClone().AsObject();
+                    string nestedId = RequiredNestedId(nested, $"{id}.leading");
+                    RegisterControl(flat, nestedId, nested);
+                    leadingIds.Add(nestedId);
+                    continue;
+                }
+                throw new InvalidDataException($"Control '{id}' leading must be control objects.");
+            }
+            spec["leading"] = leadingIds;
+        }
         if (flat.ContainsKey(id))
         {
             throw new InvalidDataException($"Control id is declared more than once: {id}");
@@ -224,9 +254,17 @@ internal static class UiDefinition
 
         visiting.Add(id);
         ValidateControl(spec);
-        if (GetString(spec, "type") is "scrollPanel" or "panel" or "group" or "dialog")
+        if (GetString(spec, "type") is "scrollPanel" or "panel" or "group" or "dialog" or "tabs")
         {
             foreach (JsonElement child in GetArray(spec, "children").EnumerateArray())
+            {
+                VisitControl(GetControlId(child), controls, visited, visiting);
+            }
+        }
+        if (GetString(spec, "type") == "tabs" &&
+            spec.TryGetProperty("leading", out JsonElement leading))
+        {
+            foreach (JsonElement child in leading.EnumerateArray())
             {
                 VisitControl(GetControlId(child), controls, visited, visiting);
             }
@@ -237,8 +275,10 @@ internal static class UiDefinition
     private static readonly HashSet<string> ButtonIconNames = new()
     {
         "add", "apply", "assets", "back", "delete", "design", "down",
-        "edit", "embed", "import", "open", "preview", "save", "script", "settings", "up",
+        "edit", "embed", "forward", "import", "open", "preview", "save", "script", "settings", "up",
     };
+
+    internal static bool IsButtonIcon(string name) => ButtonIconNames.Contains(name);
 
     internal static string? ButtonIcon(JsonElement spec)
     {
@@ -250,7 +290,7 @@ internal static class UiDefinition
         if (name is null || !ButtonIconNames.Contains(name))
         {
             throw new InvalidDataException(
-                "button.icon must be add, apply, assets, back, delete, design, down, edit, embed, import, open, preview, save, script, settings, or up.");
+                "button.icon must be add, apply, assets, back, delete, design, down, edit, embed, forward, import, open, preview, save, script, settings, or up.");
         }
         return name;
     }
@@ -302,6 +342,14 @@ internal static class UiDefinition
             ValidateControlMedia(controlMedia);
         }
         ValidateActions(spec);
+        if (spec.TryGetProperty("contextMenu", out JsonElement contextMenu))
+        {
+            if (GetString(spec, "type") != "list")
+            {
+                throw new InvalidDataException("Only a list can have a contextMenu.");
+            }
+            ValidateMenuItems(contextMenu, new Dictionary<string, HashSet<string>>(StringComparer.Ordinal));
+        }
         foreach (string dimension in new[] { "width", "height" })
         {
             if (spec.TryGetProperty(dimension, out _))
@@ -314,6 +362,14 @@ internal static class UiDefinition
         {
             throw new InvalidDataException("center must be a boolean.");
         }
+        if (spec.TryGetProperty("matchField", out _))
+        {
+            OptionalBoolean(spec, "matchField");
+        }
+        if (spec.TryGetProperty("title", out _))
+        {
+            GetString(spec, "title");
+        }
         switch (GetString(spec, "type"))
         {
             case "label":
@@ -325,6 +381,12 @@ internal static class UiDefinition
                 ButtonIcon(spec);
                 break;
             case "comboBox":
+                if (spec.TryGetProperty("label", out _))
+                {
+                    GetString(spec, "label");
+                }
+                GetSelectedIndex(spec, GetOptions(spec).Length);
+                break;
             case "radioGroup":
             case "list":
                 GetString(spec, "label");
@@ -346,6 +408,11 @@ internal static class UiDefinition
                 {
                     throw new InvalidDataException("textField.autocomplete must be a string.");
                 }
+                if (spec.TryGetProperty("plainKeys", out JsonElement fieldPlainKeys) &&
+                    fieldPlainKeys.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                {
+                    throw new InvalidDataException("textField.plainKeys must be a boolean.");
+                }
                 break;
             case "textArea":
                 GetString(spec, "label");
@@ -365,6 +432,11 @@ internal static class UiDefinition
                     followEnd.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                 {
                     throw new InvalidDataException("textArea.followEnd must be a boolean.");
+                }
+                if (spec.TryGetProperty("plainKeys", out JsonElement areaPlainKeys) &&
+                    areaPlainKeys.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                {
+                    throw new InvalidDataException("textArea.plainKeys must be a boolean.");
                 }
                 break;
             case "checkbox":
@@ -414,6 +486,36 @@ internal static class UiDefinition
                     GetControlId(child);
                 }
                 break;
+            case "tabs":
+            {
+                JsonElement pages = GetArray(spec, "children");
+                int count = pages.GetArrayLength();
+                if (count == 0)
+                {
+                    throw new InvalidDataException("tabs.children must contain a page.");
+                }
+                foreach (JsonElement child in pages.EnumerateArray())
+                {
+                    GetControlId(child);
+                }
+                int selected = GetInt(spec, "selectedIndex");
+                if (selected < 0 || selected >= count)
+                {
+                    throw new InvalidDataException("tabs.selectedIndex is out of range.");
+                }
+                if (spec.TryGetProperty("leading", out JsonElement leading))
+                {
+                    if (leading.ValueKind != JsonValueKind.Array)
+                    {
+                        throw new InvalidDataException("tabs.leading must be an array.");
+                    }
+                    foreach (JsonElement child in leading.EnumerateArray())
+                    {
+                        GetControlId(child);
+                    }
+                }
+                break;
+            }
             case "image":
             case "wireframe":
                 break;
@@ -563,8 +665,10 @@ internal static class UiDefinition
         string type = GetString(spec, "type");
         string[] supportedEvents = type switch
         {
-            "button" => ["click"],
-            "comboBox" or "checkbox" or "radioGroup" or "list" => ["change"],
+            "button" or "group" => ["click"],
+            "comboBox" or "checkbox" or "radioGroup" => ["change"],
+            "list" => ["change", "reorder", "context"],
+            "tabs" => ["change"],
             "textField" => ["input", "enter"],
             "textArea" or "slider" => ["input"],
             _ => []

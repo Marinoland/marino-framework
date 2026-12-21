@@ -150,6 +150,7 @@ append_leaf(GMenu *menu, MenuBuild *build, const char *text,
         g_signal_connect_data(action, "activate", G_CALLBACK(on_menu_activated),
                               binding, free_menu_binding, 0);
         g_action_map_add_action(G_ACTION_MAP(build->application), G_ACTION(action));
+        action_runtime_register_menu_item(build->runtime, text, action);
         g_menu_append_item(menu, menu_item);
         g_object_unref(menu_item);
         g_object_unref(action);

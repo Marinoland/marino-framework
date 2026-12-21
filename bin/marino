@@ -155,7 +155,7 @@ prepare_android_toolchain() {
 
 build_usage() {
   cat <<EOF
-Usage: marino build [project-path] [linux|windows|android|web] [--no-serve]
+Usage: marino build [project-path] [linux|windows|android|web] [--release] [--no-serve]
 
 A project path must contain an entry file named after its directory:
 <project-path>/<directory-name>.mfproj.
@@ -165,8 +165,134 @@ The platform defaults to the host platform (linux or windows).
 On macOS or an unknown host, linux is used.
 Each build is written to <project-path>/build/<platform>.
 The web option writes that directory and returns. Run "marino run <project-path> web" to serve it.
+--release selects the release configuration. The default build is a debug build.
+Linux release writes <project-path>/build/linux-release.
+Windows release writes <project-path>/build/windows/bin/Marino.Windows/release.
+Android release writes the release APK and app bundle under <project-path>/build/android.
+Android signing is read from <project-path>/android-signing.properties
+(storeFile, storePassword, keyAlias, and keyPassword). The same values can be
+set with MARINO_ANDROID_KEYSTORE, MARINO_ANDROID_KEYSTORE_PASSWORD,
+MARINO_ANDROID_KEY_ALIAS, and MARINO_ANDROID_KEY_PASSWORD. When neither is
+set, the artifacts are unsigned. The signed app bundle is the Play upload.
+Web release writes the same directory as the default web build.
 --no-serve is accepted and does not change the web build.
 EOF
+}
+
+load_android_signing_file() {
+  local file="${project_dir}/android-signing.properties"
+  local name any=0 line key value
+  [[ -f "$file" ]] || return 0
+  for name in MARINO_ANDROID_KEYSTORE MARINO_ANDROID_KEYSTORE_PASSWORD \
+              MARINO_ANDROID_KEY_ALIAS MARINO_ANDROID_KEY_PASSWORD; do
+    if [[ -v $name ]]; then
+      any=1
+    fi
+  done
+  if (( any == 1 )); then
+    return 0
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    key="${line%%=*}"
+    value="${line#*=}"
+    key="${key%"${key##*[![:space:]]}"}"
+    case "$key" in
+      storeFile)
+        if [[ "$value" != /* ]]; then
+          value="${project_dir}/${value}"
+        fi
+        export MARINO_ANDROID_KEYSTORE="$value"
+        ;;
+      storePassword) export MARINO_ANDROID_KEYSTORE_PASSWORD="$value" ;;
+      keyAlias) export MARINO_ANDROID_KEY_ALIAS="$value" ;;
+      keyPassword) export MARINO_ANDROID_KEY_PASSWORD="$value" ;;
+    esac
+  done < "$file"
+}
+
+android_signing_env_status() {
+  local count=0 name
+  for name in MARINO_ANDROID_KEYSTORE MARINO_ANDROID_KEYSTORE_PASSWORD \
+              MARINO_ANDROID_KEY_ALIAS MARINO_ANDROID_KEY_PASSWORD; do
+    if [[ -v $name ]]; then
+      count=$((count + 1))
+    fi
+  done
+  if (( count == 0 )); then
+    printf 'none\n'
+  elif (( count == 4 )) && [[ -n "${MARINO_ANDROID_KEYSTORE}" && -n "${MARINO_ANDROID_KEY_ALIAS}" ]]; then
+    printf 'ready\n'
+  else
+    printf 'partial\n'
+  fi
+}
+
+require_android_release_signing() {
+  local signing
+  signing="$(android_signing_env_status)"
+  if [[ "$signing" == "partial" ]]; then
+    echo "Android release signing needs storeFile, storePassword, keyAlias, and keyPassword in android-signing.properties, or MARINO_ANDROID_KEYSTORE, MARINO_ANDROID_KEYSTORE_PASSWORD, MARINO_ANDROID_KEY_ALIAS, and MARINO_ANDROID_KEY_PASSWORD." >&2
+    exit 1
+  fi
+  if [[ "$signing" == "ready" && ! -f "$MARINO_ANDROID_KEYSTORE" ]]; then
+    echo "Android keystore not found: $MARINO_ANDROID_KEYSTORE" >&2
+    exit 1
+  fi
+  printf '%s\n' "$signing"
+}
+
+build_linux() {
+  local linux_build_dir="$1"
+  local build_type="${2:-}"
+  local linux_source_dir="${root_dir}/platform/linux"
+  if [[ -f "${linux_build_dir}/CMakeCache.txt" ]]; then
+    local cached_build_dir cached_source_dir
+    cached_build_dir="$(sed -n 's/^CMAKE_CACHEFILE_DIR:INTERNAL=//p' "${linux_build_dir}/CMakeCache.txt")"
+    cached_source_dir="$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "${linux_build_dir}/CMakeCache.txt")"
+    if { [[ -n "$cached_build_dir" && "$cached_build_dir" != "$linux_build_dir" ]] ||
+         [[ -n "$cached_source_dir" && "$cached_source_dir" != "$linux_source_dir" ]]; }; then
+      rm -rf -- "$linux_build_dir"
+    fi
+  fi
+  if [[ -n "$build_type" ]]; then
+    cmake -S platform/linux -B "$linux_build_dir" \
+      "-DMARINO_PROJECT=$project" "-DMARINO_PROJECT_DIR=$project_dir" \
+      "-DCMAKE_BUILD_TYPE=$build_type"
+  else
+    cmake -S platform/linux -B "$linux_build_dir" \
+      "-DMARINO_PROJECT=$project" "-DMARINO_PROJECT_DIR=$project_dir"
+  fi
+  cmake --build "$linux_build_dir"
+  echo "Built ${linux_build_dir}/${project}"
+}
+
+report_android_release() {
+  local apk_dir="${project_dir}/build/android/app/outputs/apk/release"
+  local bundle_dir="${project_dir}/build/android/app/outputs/bundle/release"
+  local apk="" bundle="" signing="$1"
+  for apk in "$apk_dir"/*.apk; do
+    [[ -f "$apk" ]] || apk=""
+    break
+  done
+  for bundle in "$bundle_dir"/*.aab; do
+    [[ -f "$bundle" ]] || bundle=""
+    break
+  done
+  if [[ -n "$apk" ]]; then
+    echo "Built $apk"
+  fi
+  if [[ -n "$bundle" ]]; then
+    echo "Built $bundle"
+  fi
+  if [[ -z "$apk" && -z "$bundle" ]]; then
+    echo "Built ${project_dir}/build/android"
+  fi
+  if [[ "$signing" != "ready" ]]; then
+    echo "Android release artifacts are unsigned. Add android-signing.properties or set MARINO_ANDROID_KEYSTORE, MARINO_ANDROID_KEYSTORE_PASSWORD, MARINO_ANDROID_KEY_ALIAS, and MARINO_ANDROID_KEY_PASSWORD."
+  fi
 }
 
 action_build() {
@@ -177,13 +303,14 @@ action_build() {
     exit 0
   fi
 
-  if (( $# > 3 )); then
+  if (( $# > 4 )); then
     build_usage >&2
     exit 2
   fi
 
   project_path="."
   platform=""
+  release=0
   local arg
   for arg in "$@"; do
     case "$arg" in
@@ -193,6 +320,9 @@ action_build() {
           exit 2
         fi
         platform="$arg"
+        ;;
+      --release)
+        release=1
         ;;
       --no-serve)
         ;;
@@ -232,36 +362,46 @@ action_build() {
 
   case "$platform" in
     linux)
-      local linux_build_dir="${project_dir}/build/linux"
-      local linux_source_dir="${root_dir}/platform/linux"
-      if [[ -f "${linux_build_dir}/CMakeCache.txt" ]]; then
-        local cached_build_dir cached_source_dir
-        cached_build_dir="$(sed -n 's/^CMAKE_CACHEFILE_DIR:INTERNAL=//p' "${linux_build_dir}/CMakeCache.txt")"
-        cached_source_dir="$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "${linux_build_dir}/CMakeCache.txt")"
-        if { [[ -n "$cached_build_dir" && "$cached_build_dir" != "$linux_build_dir" ]] ||
-             [[ -n "$cached_source_dir" && "$cached_source_dir" != "$linux_source_dir" ]]; }; then
-          rm -rf -- "$linux_build_dir"
-        fi
+      if [[ "$release" -eq 1 ]]; then
+        build_linux "${project_dir}/build/linux-release" Release
+      else
+        build_linux "${project_dir}/build/linux"
       fi
-      cmake -S platform/linux -B "$linux_build_dir" \
-        "-DMARINO_PROJECT=$project" "-DMARINO_PROJECT_DIR=$project_dir"
-      cmake --build "$linux_build_dir"
-      echo "Built ${linux_build_dir}/${project}"
       ;;
     windows)
+      local windows_configuration="Debug"
+      if [[ "$release" -eq 1 ]]; then
+        windows_configuration="Release"
+      fi
       dotnet build platform/windows/Marino.Windows.csproj \
         --artifacts-path "${project_dir}/build/windows" \
+        -c "$windows_configuration" \
         "-p:EnableWindowsTargeting=true" "-p:MarinoProject=$project" \
         "-p:MarinoProjectDir=$project_dir"
-      echo "Built ${project_dir}/build/windows"
+      if [[ "$release" -eq 1 ]]; then
+        echo "Built ${project_dir}/build/windows/bin/Marino.Windows/release"
+      else
+        echo "Built ${project_dir}/build/windows"
+      fi
       ;;
     android)
       prepare_android_toolchain
+      local android_signing="none"
+      local -a android_tasks=(assembleDebug)
+      if [[ "$release" -eq 1 ]]; then
+        android_tasks=(assembleRelease bundleRelease)
+        load_android_signing_file
+        android_signing="$(require_android_release_signing)"
+      fi
       (
         cd platform/android
-        ./gradlew assembleDebug "-PmarinoProject=$project" "-PmarinoProjectDir=$project_dir"
+        ./gradlew "${android_tasks[@]}" "-PmarinoProject=$project" "-PmarinoProjectDir=$project_dir"
       )
-      echo "Built ${project_dir}/build/android"
+      if [[ "$release" -eq 1 ]]; then
+        report_android_release "$android_signing"
+      else
+        echo "Built ${project_dir}/build/android"
+      fi
       ;;
     web)
       local web_dir="${project_dir}/build/web"
@@ -290,8 +430,12 @@ action_build() {
 }
 
 missing_build() {
+  local hint="marino build \"$project_dir\" $1"
+  if [[ "${release:-0}" -eq 1 ]]; then
+    hint+=" --release"
+  fi
   echo "No $1 build for '$project' at $2." >&2
-  echo "Run \"marino build \\\"$project_dir\\\" $1\" first." >&2
+  echo "Run \"$hint\" first." >&2
   exit 1
 }
 
@@ -405,7 +549,7 @@ finish_launch() {
 
 run_usage() {
   cat <<EOF
-Usage: marino run [project-path] [linux|windows|android|web] [--detach|--stop]
+Usage: marino run [project-path] [linux|windows|android|web] [--release] [--detach|--stop]
 
 A project path must contain an entry file named after its directory:
 <project-path>/<directory-name>.mfproj.
@@ -422,7 +566,8 @@ project and platform stops the previous one.
 --stop ends that detached launch and returns. It does not need a build.
 Web stops the server. Android force-stops the installed app. If nothing
 from that launch is running, the script says so and returns.
-The android option installs the debug APK and starts it.
+--release launches the release build. Android installs the signed release APK.
+Without --release, Android installs the debug APK.
 On Linux, the windows option launches a cross-compiled DLL with Wine and the
 .NET 8 Windows Desktop runtime. Set MARINO_WINEPREFIX to that prefix
 (default: ~/.cache/marino-wine).
@@ -474,13 +619,19 @@ is_elf() {
 }
 
 launch_windows() {
-  local config dir wine_prefix wine_dotnet
+  local config dir wine_prefix wine_dotnet windows_label="windows"
   wine_prefix="${MARINO_WINEPREFIX:-$HOME/.cache/marino-wine}"
   wine_dotnet="${wine_prefix}/drive_c/Program Files/dotnet/dotnet.exe"
+  if [[ "$release" -eq 1 ]]; then
+    windows_label="windows release"
+  fi
   for config in debug release; do
+    if [[ "$release" -eq 1 && "$config" != "release" ]]; then
+      continue
+    fi
     dir="${project_build_dir}/windows/bin/Marino.Windows/${config}"
     if [[ -f "${dir}/${project}.exe" ]]; then
-      echo "Running ${project} for windows."
+      echo "Running ${project} for ${windows_label}."
       finish_launch "${dir}/${project}.exe"
     fi
     if [[ ! -f "${dir}/${project}.dll" ]]; then
@@ -489,24 +640,36 @@ launch_windows() {
     # A Linux cross-compile writes an ELF apphost next to the DLL. That
     # apphost cannot load Microsoft.WindowsDesktop.App.
     if [[ -x "${dir}/${project}" ]] && ! is_elf "${dir}/${project}"; then
-      echo "Running ${project} for windows."
+      echo "Running ${project} for ${windows_label}."
       finish_launch "${dir}/${project}"
     fi
     if command -v wine >/dev/null 2>&1 && [[ -f "$wine_dotnet" ]]; then
       cd "$dir"
       export WINEPREFIX="$wine_prefix"
-      echo "Running ${project} for windows."
+      echo "Running ${project} for ${windows_label}."
       finish_launch wine "$wine_dotnet" "${project}.dll"
     fi
     if ! is_elf "${dir}/${project}" && command -v dotnet >/dev/null 2>&1; then
-      echo "Running ${project} for windows."
+      echo "Running ${project} for ${windows_label}."
       finish_launch dotnet "${dir}/${project}.dll"
     fi
     echo "No Windows runtime can launch ${dir}/${project}.dll." >&2
     echo "On Linux, install Wine and the .NET 8 Windows Desktop runtime in ${wine_prefix}." >&2
     exit 1
   done
+  if [[ "$release" -eq 1 ]]; then
+    missing_build windows "${project_build_dir}/windows/bin/Marino.Windows/release"
+  fi
   missing_build windows "${project_build_dir}/windows"
+}
+
+apk_is_signed() {
+  python3 - "$1" <<'PY'
+import sys
+with open(sys.argv[1], "rb") as handle:
+    data = handle.read()
+raise SystemExit(0 if b"APK Sig Block 42" in data else 1)
+PY
 }
 
 launch_browser() {
@@ -560,17 +723,36 @@ show_web_page() {
 }
 
 launch_android() {
-  local apk adb app_id
-  apk="${project_build_dir}/android/app/outputs/apk/debug/${project}-debug.apk"
+  local apk adb app_id variant="debug"
+  if [[ "$release" -eq 1 ]]; then
+    variant="release"
+  fi
+  apk="${project_build_dir}/android/app/outputs/apk/${variant}/${project}-${variant}.apk"
+  if [[ ! -f "$apk" && "$variant" == "release" ]]; then
+    local unsigned
+    unsigned="${project_build_dir}/android/app/outputs/apk/release/${project}-release-unsigned.apk"
+    if [[ -f "$unsigned" ]]; then
+      apk="$unsigned"
+    fi
+  fi
   if [[ ! -f "$apk" ]]; then
-    missing_build android "$apk"
+    missing_build android "${project_build_dir}/android/app/outputs/apk/${variant}/${project}-${variant}.apk"
+  fi
+  if [[ "$variant" == "release" ]] && ! apk_is_signed "$apk"; then
+    echo "The release APK is unsigned: $apk" >&2
+    echo "Add android-signing.properties or set MARINO_ANDROID_KEYSTORE, MARINO_ANDROID_KEYSTORE_PASSWORD, MARINO_ANDROID_KEY_ALIAS, and MARINO_ANDROID_KEY_PASSWORD, then build again." >&2
+    exit 1
   fi
   adb="$(android_adb)"
   "$adb" install -r "$apk"
   app_id="$(python3 tools/make_icon.py --print-application-id --project-dir "$project_dir")"
   "$adb" shell am force-stop "$app_id"
   "$adb" shell am start -n "${app_id}/org.marino.starter.MainActivity"
-  echo "Running ${project} for android."
+  if [[ "$release" -eq 1 ]]; then
+    echo "Running ${project} for android release."
+  else
+    echo "Running ${project} for android."
+  fi
 }
 
 stop_android() {
@@ -592,7 +774,8 @@ action_run() {
 
   detach=0
   stop=0
-  if (( $# > 3 )); then
+  release=0
+  if (( $# > 4 )); then
     run_usage >&2
     exit 2
   fi
@@ -608,6 +791,9 @@ action_run() {
           exit 2
         fi
         platform="$arg"
+        ;;
+      --release)
+        release=1
         ;;
       --detach)
         detach=1
@@ -659,11 +845,19 @@ action_run() {
 
   case "$platform" in
     linux)
-      local app="${project_build_dir}/linux/${project}"
+      local linux_dir="linux"
+      if [[ "$release" -eq 1 ]]; then
+        linux_dir="linux-release"
+      fi
+      local app="${project_build_dir}/${linux_dir}/${project}"
       if [[ ! -x "$app" ]]; then
         missing_build linux "$app"
       fi
-      echo "Running ${project} for linux."
+      if [[ "$release" -eq 1 ]]; then
+        echo "Running ${project} for linux release."
+      else
+        echo "Running ${project} for linux."
+      fi
       finish_launch "$app"
       ;;
     windows)

@@ -73,6 +73,7 @@ internal static class Program
 
             var controlRenderer = new ControlRenderer(
                 controls, status, dom, actionRuntime, width, theme, form);
+            dom.Icons = controlRenderer;
             if (layoutType == "center")
             {
                 var centeredLayout = new TableLayoutPanel
@@ -242,17 +243,39 @@ internal static class Program
             form.KeyDown += (_, args) =>
             {
                 bool ctrl = args.Control && !args.Alt;
-                if (args.Alt) return;
-                if (!ctrl && form.ActiveControl is TextBoxBase or ComboBox) return;
+                bool alt = args.Alt && !args.Control;
+                if (args.Alt && args.Control) return;
+                bool editorKeys = form.ActiveControl is TextBoxBase &&
+                    (dom.ViKeys || dom.HasPlainKeys(dom.focused()));
+                if (!ctrl && !alt && editorKeys)
+                {
+                    string? editor = EditorSpecial(args.KeyCode);
+                    if (editor != null && actionRuntime.DeliverKey(editor))
+                    {
+                        args.SuppressKeyPress = true;
+                        args.Handled = true;
+                    }
+                    return;
+                }
+                if (!ctrl && !alt && form.ActiveControl is TextBoxBase or ComboBox) return;
                 string? name = KeyName(args.KeyCode);
                 if (name == null) return;
                 if (ctrl) name = args.Shift ? "ctrl+shift+" + name : "ctrl+" + name;
+                else if (alt) name = args.Shift ? "alt+shift+" + name : "alt+" + name;
                 if (actionRuntime.DeliverKey(name))
                 {
                     args.SuppressKeyPress = true;
                     args.Handled = true;
                 }
             };
+            form.KeyPress += (_, args) =>
+            {
+                if (args.KeyChar < ' ') return;
+                if (form.ActiveControl is not TextBoxBase) return;
+                if (!dom.ViKeys && !dom.HasPlainKeys(dom.focused())) return;
+                if (actionRuntime.DeliverKey(args.KeyChar.ToString())) args.Handled = true;
+            };
+            Application.AddMessageFilter(new HistoryButtons(form, actionRuntime.DeliverKey));
             actionRuntime.NotifyReady();
             PaintChrome(form, statusStrip, status, chrome);
             ShowSplash(form, ui, chrome);
@@ -268,6 +291,44 @@ internal static class Program
             MessageBox.Show(exception.Message, "marino configuration error",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
+    }
+
+    private sealed class HistoryButtons : IMessageFilter
+    {
+        private readonly Form form;
+        private readonly Func<string, bool> deliver;
+
+        public HistoryButtons(Form form, Func<string, bool> deliver)
+        {
+            this.form = form;
+            this.deliver = deliver;
+        }
+
+        public bool PreFilterMessage(ref Message message)
+        {
+            if (message.Msg != 0x020B || Form.ActiveForm != form) return false;
+            int button = (int)((message.WParam.ToInt64() >> 16) & 0xFFFF);
+            string? name = button == 1 ? "MouseBack" : button == 2 ? "MouseForward" : null;
+            if (name == null) return false;
+            return deliver(name);
+        }
+    }
+
+    private static string? EditorSpecial(Keys key)
+    {
+        return key switch
+        {
+            Keys.Escape => "Escape",
+            Keys.Back => "Backspace",
+            Keys.Delete => "Delete",
+            Keys.Enter => "Enter",
+            Keys.Tab => "Tab",
+            Keys.Left => "ArrowLeft",
+            Keys.Right => "ArrowRight",
+            Keys.Up => "ArrowUp",
+            Keys.Down => "ArrowDown",
+            _ => null
+        };
     }
 
     private static string? KeyName(Keys key)

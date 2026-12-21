@@ -1,5 +1,7 @@
 package org.marino.starter
 
+import android.app.Activity
+import android.app.ActivityManager
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.os.Build
@@ -16,22 +18,34 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.RadioButton
 import android.widget.RadioGroup
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import org.mozilla.javascript.Function
+import org.mozilla.javascript.NativeArray
+import org.mozilla.javascript.NativeJavaObject
 import org.mozilla.javascript.Scriptable
+import org.mozilla.javascript.ScriptableObject
+import org.mozilla.javascript.Undefined
+import java.util.WeakHashMap
 
 class UiDom(
+    private val activity: Activity,
     private val controls: JSONObject,
     private val status: TextView?
 ) {
     private val elements = mutableMapOf<String, View>()
     private val menuGroups = mutableMapOf<String, MutableList<MenuItem>>()
+    private val menuCommands = mutableMapOf<String, MutableList<MenuItem>>()
     private val mutatedText = mutableSetOf<String>()
     private var actionOpen = false
+    var viKeys: Boolean = false
+        private set
+    private val plainKeyIds = mutableSetOf<String>()
     private var mountParent: LinearLayout? = null
     private var renderer: ControlRenderer? = null
 
@@ -41,6 +55,15 @@ class UiDom(
 
     fun registerMenuItem(group: String, item: MenuItem) {
         menuGroups.getOrPut(group) { mutableListOf() }.add(item)
+    }
+
+    fun registerMenuCommand(text: String, item: MenuItem) {
+        menuCommands.getOrPut(text) { mutableListOf() }.add(item)
+    }
+
+    fun setMenuEnabled(text: String, enabled: Boolean) {
+        val items = menuCommands[text] ?: return
+        for (item in items) item.isEnabled = enabled
     }
 
     fun setMenuChoice(group: String, text: String) {
@@ -85,6 +108,27 @@ class UiDom(
         if (control.optString("icon").isNotEmpty()) return
         if (mutatedText.contains(id)) return
         findView<Button>(id)?.text = control.optString("clickedText")
+    }
+
+    fun setIcon(id: String, name: Any?) {
+        if (name !is String) {
+            throw IllegalArgumentException("setIcon requires a control id and an icon name.")
+        }
+        val control = definition(id)
+        if (control.optString("type") == "button") {
+            val image = findView<ImageButton>(id)
+                ?: throw IllegalArgumentException("Control '$id' does not display an icon.")
+            val controlRenderer = renderer
+                ?: throw IllegalArgumentException("The window is not ready.")
+            controlRenderer.setButtonIcon(image, name)
+            return
+        }
+        if (control.optString("type") != "group") {
+            throw IllegalArgumentException("Control '$id' does not display an icon.")
+        }
+        val controlRenderer = renderer
+            ?: throw IllegalArgumentException("The window is not ready.")
+        controlRenderer.setGroupIcon(element(id), name)
     }
 
     fun setBackground(id: String, color: Any?) = paintChannel(id, color, background = true)
@@ -302,6 +346,78 @@ class UiDom(
         editor.post { restoreEditorScroll(editor, scrollX, scrollY, 0) }
     }
 
+    fun getSelection(id: String): String {
+        val editor = textEditor(id)
+        val text = editor.text?.toString() ?: ""
+        val start = editor.selectionStart
+        val end = editor.selectionEnd
+        if (start < 0 || end < 0 || start == end) return ""
+        val from = minOf(start, end).coerceIn(0, text.length)
+        val to = maxOf(start, end).coerceIn(0, text.length)
+        return text.substring(from, to)
+    }
+
+    fun setSelection(id: String, start: Any?, end: Any?) {
+        val editor = textEditor(id)
+        val fromIndex = readOffset(start)
+        val toIndex = readOffset(end)
+        val length = editor.text?.length ?: 0
+        val from = minOf(fromIndex, toIndex).coerceIn(0, length)
+        val to = maxOf(fromIndex, toIndex).coerceIn(0, length)
+        editor.requestFocus()
+        editor.setSelection(from, to)
+        editor.post { scrollEditorTo(editor, from, 0) }
+    }
+
+    private fun textEditor(id: String): EditText {
+        val type = definition(id).getString("type")
+        if (type != "textField" && type != "textArea") {
+            throw IllegalArgumentException("Control '$id' does not expose a selection.")
+        }
+        return findViews<EditText>(element(id)).firstOrNull()
+            ?: throw IllegalArgumentException("Control '$id' does not expose a selection.")
+    }
+
+    private fun readOffset(value: Any?): Int {
+        val number = when (value) {
+            is Number -> value.toDouble()
+            else -> org.mozilla.javascript.Context.toNumber(value)
+        }
+        if (number.isNaN() || number < 0.0 || number > Int.MAX_VALUE || number % 1.0 != 0.0) {
+            throw IllegalArgumentException("Selection indexes must be zero or greater.")
+        }
+        return number.toInt()
+    }
+
+    private fun scrollEditorTo(editor: EditText, offset: Int, attempt: Int) {
+        val layout = editor.layout
+        val textLength = editor.text?.length ?: 0
+        if (layout == null && attempt < 8) {
+            editor.post { scrollEditorTo(editor, offset, attempt + 1) }
+            return
+        }
+        if (layout == null) return
+        val safe = offset.coerceIn(0, textLength)
+        val top = layout.getLineTop(layout.getLineForOffset(safe))
+        val visible = (editor.height - editor.compoundPaddingTop - editor.compoundPaddingBottom)
+            .coerceAtLeast(1)
+        val maxY = (layout.height - visible).coerceAtLeast(0)
+        editor.scrollTo(editor.scrollX, (top - visible / 3).coerceIn(0, maxY))
+        var parent = editor.parent
+        while (parent is View) {
+            if (parent is ScrollView) {
+                val editorAt = IntArray(2)
+                val parentAt = IntArray(2)
+                editor.getLocationInWindow(editorAt)
+                parent.getLocationInWindow(parentAt)
+                val y = editorAt[1] - parentAt[1] + parent.scrollY + top
+                parent.scrollTo(0, (y - parent.height / 3).coerceAtLeast(0))
+                break
+            }
+            parent = parent.parent
+        }
+    }
+
     private fun restoreEditorScroll(editor: EditText, scrollX: Int, scrollY: Int, attempt: Int) {
         val layout = editor.layout
         val visible = (editor.height - editor.compoundPaddingTop - editor.compoundPaddingBottom)
@@ -332,6 +448,54 @@ class UiDom(
         JavaScriptHighlight.configure(tabs, count.toInt())
     }
 
+    fun setViKeys(enabled: Any?) {
+        viKeys = enabled as? Boolean
+            ?: throw IllegalArgumentException("setViKeys requires a boolean.")
+    }
+
+    fun setPlainKeys(id: String, enabled: Any?) {
+        val type = definition(id).getString("type")
+        if (type != "textField" && type != "textArea") {
+            throw IllegalArgumentException("Control '$id' does not accept plain keys.")
+        }
+        val flag = enabled as? Boolean
+            ?: throw IllegalArgumentException("setPlainKeys requires a boolean.")
+        if (flag) plainKeyIds.add(id) else plainKeyIds.remove(id)
+    }
+
+    fun hasPlainKeys(id: String): Boolean = plainKeyIds.contains(id)
+
+    fun selectionRange(id: String): String {
+        val editor = textEditor(id)
+        val start = editor.selectionStart.coerceAtLeast(0)
+        val end = editor.selectionEnd.coerceAtLeast(0)
+        return "$start $end"
+    }
+
+    fun editorPage(id: String): Int {
+        val editor = textEditor(id)
+        val layout = editor.layout
+        val line = if (layout != null && layout.lineCount > 0) {
+            (layout.getLineBottom(0) - layout.getLineTop(0)).coerceAtLeast(1)
+        } else {
+            editor.lineHeight.coerceAtLeast(1)
+        }
+        val visible = (editor.height - editor.paddingTop - editor.paddingBottom).coerceAtLeast(0)
+        val lines = if (line < 1) 1 else visible / line
+        return if (lines < 1) 1 else lines
+    }
+
+    fun setHighlight(id: String, language: String) {
+        if (language != "javascript" && language != "text") {
+            throw IllegalArgumentException(
+                "setHighlight language must be \"javascript\" or \"text\"."
+            )
+        }
+        val editor = findViews<EditText>(element(id)).firstOrNull() as? JavascriptEditor
+            ?: throw IllegalArgumentException("Highlight is not supported by control '$id'.")
+        editor.highlightLanguage = language
+    }
+
     fun setVisible(id: String, visible: Boolean) {
         if (renderer?.setDialogVisible(id, visible) == true) return
         val view = element(id)
@@ -341,6 +505,7 @@ class UiDom(
             (view.parent as? LinearLayout)?.let { parent ->
                 parent.post { renderer?.refreshCenteredChildren(parent) }
             }
+            renderer?.refitAspect()
         }
     }
 
@@ -380,6 +545,21 @@ class UiDom(
         status?.text = text
     }
 
+    fun setTitle(text: String) {
+        val title = windowTitle(text)
+        activity.title = title
+        @Suppress("DEPRECATION")
+        activity.setTaskDescription(ActivityManager.TaskDescription(title))
+    }
+
+    private fun windowTitle(text: String): String {
+        val out = StringBuilder(text.length)
+        for (ch in text) {
+            out.append(if (ch == '\n' || ch == '\r' || ch == '\t') ' ' else ch)
+        }
+        return out.toString()
+    }
+
     fun addPanel(id: String) {
         if (definition(id).getString("type") != "panel") {
             throw IllegalArgumentException("Control '$id' is not a panel.")
@@ -405,19 +585,104 @@ class UiDom(
         (view.parent as? ViewGroup)?.removeView(view)
     }
 
+    fun setDropMark(id: String, index: Int, place: String?) {
+        if (definition(id).getString("type") != "list") {
+            throw IllegalArgumentException("Control '$id' is not a list.")
+        }
+        val list = findViews<ListView>(element(id)).firstOrNull()
+            ?: throw IllegalArgumentException("Control '$id' is not a list.")
+        val where = place ?: ""
+        if (index < 0 || where.isEmpty()) {
+            ListReorder.setMark(list, -1, "")
+            return
+        }
+        if (where != "before" && where != "after" && where != "into") {
+            throw IllegalArgumentException("setDropMark place must be before, after, or into.")
+        }
+        val count = list.adapter?.count ?: 0
+        if (index >= count) {
+            throw IllegalArgumentException("Drop mark index is out of range.")
+        }
+        ListReorder.setMark(list, index, where)
+    }
+
+    fun setDragSource(id: String, index: Int) {
+        if (definition(id).getString("type") != "list") {
+            throw IllegalArgumentException("Control '$id' is not a list.")
+        }
+        val list = findViews<ListView>(element(id)).firstOrNull()
+            ?: throw IllegalArgumentException("Control '$id' is not a list.")
+        if (!ListReorder.tracked(list)) {
+            throw IllegalArgumentException("Control '$id' does not expose a drag source.")
+        }
+        val count = list.adapter?.count ?: 0
+        if (index < 0 || index >= count) {
+            throw IllegalArgumentException("Drag source index is out of range.")
+        }
+        ListReorder.setSource(list, index)
+    }
+
+    fun setContextMenu(id: String, items: Any?) {
+        if (definition(id).getString("type") != "list") {
+            throw IllegalArgumentException("Control '$id' is not a list.")
+        }
+        val list = findViews<ListView>(element(id)).firstOrNull()
+            ?: throw IllegalArgumentException("Control '$id' is not a list.")
+        if (!ListContextMenus.has(list)) {
+            throw IllegalArgumentException("Control '$id' does not show a context menu.")
+        }
+        ListContextMenus.replace(list, contextMenuItems(items))
+    }
+
     fun setOptions(id: String, options: Any?) = applyOptions(id, options, null)
 
     fun setOptions(id: String, options: Any?, selectedIndex: Any?) =
         applyOptions(id, options, readIndex(selectedIndex))
+
+    fun focused(): String {
+        var bestId = ""
+        var bestDepth = -1
+        for ((id, view) in elements) {
+            if (view.findFocus() == null) continue
+            var depth = 0
+            var parent = view.parent
+            while (parent != null) {
+                depth += 1
+                parent = parent.parent
+            }
+            if (depth > bestDepth) {
+                bestDepth = depth
+                bestId = id
+            }
+        }
+        return bestId
+    }
 
     fun getSelectedIndex(id: String): Int {
         val root = element(id)
         return when (definition(id).getString("type")) {
             "list" -> findViews<ListView>(root).firstOrNull()?.checkedItemPosition ?: -1
             "comboBox" -> findViews<Spinner>(root).firstOrNull()?.selectedItemPosition ?: -1
+            "tabs" -> renderer?.tabIndex(root)?.takeIf { it >= 0 }
+                ?: throw IllegalArgumentException(
+                    "Control '$id' does not expose a selection index."
+                )
             else -> throw IllegalArgumentException(
                 "Control '$id' does not expose a selection index."
             )
+        }
+    }
+
+    fun setSelectedIndex(id: String, index: Any?) {
+        val root = element(id)
+        if (definition(id).optString("type") != "tabs") {
+            throw IllegalArgumentException("Control '$id' is not a tabs control.")
+        }
+        val controlRenderer = renderer
+            ?: throw IllegalArgumentException("The window is not ready.")
+        val page = readIndex(index)
+        if (page < 0 || !controlRenderer.selectTab(root, page, false)) {
+            throw IllegalArgumentException("selectedIndex is out of range.")
         }
     }
 
@@ -444,14 +709,14 @@ class UiDom(
                 ?: throw IllegalArgumentException("Control '$id' does not expose options.")
             list.clearChoices()
             val palette = list.tag as? OptionPalette
-            list.adapter = if (palette == null) {
-                ArrayAdapter(
+            list.adapter = when {
+                ListReorder.tracked(list) -> ReorderArrayAdapter(list.context, values, palette)
+                palette == null -> ArrayAdapter(
                     list.context,
                     android.R.layout.simple_list_item_activated_1,
                     values.toMutableList()
                 )
-            } else {
-                ColoredOptionAdapter(
+                else -> ColoredOptionAdapter(
                     list.context,
                     android.R.layout.simple_list_item_activated_1,
                     values,
@@ -524,11 +789,18 @@ class UiDom(
         val control = controls.optJSONObject(id)
         if (control != null) {
             val type = control.optString("type")
-            if (type == "panel" || type == "scrollPanel" || type == "group" || type == "dialog") {
+            if (type == "panel" || type == "scrollPanel" || type == "group" ||
+                type == "dialog" || type == "tabs") {
                 val children = control.optJSONArray("children")
                 if (children != null) {
                     for (index in 0 until children.length()) {
                         unregisterTree(children.getString(index))
+                    }
+                }
+                val leading = if (type == "tabs") control.optJSONArray("leading") else null
+                if (leading != null) {
+                    for (index in 0 until leading.length()) {
+                        unregisterTree(leading.getString(index))
                     }
                 }
             }
@@ -563,4 +835,139 @@ class UiDom(
 
     private fun missingValue(id: String): Nothing =
         throw IllegalArgumentException("Control '$id' does not expose a writable value.")
+
+    private fun contextMenuItems(items: Any?): JSONArray {
+        val array = menuArray(items, nested = false)
+        return copyMenuItems(array, nested = false, groups = mutableMapOf())
+    }
+
+    private fun menuArray(value: Any?, nested: Boolean): NativeArray {
+        val raw = unwrapJs(value)
+        if (raw !is NativeArray) {
+            throw IllegalArgumentException(
+                if (nested) "menu.items must contain at least one item."
+                else "setContextMenu requires an array of menu items."
+            )
+        }
+        return raw
+    }
+
+    private fun copyMenuItems(
+        list: NativeArray,
+        nested: Boolean,
+        groups: MutableMap<String, MutableSet<String>>
+    ): JSONArray {
+        val length = menuLength(list)
+        if (nested && length == 0) {
+            throw IllegalArgumentException("menu.items must contain at least one item.")
+        }
+        val out = JSONArray()
+        for (index in 0 until length) {
+            out.put(copyMenuItem(list.get(index, list), groups))
+        }
+        return out
+    }
+
+    private fun copyMenuItem(
+        rawItem: Any?,
+        groups: MutableMap<String, MutableSet<String>>
+    ): JSONObject {
+        if (rawItem == null || rawItem == Scriptable.NOT_FOUND || rawItem is Undefined) {
+            throw IllegalArgumentException("menu item must be an object.")
+        }
+        val item = unwrapJs(rawItem)
+        if (item !is Scriptable || item is NativeArray || item is Function) {
+            throw IllegalArgumentException("menu item must be an object.")
+        }
+        val text = menuText(menuValue(item, "text"), "menu item.text")
+        val json = JSONObject()
+        json.put("text", text)
+        if (menuDefined(item, "items")) {
+            if (menuDefined(item, "action") || menuDefined(item, "group")) {
+                throw IllegalArgumentException("A submenu cannot have an action or a group.")
+            }
+            if (menuDefined(item, "message")) {
+                json.put("message", menuText(menuValue(item, "message"), "menu item.message"))
+            }
+            val children = menuArray(menuValue(item, "items"), nested = true)
+            json.put("items", copyMenuItems(children, nested = true, groups))
+            return json
+        }
+        json.put("message", menuText(menuValue(item, "message"), "menu item.message"))
+        if (menuDefined(item, "action")) {
+            val action = unwrapJs(menuValue(item, "action"))
+            if (action !is Scriptable || action is NativeArray || action is Function) {
+                throw IllegalArgumentException("menu action must specify a function.")
+            }
+            val function = menuText(menuValue(action, "function"), "menu action.function")
+            json.put("action", JSONObject().put("function", function))
+        }
+        if (menuDefined(item, "group")) {
+            val group = menuText(menuValue(item, "group"), "menu item.group")
+            val seen = groups.getOrPut(group) { mutableSetOf() }
+            if (!seen.add(text)) {
+                throw IllegalArgumentException("Menu group '$group' repeats '$text'.")
+            }
+            json.put("group", group)
+        }
+        return json
+    }
+
+    private fun menuDefined(source: Scriptable, name: String): Boolean {
+        if (!ScriptableObject.hasProperty(source, name)) return false
+        val value = ScriptableObject.getProperty(source, name)
+        return value != Scriptable.NOT_FOUND && value !is Undefined
+    }
+
+    private fun menuValue(source: Scriptable, name: String): Any? {
+        if (!ScriptableObject.hasProperty(source, name)) return null
+        val value = ScriptableObject.getProperty(source, name)
+        if (value == Scriptable.NOT_FOUND || value is Undefined) return null
+        return value
+    }
+
+    private fun menuText(value: Any?, name: String): String {
+        val text = jsString(unwrapJs(value))
+            ?: throw IllegalArgumentException("$name must be a non-empty string.")
+        if (text.trim().isEmpty()) {
+            throw IllegalArgumentException("$name must be a non-empty string.")
+        }
+        return text
+    }
+
+    private fun menuLength(list: Scriptable): Int {
+        val raw = list.get("length", list)
+        val number = when (raw) {
+            is Number -> raw.toDouble()
+            else -> return 0
+        }
+        if (!number.isFinite() || number < 0.0 || number % 1.0 != 0.0) return 0
+        return number.toInt()
+    }
+
+    private fun unwrapJs(value: Any?): Any? {
+        var current = value
+        while (current is NativeJavaObject) {
+            val next = current.unwrap()
+            if (next === current) break
+            current = next
+        }
+        return current
+    }
+}
+
+internal object ListContextMenus {
+    private val stored = WeakHashMap<ListView, JSONArray>()
+
+    fun seed(list: ListView, items: JSONArray) {
+        stored[list] = items
+    }
+
+    fun has(list: ListView): Boolean = stored.containsKey(list)
+
+    fun items(list: ListView): JSONArray? = stored[list]
+
+    fun replace(list: ListView, items: JSONArray) {
+        stored[list] = items
+    }
 }

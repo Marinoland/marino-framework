@@ -5,6 +5,303 @@ using System.Windows.Forms;
 
 namespace Marino.Windows;
 
+internal static class ListReorder
+{
+    internal sealed class State
+    {
+        public bool Armed;
+        public bool Fixing;
+        public bool PassedThreshold;
+        public bool PendingClick;
+        public bool Tracking;
+        public int From = -1;
+        public int Mark = -1;
+        public string Place = "";
+        public Point Press;
+        public string LastKey = "";
+        public System.Windows.Forms.Timer? Timer;
+        public JavaScriptActionRuntime? Runtime;
+        public string ControlId = "";
+    }
+
+    private static readonly Dictionary<ListBox, State> States = new();
+
+    internal static bool IsArmed(ListBox list) =>
+        States.TryGetValue(list, out State? state) && state.Armed;
+
+    internal static bool PassedThreshold(ListBox list) =>
+        States.TryGetValue(list, out State? state) && state.PassedThreshold;
+
+    internal static bool DeferChange(ListBox list)
+    {
+        if (!States.TryGetValue(list, out State? state)) return false;
+        if (state.Armed || state.Fixing) return true;
+        if ((Control.MouseButtons & MouseButtons.Left) != 0)
+        {
+            state.PendingClick = true;
+            return true;
+        }
+        state.PendingClick = false;
+        return false;
+    }
+
+    internal static void SetMark(ListBox list, int index, string place)
+    {
+        if (!States.TryGetValue(list, out State? state))
+        {
+            state = new State();
+            States[list] = state;
+        }
+        state.Mark = index;
+        state.Place = place ?? "";
+        list.Invalidate();
+    }
+
+    // setDropMark stores state on any list. Only a reorder list has a drag source.
+    internal static bool HasDragSource(ListBox list) =>
+        States.TryGetValue(list, out State? state) && state.Runtime != null;
+
+    internal static void SetSource(ListBox list, int index)
+    {
+        if (!States.TryGetValue(list, out State? state) || state.Runtime == null)
+        {
+            throw new InvalidDataException("Control does not expose a drag source.");
+        }
+        if (index < 0 || index >= list.Items.Count)
+        {
+            throw new InvalidDataException("Drag source index is out of range.");
+        }
+        state.From = index;
+        list.Invalidate();
+    }
+
+    internal static void Attach(ListBox list, string controlId, JavaScriptActionRuntime runtime)
+    {
+        var state = new State
+        {
+            Runtime = runtime,
+            ControlId = controlId,
+            Timer = new System.Windows.Forms.Timer { Interval = 50 }
+        };
+        States[list] = state;
+        list.DrawMode = DrawMode.OwnerDrawFixed;
+        list.DrawItem += (_, args) => DrawRow(list, state, args);
+        state.Timer.Tick += (_, _) => Scroll(list, state);
+        list.MouseDown += (_, args) =>
+        {
+            if (args.Button != MouseButtons.Left) return;
+            state.Tracking = true;
+            state.Armed = false;
+            state.Press = args.Location;
+            state.From = list.IndexFromPoint(args.Location);
+            state.LastKey = "";
+        };
+        list.MouseMove += (_, args) => Move(list, state, args.Location);
+        list.MouseUp += (_, args) =>
+        {
+            if (args.Button != MouseButtons.Left) return;
+            End(list, state, false);
+        };
+        list.KeyDown += (_, args) =>
+        {
+            if (args.KeyCode != Keys.Escape || !state.Armed) return;
+            args.Handled = true;
+            End(list, state, true);
+        };
+        list.SelectedIndexChanged += (_, _) =>
+        {
+            if (!state.Armed || state.Fixing || list.SelectedIndex == state.From) return;
+            state.Fixing = true;
+            list.SelectedIndex = state.From;
+            state.Fixing = false;
+        };
+        list.Disposed += (_, _) =>
+        {
+            state.Timer.Stop();
+            state.Timer.Dispose();
+            States.Remove(list);
+        };
+    }
+
+    private static void DrawRow(ListBox list, State state, DrawItemEventArgs args)
+    {
+        if (args.Index < 0 || args.Index >= list.Items.Count) return;
+        args.DrawBackground();
+        string text = list.Items[args.Index]?.ToString() ?? "";
+        bool source = state.Armed && args.Index == state.From;
+        Color ink = (args.State & DrawItemState.Selected) != 0
+            ? SystemColors.HighlightText
+            : args.ForeColor;
+        using SolidBrush brush = new(Color.FromArgb(source ? 115 : 255, ink));
+        args.Graphics.DrawString(text, args.Font, brush, args.Bounds);
+        if (args.Index == state.Mark && state.Place.Length > 0)
+        {
+            using Pen pen = new(Color.FromArgb(0x62, 0xA0, 0xEA), 3);
+            Rectangle bounds = args.Bounds;
+            if (state.Place == "before")
+            {
+                args.Graphics.DrawLine(pen, bounds.Left, bounds.Top + 1, bounds.Right, bounds.Top + 1);
+            }
+            else if (state.Place == "after")
+            {
+                args.Graphics.DrawLine(pen, bounds.Left, bounds.Bottom - 2, bounds.Right, bounds.Bottom - 2);
+            }
+            else if (state.Place == "into")
+            {
+                args.Graphics.DrawRectangle(pen, Rectangle.Inflate(bounds, -2, -2));
+            }
+        }
+        args.DrawFocusRectangle();
+    }
+
+    private static bool TryPlace(ListBox list, Point point, out int index, out string place)
+    {
+        index = -1;
+        place = "";
+        if (list.Items.Count == 0) return false;
+        index = list.IndexFromPoint(point);
+        if (index < 0)
+        {
+            Rectangle first = list.GetItemRectangle(0);
+            if (point.Y < first.Top + first.Height / 2)
+            {
+                index = 0;
+                place = "before";
+            }
+            else
+            {
+                index = list.Items.Count - 1;
+                place = "after";
+            }
+            return true;
+        }
+        Rectangle rect = list.GetItemRectangle(index);
+        double fraction = rect.Height > 0 ? (point.Y - rect.Top) / (double)rect.Height : 0.5;
+        if (fraction < 0.28) place = "before";
+        else if (fraction > 0.72) place = "after";
+        else place = "into";
+        return true;
+    }
+
+    private static void Report(ListBox list, State state, Point point)
+    {
+        if (state.Runtime == null || !TryPlace(list, point, out int index, out string place)) return;
+        string key = index + ":" + place;
+        if (key == state.LastKey) return;
+        state.LastKey = key;
+        state.Runtime.Invoke(state.ControlId, "reorder", state.From, index, place);
+    }
+
+    private static void Move(ListBox list, State state, Point point)
+    {
+        if (!state.Tracking || state.Runtime == null) return;
+        int dx = point.X - state.Press.X;
+        int dy = point.Y - state.Press.Y;
+        if (!state.Armed)
+        {
+            if (dx * dx + dy * dy < 64) return;
+            state.PassedThreshold = true;
+            state.PendingClick = false;
+            if (state.From < 0)
+            {
+                state.Tracking = false;
+                return;
+            }
+            if (!state.Runtime.Invoke(state.ControlId, "reorder", state.From, state.From, "start"))
+            {
+                state.Tracking = false;
+                return;
+            }
+            state.Armed = true;
+            state.PendingClick = false;
+            list.Capture = true;
+            list.Cursor = Cursors.SizeAll;
+            state.Timer?.Start();
+        }
+        Report(list, state, point);
+    }
+
+    private static void Scroll(ListBox list, State state)
+    {
+        if (!state.Armed) return;
+        Point point = list.PointToClient(Cursor.Position);
+        if (point.Y < 24 && list.TopIndex > 0) list.TopIndex -= 1;
+        else if (point.Y > list.ClientSize.Height - 24 && list.TopIndex < list.Items.Count - 1)
+        {
+            list.TopIndex += 1;
+        }
+        else
+        {
+            return;
+        }
+        Report(list, state, point);
+    }
+
+    private static void End(ListBox list, State state, bool cancel)
+    {
+        bool armed = state.Armed;
+        bool pending = state.PendingClick;
+        state.Tracking = false;
+        state.Armed = false;
+        state.PendingClick = false;
+        state.PassedThreshold = false;
+        state.Timer?.Stop();
+        list.Capture = false;
+        list.Cursor = Cursors.Default;
+        state.Mark = -1;
+        state.Place = "";
+        list.Invalidate();
+        if (state.Runtime == null) return;
+        if (armed)
+        {
+            state.Runtime.Invoke(state.ControlId, "reorder", state.From, -1, cancel ? "cancel" : "drop");
+            return;
+        }
+        if (pending && !cancel)
+        {
+            state.Runtime.Invoke(state.ControlId, "change");
+        }
+    }
+}
+
+internal sealed class TabStripState
+{
+    internal readonly List<Control> Pages = new();
+    internal readonly List<Button> Tabs = new();
+    internal int Index;
+
+    internal bool Select(int index, bool reveal)
+    {
+        if (index < 0 || index >= Pages.Count) return false;
+        bool open = reveal;
+        if (!reveal)
+        {
+            foreach (Control page in Pages)
+            {
+                if (page.Visible) open = true;
+            }
+        }
+        Index = index;
+        for (int page = 0; page < Pages.Count; page++)
+        {
+            Pages[page].Visible = open && page == index;
+            Button tab = Tabs[page];
+            bool selected = page == index;
+            tab.BackColor = selected
+                ? Color.FromArgb(40, 128, 128, 128)
+                : Color.Transparent;
+            FontStyle style = selected ? FontStyle.Bold : FontStyle.Regular;
+            if (tab.Font.Style != style)
+            {
+                Font previous = tab.Font;
+                tab.Font = new Font(previous, style);
+                if (!ReferenceEquals(previous, Control.DefaultFont)) previous.Dispose();
+            }
+        }
+        return true;
+    }
+}
+
 internal sealed class ControlRenderer
 {
     private static readonly object ControlRootTag = new();
@@ -22,6 +319,8 @@ internal sealed class ControlRenderer
     private readonly HashSet<Control> wrappingLabels = new();
     private readonly Dictionary<Control, int> maxWidths = new();
     private readonly Dictionary<Button, string> iconButtons = new();
+    private readonly HashSet<Control> matchFields = new();
+    private bool sizingMatchField;
     private readonly Dictionary<Control, Control> heightFillers = new();
     private readonly HashSet<Control> assignedWidths = new();
     private readonly HashSet<Control> assignedHeights = new();
@@ -53,11 +352,16 @@ internal sealed class ControlRenderer
         }
     }
 
+    private static readonly HashSet<ListBox> QuietLists = new();
+
+    private static bool ListIsQuiet(ListBox list) => QuietLists.Contains(list);
+
     private static void RepeatListClick(ListBox list, Action repeat)
     {
         bool moved = false;
         list.SelectedIndexChanged += (_, _) =>
         {
+            if (ListIsQuiet(list)) return;
             if ((Control.MouseButtons & MouseButtons.Left) != 0)
             {
                 moved = true;
@@ -67,7 +371,8 @@ internal sealed class ControlRenderer
         {
             bool wasMove = moved;
             moved = false;
-            if (wasMove) return;
+            if (args.Button != MouseButtons.Left || wasMove ||
+                ListReorder.IsArmed(list) || ListReorder.PassedThreshold(list)) return;
             int hit = list.IndexFromPoint(args.Location);
             if (hit >= 0 && hit == list.SelectedIndex)
             {
@@ -119,6 +424,11 @@ internal sealed class ControlRenderer
                     (UiDefinition.GetString(spec, "type") == "scrollPanel" ? 28 : 0);
             }
         }
+        if (UiDefinition.OptionalBoolean(spec, "matchField"))
+        {
+            matchFields.Add(control);
+            control.AutoSize = false;
+        }
         bool center = spec.TryGetProperty("center", out JsonElement centerValue) &&
             centerValue.GetBoolean();
         if (controlWidth is not null || controlHeight is not null || center)
@@ -145,6 +455,12 @@ internal sealed class ControlRenderer
             aspectRatios[control] = aspectValue.GetDouble();
         }
         control.Tag = ControlRootTag;
+        if (UiDefinition.GetString(spec, "type") is "textField" or "textArea" &&
+            spec.TryGetProperty("plainKeys", out JsonElement plainKeys) &&
+            plainKeys.ValueKind == JsonValueKind.True)
+        {
+            dom.setPlainKeys(controlId, true);
+        }
         if (spec.TryGetProperty("media", out JsonElement media))
         {
             responsiveVisibility[control] = media;
@@ -165,6 +481,15 @@ internal sealed class ControlRenderer
         return control;
     }
 
+    internal void SetButtonIcon(Button button, string name)
+    {
+        iconButtons[button] = name;
+        Image? previous = button.Image;
+        button.Image = ButtonIcons.Draw(name, button.ForeColor);
+        button.Text = "";
+        previous?.Dispose();
+    }
+
     private void BindActions(string controlId, JsonElement spec, Control root)
     {
         if (!spec.TryGetProperty("actions", out JsonElement actions))
@@ -176,10 +501,19 @@ internal sealed class ControlRenderer
             switch (action.Name)
             {
                 case "click":
-                    ((Button)root).Click += (_, _) => actionRuntime.Invoke(controlId, "click");
+                    if (root is not Button)
+                    {
+                        root.Cursor = Cursors.Hand;
+                        root.AccessibleName = "Choose color";
+                    }
+                    root.Click += (_, _) => actionRuntime.Invoke(controlId, "click");
                     break;
                 case "change":
                     string type = UiDefinition.GetString(spec, "type");
+                    if (type == "tabs")
+                    {
+                        break;
+                    }
                     if (type == "checkbox")
                     {
                         Find<CheckBox>(root).First().CheckedChanged +=
@@ -204,7 +538,11 @@ internal sealed class ControlRenderer
                     {
                         ListBox list = Find<ListBox>(root).First();
                         list.SelectedIndexChanged +=
-                            (_, _) => actionRuntime.Invoke(controlId, "change");
+                            (_, _) =>
+                            {
+                                if (ListIsQuiet(list) || ListReorder.DeferChange(list)) return;
+                                actionRuntime.Invoke(controlId, "change");
+                            };
                         RepeatListClick(list, () => actionRuntime.Invoke(controlId, "change"));
                     }
                     break;
@@ -307,7 +645,10 @@ internal sealed class ControlRenderer
             }
             case "comboBox":
             {
-                string label = UiDefinition.GetString(spec, "label");
+                string? caption = spec.TryGetProperty("label", out _)
+                    ? UiDefinition.GetString(spec, "label")
+                    : null;
+                string statusLabel = caption ?? controlId;
                 string[] options = UiDefinition.GetOptions(spec);
                 var combo = new ComboBox
                 {
@@ -321,10 +662,10 @@ internal sealed class ControlRenderer
                 {
                     if (combo.SelectedItem is string selected)
                     {
-                        ShowStatus($"{label}: {selected}");
+                        ShowStatus($"{statusLabel}: {selected}");
                     }
                 };
-                return LabeledControl(label, combo);
+                return caption == null ? combo : LabeledControl(caption, combo);
             }
             case "textField":
             {
@@ -410,18 +751,27 @@ internal sealed class ControlRenderer
                 Control? syntaxHost = null;
                 if (highlight)
                 {
-                    var box = new RichTextBox
+                    var box = new CodeTextBox
                     {
                         DetectUrls = false,
                         WordWrap = true,
                         ScrollBars = RichTextBoxScrollBars.Vertical,
-                        Height = 96,
-                        Width = width - 8,
                         Font = new Font(FontFamily.GenericMonospace, 10f),
                         ReadOnly = readOnly,
                         AcceptsTab = !readOnly,
-                        Text = value
+                        Text = value,
+                        Dock = DockStyle.Fill
                     };
+                    var gutter = new EditorGutter(box) { Dock = DockStyle.Left };
+                    var row = new Panel
+                    {
+                        Height = 96,
+                        Width = width - 8,
+                        BackColor = SystemColors.Window
+                    };
+                    row.Controls.Add(box);
+                    row.Controls.Add(gutter);
+                    box.Gutter = gutter;
                     box.KeyDown += (_, args) =>
                     {
                         if (JavaScriptHighlight.HandleKeyDown(box, args))
@@ -446,12 +796,13 @@ internal sealed class ControlRenderer
                         Height = lineHeight,
                         MinimumSize = new Size(0, lineHeight),
                         MaximumSize = new Size(int.MaxValue, lineHeight),
-                        Width = Math.Max(1, box.Width),
+                        Width = Math.Max(1, width - 8),
                         ForeColor = Color.FromArgb(0xD3, 0x2F, 0x2F),
                         Margin = new Padding(0, 2, 0, 0),
                         Visible = false
                     };
                     Label message = syntaxMessage;
+                    JavaScriptHighlight.Attach(box, message);
                     JavaScriptHighlight.SyntaxIssue? issue = JavaScriptHighlight.Check(box.Text);
                     message.Text = JavaScriptHighlight.Describe(issue);
                     message.Visible = message.Text.Length > 0;
@@ -468,14 +819,16 @@ internal sealed class ControlRenderer
                         depth++;
                         try
                         {
-                            if (parse) issue = JavaScriptHighlight.Check(box.Text ?? "");
+                            bool javascript = JavaScriptHighlight.UsesJavaScript(box);
+                            if (!javascript) issue = null;
+                            else if (parse) issue = JavaScriptHighlight.Check(box.Text ?? "");
                             string description = JavaScriptHighlight.Describe(issue);
                             bool show = description.Length > 0;
                             bool relayout = message.Visible != show;
                             message.Width = Math.Max(1, box.Width);
                             message.Text = description;
                             message.Visible = show;
-                            JavaScriptHighlight.Apply(box, issue);
+                            JavaScriptHighlight.Apply(box, issue, javascript);
                             if (relayout && syntaxHost is not null && syntaxHost.IsHandleCreated)
                             {
                                 FitLabeledList(syntaxHost);
@@ -504,7 +857,7 @@ internal sealed class ControlRenderer
                         Schedule(false);
                     };
                     box.VScroll += (_, _) => Schedule(false);
-                    editor = box;
+                    editor = row;
                 }
                 else
                 {
@@ -645,11 +998,42 @@ internal sealed class ControlRenderer
                 list.SelectedIndex = UiDefinition.GetSelectedIndex(spec, options.Length);
                 list.SelectedIndexChanged += (_, _) =>
                 {
+                    if (ListIsQuiet(list) || ListReorder.IsArmed(list)) return;
                     if (list.SelectedItem is string selected)
                     {
                         ShowStatus($"{label}: {selected}");
                     }
                 };
+                if (spec.TryGetProperty("contextMenu", out JsonElement contextMenu))
+                {
+                    dom.StoreContextMenu(controlId, MenuRenderer.FromJson(contextMenu));
+                    var menu = new ContextMenuStrip();
+                    MenuRenderer.Rebuild(
+                        menu, dom.ContextMenuItems(controlId), status, actionRuntime, dom);
+                    int rightIndex = -1;
+                    bool rightClick = false;
+                    list.ContextMenuStrip = menu;
+                    list.MouseDown += (_, args) =>
+                    {
+                        if (args.Button != MouseButtons.Right) return;
+                        rightClick = true;
+                        rightIndex = list.IndexFromPoint(args.Location);
+                        if (rightIndex < 0) return;
+                        QuietLists.Add(list);
+                        list.SelectedIndex = rightIndex;
+                        QuietLists.Remove(list);
+                    };
+                    menu.Opening += (_, args) =>
+                    {
+                        int index = rightClick ? rightIndex : list.SelectedIndex;
+                        rightClick = false;
+                        if (index < 0) index = -1;
+                        actionRuntime.Invoke(controlId, "context", index: index);
+                        IReadOnlyList<MenuEntry> items = dom.ContextMenuItems(controlId);
+                        MenuRenderer.Rebuild(menu, items, status, actionRuntime, dom);
+                        if (items.Count == 0) args.Cancel = true;
+                    };
+                }
                 RepeatListClick(list, () =>
                 {
                     if (list.SelectedItem is string selected)
@@ -657,6 +1041,11 @@ internal sealed class ControlRenderer
                         ShowStatus($"{label}: {selected}");
                     }
                 });
+                if (spec.TryGetProperty("actions", out JsonElement listActions) &&
+                    listActions.TryGetProperty("reorder", out _))
+                {
+                    ListReorder.Attach(list, controlId, actionRuntime);
+                }
                 Control labeled = LabeledControl(label, list);
                 if (fillsHeight)
                 {
@@ -680,6 +1069,103 @@ internal sealed class ControlRenderer
                 }
                 Track(panel, 0);
                 return panel;
+            }
+            case "tabs":
+            {
+                string PageTitle(JsonElement page, string id)
+                {
+                    if (page.TryGetProperty("title", out JsonElement title) &&
+                        title.ValueKind == JsonValueKind.String &&
+                        !string.IsNullOrWhiteSpace(title.GetString()))
+                    {
+                        return title.GetString()!;
+                    }
+                    if (page.TryGetProperty("label", out JsonElement label) &&
+                        label.ValueKind == JsonValueKind.String &&
+                        !string.IsNullOrWhiteSpace(label.GetString()))
+                    {
+                        return label.GetString()!;
+                    }
+                    if (page.TryGetProperty("text", out JsonElement text) &&
+                        text.ValueKind == JsonValueKind.String &&
+                        !string.IsNullOrWhiteSpace(text.GetString()))
+                    {
+                        return text.GetString()!;
+                    }
+                    return id;
+                }
+                var state = new TabStripState();
+                var root = new FlowLayoutPanel
+                {
+                    FlowDirection = FlowDirection.TopDown,
+                    WrapContents = false,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Margin = Padding.Empty
+                };
+                var header = new FlowLayoutPanel
+                {
+                    FlowDirection = FlowDirection.LeftToRight,
+                    WrapContents = false,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Margin = Padding.Empty
+                };
+                var pages = new FlowLayoutPanel
+                {
+                    FlowDirection = FlowDirection.TopDown,
+                    WrapContents = false,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Margin = Padding.Empty
+                };
+                if (spec.TryGetProperty("leading", out JsonElement leading) &&
+                    leading.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (JsonElement child in leading.EnumerateArray())
+                    {
+                        header.Controls.Add(Render(child.GetString()!));
+                    }
+                }
+                int pageIndex = 0;
+                foreach (JsonElement child in UiDefinition.GetArray(spec, "children").EnumerateArray())
+                {
+                    string childId = child.GetString()!;
+                    string title = PageTitle(controls.GetProperty(childId), childId);
+                    Control page = Render(childId);
+                    int captured = pageIndex;
+                    string capturedTitle = title;
+                    var tab = new Button
+                    {
+                        Text = title,
+                        AutoSize = true,
+                        AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                        FlatStyle = FlatStyle.Flat,
+                        Margin = new Padding(0, 0, 2, 0),
+                        Padding = new Padding(12, 4, 12, 4),
+                        UseVisualStyleBackColor = false,
+                        BackColor = Color.Transparent,
+                        Cursor = Cursors.Hand
+                    };
+                    tab.FlatAppearance.BorderSize = 0;
+                    tab.Click += (_, _) =>
+                    {
+                        state.Select(captured, true);
+                        ShowStatus(capturedTitle);
+                        actionRuntime.Invoke(controlId, "change");
+                    };
+                    header.Controls.Add(tab);
+                    pages.Controls.Add(page);
+                    state.Tabs.Add(tab);
+                    state.Pages.Add(page);
+                    pageIndex++;
+                }
+                root.Controls.Add(header);
+                root.Controls.Add(pages);
+                dom.TabStrips[root] = state;
+                int selected = UiDefinition.GetInt(spec, "selectedIndex");
+                state.Select(selected, true);
+                return root;
             }
             case "group":
             {
@@ -1108,9 +1594,42 @@ internal sealed class ControlRenderer
         return true;
     }
 
+    private int MatchFieldSide(Control control)
+    {
+        if (control.Parent == null) return 0;
+        int target = 0;
+        foreach (Control sibling in control.Parent.Controls)
+        {
+            if (sibling == control || !sibling.Visible || matchFields.Contains(sibling)) continue;
+            int height = sibling.PreferredSize.Height;
+            if (height <= 0) height = sibling.Height;
+            if (height > target) target = height;
+        }
+        return target;
+    }
+
     private void ApplyColumnWidth(
         Control control, int columnWidth, int columnHeight, int windowWidth, int windowHeight)
     {
+        if (matchFields.Contains(control))
+        {
+            int side = MatchFieldSide(control);
+            if (side > 0 && !sizingMatchField)
+            {
+                sizingMatchField = true;
+                try
+                {
+                    control.AutoSize = false;
+                    if (control.Width != side) control.Width = side;
+                    if (control.Height != side) control.Height = side;
+                }
+                finally
+                {
+                    sizingMatchField = false;
+                }
+            }
+            return;
+        }
         ApplyResponsiveVisibility(control, windowWidth);
         if (aspectRatios.TryGetValue(control, out double ratio))
         {
@@ -1716,14 +2235,16 @@ internal static class ButtonIcons
 
     internal static ToolTip Tips => tips ??= new ToolTip();
 
-    internal static Bitmap Draw(string name, Color color)
+    internal static Bitmap Draw(string name, Color color) => Draw(name, color, 20);
+
+    internal static Bitmap Draw(string name, Color color, int size)
     {
-        const int size = 20;
+        if (size < 1) size = 1;
         var bitmap = new Bitmap(size, size);
         using Graphics graphics = Graphics.FromImage(bitmap);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
         graphics.Clear(Color.Transparent);
-        using var pen = new Pen(color, 1.6f);
+        using var pen = new Pen(color, Math.Max(1f, size * 1.6f / 20f));
         pen.LineJoin = LineJoin.Round;
         pen.StartCap = LineCap.Round;
         pen.EndCap = LineCap.Round;
@@ -1747,16 +2268,19 @@ internal static class ButtonIcons
         switch (name)
         {
             case "edit":
+            {
+                float Px(float unit) => size * unit / 20f;
                 graphics.DrawPolygon(pen, new[]
                 {
-                    new PointF(4f, 13f),
-                    new PointF(12f, 5f),
-                    new PointF(15f, 8f),
-                    new PointF(7f, 16f),
+                    new PointF(Px(4f), Px(13f)),
+                    new PointF(Px(12f), Px(5f)),
+                    new PointF(Px(15f), Px(8f)),
+                    new PointF(Px(7f), Px(16f)),
                 });
-                graphics.DrawLine(pen, 4f, 13f, 3f, 17f);
-                graphics.DrawLine(pen, 7f, 16f, 3f, 17f);
+                graphics.DrawLine(pen, Px(4f), Px(13f), Px(3f), Px(17f));
+                graphics.DrawLine(pen, Px(7f), Px(16f), Px(3f), Px(17f));
                 break;
+            }
             case "design":
                 Box(3, 3, 7, 7);
                 Box(14, 3, 7, 7);
@@ -1795,6 +2319,10 @@ internal static class ButtonIcons
             case "back":
                 Line(19, 12, 5, 12);
                 Chain(10, 7, 5, 12, 10, 17);
+                break;
+            case "forward":
+                Line(5, 12, 19, 12);
+                Chain(14, 7, 19, 12, 14, 17);
                 break;
             case "up":
                 Chain(6, 14, 12, 8, 18, 14);
@@ -1837,7 +2365,7 @@ internal static class ButtonIcons
                 break;
             default:
                 throw new InvalidDataException(
-                    "button.icon must be add, apply, assets, back, delete, design, down, edit, embed, import, open, preview, save, script, settings, or up.");
+                    "button.icon must be add, apply, assets, back, delete, design, down, edit, embed, forward, import, open, preview, save, script, settings, or up.");
         }
         return bitmap;
     }

@@ -15,6 +15,7 @@ button_icon_gtk_name(const char *icon)
     if (strcmp(icon, "apply") == 0) return "object-select-symbolic";
     if (strcmp(icon, "assets") == 0) return "image-x-generic-symbolic";
     if (strcmp(icon, "back") == 0) return "go-previous-symbolic";
+    if (strcmp(icon, "forward") == 0) return "go-next-symbolic";
     if (strcmp(icon, "delete") == 0) return "user-trash-symbolic";
     if (strcmp(icon, "design") == 0) return "view-grid-symbolic";
     if (strcmp(icon, "down") == 0) return "go-down-symbolic";

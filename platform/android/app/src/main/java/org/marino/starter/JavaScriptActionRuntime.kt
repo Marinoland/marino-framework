@@ -40,12 +40,16 @@ internal class JavaScriptActionRuntime(
             val ids = controls.keys()
             while (ids.hasNext()) {
                 val control = controls.getJSONObject(ids.next())
-                val actionSet = control.optJSONObject("actions") ?: continue
-                val eventTypes = actionSet.keys()
-                while (eventTypes.hasNext()) {
-                    val action = actionSet.getJSONObject(eventTypes.next())
-                    load(context, action.getString("function"))
+                val actionSet = control.optJSONObject("actions")
+                if (actionSet != null) {
+                    val eventTypes = actionSet.keys()
+                    while (eventTypes.hasNext()) {
+                        val action = actionSet.getJSONObject(eventTypes.next())
+                        load(context, action.getString("function"))
+                    }
                 }
+                val contextMenu = control.optJSONArray("contextMenu")
+                if (contextMenu != null) loadMenuItems(context, contextMenu)
             }
             for (menuIndex in 0 until menus.length()) {
                 val items = menus.optJSONObject(menuIndex)?.optJSONArray("items") ?: continue
@@ -60,9 +64,13 @@ internal class JavaScriptActionRuntime(
         api.notifyReady()
     }
 
+    internal fun close() {
+        api.cancelIntervals()
+    }
+
     fun invokeAction(source: String) {
         if (invoking) return
-        val function = actions[source] ?: return
+        val function = actions[source] ?: compileAction(source) ?: return
         val context = enterJavaScript()
         var succeeded = false
         dom.beginAction()
@@ -74,6 +82,9 @@ internal class JavaScriptActionRuntime(
             ScriptableObject.putProperty(event, "text", "")
             ScriptableObject.putProperty(event, "value", null)
             ScriptableObject.putProperty(event, "checked", null)
+            ScriptableObject.putProperty(event, "from", -1)
+            ScriptableObject.putProperty(event, "index", -1)
+            ScriptableObject.putProperty(event, "place", "")
             function.call(context, scope, scope, arrayOf(event))
             dom.endAction()
             succeeded = true
@@ -91,14 +102,21 @@ internal class JavaScriptActionRuntime(
         }
     }
 
-    fun invoke(controlId: String, eventType: String) {
-        if (invoking || !dom.isRegistered(controlId)) return
+    fun invoke(
+        controlId: String,
+        eventType: String,
+        from: Int = -1,
+        index: Int = -1,
+        place: String = ""
+    ): Boolean {
+        if (invoking || !dom.isRegistered(controlId)) return false
         val control = controls.getJSONObject(controlId)
-        val action = control.optJSONObject("actions")?.optJSONObject(eventType) ?: return
+        val action = control.optJSONObject("actions")?.optJSONObject(eventType) ?: return false
         val source = action.getString("function")
-        val function = actions[source] ?: return
+        val function = actions[source] ?: return false
         val context = enterJavaScript()
         var succeeded = false
+        var accepted = false
         dom.beginAction()
         invoking = true
         try {
@@ -120,7 +138,11 @@ internal class JavaScriptActionRuntime(
                     scope
                 )
             )
-            function.call(context, scope, scope, arrayOf(event))
+            ScriptableObject.putProperty(event, "from", from)
+            ScriptableObject.putProperty(event, "index", index)
+            ScriptableObject.putProperty(event, "place", place)
+            val result = function.call(context, scope, scope, arrayOf(event))
+            accepted = result == true
             if (eventType == "click") dom.finishClick(controlId) else dom.endAction()
             succeeded = true
         } catch (exception: RhinoException) {
@@ -135,6 +157,7 @@ internal class JavaScriptActionRuntime(
             if (!succeeded) dom.endAction()
             Context.exit()
         }
+        return accepted
     }
 
     fun deliverKey(key: String): Boolean {
@@ -160,6 +183,24 @@ internal class JavaScriptActionRuntime(
             Context.exit()
         }
         return consumed
+    }
+
+    private fun compileAction(source: String): Function? {
+        val context = enterJavaScript()
+        try {
+            load(context, source)
+        } catch (exception: IllegalArgumentException) {
+            val message = exception.message ?: "Action script is not valid JavaScript."
+            if (dom.hasStatus()) {
+                dom.setStatus(message)
+            } else {
+                api.messageBox("Script", message)
+            }
+            return null
+        } finally {
+            Context.exit()
+        }
+        return actions[source]
     }
 
     private fun loadMenuItems(context: Context, items: JSONArray) {

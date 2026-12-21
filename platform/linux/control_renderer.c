@@ -10,6 +10,7 @@
 
 #include <math.h>
 #include <string.h>
+#include <gdk/gdkkeysyms.h>
 
 typedef struct {
     GtkWidget *status;
@@ -521,6 +522,28 @@ on_button_clicked(GtkButton *button, gpointer user_data)
     defer_action(binding->runtime, binding->control_id, "click");
 }
 
+typedef struct {
+    ActionRuntime *runtime;
+    char *control_id;
+} GroupClick;
+
+static void
+on_group_clicked(GtkButton *button, gpointer user_data)
+{
+    GroupClick *click = user_data;
+    (void) button;
+    defer_action(click->runtime, click->control_id, "click");
+}
+
+static void
+free_group_click(gpointer user_data, GClosure *closure)
+{
+    (void) closure;
+    GroupClick *click = user_data;
+    g_free(click->control_id);
+    g_free(click);
+}
+
 static void
 on_combo_changed(GObject *object, GParamSpec *property, gpointer user_data)
 {
@@ -649,6 +672,570 @@ on_dialog_close_request(GtkWindow *window, gpointer user_data)
 {
     (void) user_data;
     gtk_widget_set_visible(GTK_WIDGET(window), FALSE);
+    return TRUE;
+}
+
+typedef struct {
+    GtkWidget *status;
+    ActionRuntime *runtime;
+    char *message;
+    char *function;
+    char *group;
+    char *text;
+} ContextItemBinding;
+
+static void
+free_context_item(gpointer user_data, GClosure *closure)
+{
+    ContextItemBinding *binding = user_data;
+    (void) closure;
+    g_free(binding->message);
+    g_free(binding->function);
+    g_free(binding->group);
+    g_free(binding->text);
+    g_free(binding);
+}
+
+static void
+on_context_item(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    ContextItemBinding *binding = user_data;
+    (void) action;
+    (void) parameter;
+    if (binding->group != NULL && binding->group[0] != '\0') {
+        action_runtime_set_menu_choice(binding->runtime, binding->group, binding->text);
+    }
+    if (binding->message != NULL) {
+        control_renderer_set_status(binding->status, binding->message);
+    }
+    if (binding->function != NULL && binding->function[0] != '\0') {
+        action_runtime_invoke_action(binding->runtime, binding->function);
+    }
+}
+
+static void
+append_context_items(GMenu *menu, JsonArray *items, GSimpleActionGroup *actions,
+                     GtkWidget *status, ActionRuntime *runtime, guint *count)
+{
+    guint index;
+    for (index = 0; index < json_array_get_length(items); index++) {
+        JsonObject *item = json_node_get_object(json_array_get_element(items, index));
+        const char *text = json_object_get_string_member(item, "text");
+        if (json_object_has_member(item, "items")) {
+            GMenu *submenu = g_menu_new();
+            GMenuItem *parent = g_menu_item_new(text, NULL);
+            append_context_items(submenu, json_object_get_array_member(item, "items"),
+                                 actions, status, runtime, count);
+            g_menu_item_set_submenu(parent, G_MENU_MODEL(submenu));
+            g_menu_append_item(menu, parent);
+            g_object_unref(parent);
+            g_object_unref(submenu);
+            continue;
+        }
+        {
+            const char *message = json_object_get_string_member(item, "message");
+            const char *function = NULL;
+            const char *group_name = NULL;
+            char *action_name = g_strdup_printf("item-%u", (*count)++);
+            char *detailed = g_strdup_printf("list-menu.%s", action_name);
+            GSimpleAction *action = g_simple_action_new(action_name, NULL);
+            GMenuItem *menu_item = g_menu_item_new(text, detailed);
+            ContextItemBinding *binding = g_new0(ContextItemBinding, 1);
+            if (json_object_has_member(item, "action")) {
+                JsonObject *action_spec = json_object_get_object_member(item, "action");
+                function = json_object_get_string_member(action_spec, "function");
+            }
+            if (json_object_has_member(item, "group")) {
+                group_name = json_object_get_string_member(item, "group");
+            }
+            binding->status = status;
+            binding->runtime = runtime;
+            binding->message = g_strdup(message);
+            binding->function = function != NULL ? g_strdup(function) : NULL;
+            binding->group = group_name != NULL ? g_strdup(group_name) : NULL;
+            binding->text = g_strdup(text);
+            g_signal_connect_data(action, "activate", G_CALLBACK(on_context_item),
+                                  binding, free_context_item, 0);
+            g_action_map_add_action(G_ACTION_MAP(actions), G_ACTION(action));
+            g_menu_append_item(menu, menu_item);
+            g_object_unref(menu_item);
+            g_object_unref(action);
+            g_free(action_name);
+            g_free(detailed);
+        }
+    }
+}
+
+static void
+release_context_popover(gpointer data)
+{
+    GtkWidget *popover = data;
+    if (popover == NULL) return;
+    if (gtk_widget_get_parent(popover) != NULL) gtk_widget_unparent(popover);
+    g_object_unref(popover);
+}
+
+/* GTK popover menus cannot swap models, so each show builds a new one from
+ * the current item array. A refresh removes list children, so the popover
+ * stays on the scrolled window rather than a row. */
+static void
+show_list_context_popover(GtkWidget *host, GtkWidget *list, double x, double y)
+{
+    JsonArray *items = g_object_get_data(G_OBJECT(list), "marino-context-items");
+    GtkWidget *anchor;
+    GtkWidget *popover;
+    GtkWidget *status;
+    ActionRuntime *runtime;
+    GSimpleActionGroup *actions;
+    GMenu *model;
+    graphene_point_t in_point;
+    graphene_point_t anchor_point;
+    GdkRectangle rect;
+    guint count = 0;
+    if (items == NULL || json_array_get_length(items) == 0) {
+        g_object_set_data(G_OBJECT(list), "marino-context-popover", NULL);
+        return;
+    }
+    g_object_set_data(G_OBJECT(list), "marino-context-popover", NULL);
+    anchor = host;
+    while (anchor != NULL && !GTK_IS_SCROLLED_WINDOW(anchor)) {
+        anchor = gtk_widget_get_parent(anchor);
+    }
+    if (anchor == NULL) anchor = host;
+    actions = g_simple_action_group_new();
+    model = g_menu_new();
+    status = g_object_get_data(G_OBJECT(list), "marino-context-status");
+    runtime = g_object_get_data(G_OBJECT(list), "marino-runtime");
+    append_context_items(model, items, actions, status, runtime, &count);
+    gtk_widget_insert_action_group(anchor, "list-menu", G_ACTION_GROUP(actions));
+    g_object_unref(actions);
+    popover = gtk_popover_menu_new_from_model(G_MENU_MODEL(model));
+    g_object_unref(model);
+    gtk_popover_set_has_arrow(GTK_POPOVER(popover), FALSE);
+    g_object_ref_sink(popover);
+    g_object_set_data_full(G_OBJECT(list), "marino-context-popover", popover,
+                           release_context_popover);
+    gtk_widget_set_parent(popover, anchor);
+    in_point.x = (float) x;
+    in_point.y = (float) y;
+    if (anchor == host) {
+        rect.x = (int) x;
+        rect.y = (int) y;
+    } else if (!gtk_widget_compute_point(host, anchor, &in_point, &anchor_point)) {
+        rect.x = 0;
+        rect.y = 0;
+    } else {
+        rect.x = (int) anchor_point.x;
+        rect.y = (int) anchor_point.y;
+    }
+    rect.width = 1;
+    rect.height = 1;
+    gtk_popover_set_pointing_to(GTK_POPOVER(popover), &rect);
+    gtk_popover_popup(GTK_POPOVER(popover));
+}
+
+static void
+on_list_context(GtkGestureClick *gesture, gint n_press, double x, double y,
+                gpointer user_data)
+{
+    GtkWidget *host = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+    GtkWidget *list = g_object_get_data(G_OBJECT(host), "marino-context-list");
+    GtkWidget *picked;
+    ActionRuntime *runtime;
+    const char *control_id;
+    GtkListBoxRow *row = NULL;
+    graphene_point_t in_point;
+    graphene_point_t list_point;
+    int index = -1;
+    (void) n_press;
+    (void) user_data;
+    if (list == NULL || !GTK_IS_LIST_BOX(list)) return;
+    picked = gtk_widget_pick(host, x, y, GTK_PICK_DEFAULT);
+    while (picked != NULL && picked != host) {
+        if (GTK_IS_SCROLLBAR(picked)) return;
+        picked = gtk_widget_get_parent(picked);
+    }
+    in_point.x = (float) x;
+    in_point.y = (float) y;
+    if (gtk_widget_compute_point(host, list, &in_point, &list_point)) {
+        row = gtk_list_box_get_row_at_y(GTK_LIST_BOX(list), (int) list_point.y);
+    }
+    runtime = g_object_get_data(G_OBJECT(list), "marino-runtime");
+    control_id = g_object_get_data(G_OBJECT(list), "marino-context-id");
+    if (row != NULL) {
+        index = gtk_list_box_row_get_index(row);
+        if (runtime != NULL) action_runtime_set_quiet(runtime, TRUE);
+        gtk_list_box_select_row(GTK_LIST_BOX(list), row);
+        if (runtime != NULL) action_runtime_set_quiet(runtime, FALSE);
+    }
+    if (runtime != NULL && control_id != NULL) {
+        action_runtime_context(runtime, control_id, index);
+    }
+    show_list_context_popover(host, list, x, y);
+    gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+}
+
+static void
+attach_list_context_menu(GtkWidget *list, JsonArray *items, GtkWidget *status,
+                         ActionRuntime *runtime, const char *control_id)
+{
+    GtkWidget *host;
+    GtkGesture *gesture;
+    g_object_set_data(G_OBJECT(list), "marino-runtime", runtime);
+    g_object_set_data(G_OBJECT(list), "marino-context-status", status);
+    g_object_set_data_full(G_OBJECT(list), "marino-context-id",
+                           g_strdup(control_id != NULL ? control_id : ""), g_free);
+    /* Keep the parser's array. Later replacements unref this reference. */
+    if (items != NULL) json_array_ref(items);
+    g_object_set_data_full(G_OBJECT(list), "marino-context-items", items,
+                           (GDestroyNotify) json_array_unref);
+    host = gtk_widget_get_parent(list);
+    if (host == NULL) host = list;
+    g_object_set_data(G_OBJECT(host), "marino-context-list", list);
+    gesture = gtk_gesture_click_new();
+    gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(gesture), GTK_PHASE_CAPTURE);
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(gesture), GDK_BUTTON_SECONDARY);
+    g_signal_connect(gesture, "pressed", G_CALLBACK(on_list_context), NULL);
+    gtk_widget_add_controller(host, GTK_EVENT_CONTROLLER(gesture));
+}
+
+static void
+ensure_reorder_css(GtkWidget *widget)
+{
+    static gboolean loaded = FALSE;
+    GtkCssProvider *provider;
+    if (loaded || widget == NULL || gtk_widget_get_display(widget) == NULL) {
+        return;
+    }
+    loaded = TRUE;
+    provider = gtk_css_provider_new();
+    gtk_css_provider_load_from_string(
+        provider,
+        "row.marino-drag-source { opacity: 0.45; }"
+        "row.marino-drop-before { box-shadow: inset 0 3px 0 #62a0ea; }"
+        "row.marino-drop-after { box-shadow: inset 0 -3px 0 #62a0ea; }"
+        "row.marino-drop-into { box-shadow: inset 0 0 0 2px #62a0ea; }");
+    gtk_style_context_add_provider_for_display(
+        gtk_widget_get_display(widget),
+        GTK_STYLE_PROVIDER(provider),
+        GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    g_object_unref(provider);
+}
+
+void
+control_renderer_set_drag_source(GtkWidget *list, int index)
+{
+    int row_index = 0;
+    GtkListBoxRow *row;
+    if (!GTK_IS_LIST_BOX(list)) return;
+    ensure_reorder_css(list);
+    while ((row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), row_index)) != NULL) {
+        if (row_index == index) {
+            gtk_widget_add_css_class(GTK_WIDGET(row), "marino-drag-source");
+        } else {
+            gtk_widget_remove_css_class(GTK_WIDGET(row), "marino-drag-source");
+        }
+        row_index++;
+    }
+}
+
+void
+control_renderer_set_drop_mark(GtkWidget *list, int index, const char *place)
+{
+    int row_index = 0;
+    GtkListBoxRow *row;
+    if (!GTK_IS_LIST_BOX(list)) return;
+    ensure_reorder_css(list);
+    while ((row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), row_index)) != NULL) {
+        gtk_widget_remove_css_class(GTK_WIDGET(row), "marino-drop-before");
+        gtk_widget_remove_css_class(GTK_WIDGET(row), "marino-drop-after");
+        gtk_widget_remove_css_class(GTK_WIDGET(row), "marino-drop-into");
+        if (row_index == index && place != NULL) {
+            if (g_str_equal(place, "before")) {
+                gtk_widget_add_css_class(GTK_WIDGET(row), "marino-drop-before");
+            } else if (g_str_equal(place, "after")) {
+                gtk_widget_add_css_class(GTK_WIDGET(row), "marino-drop-after");
+            } else if (g_str_equal(place, "into")) {
+                gtk_widget_add_css_class(GTK_WIDGET(row), "marino-drop-into");
+            }
+        }
+        row_index++;
+    }
+}
+
+typedef struct {
+    ActionRuntime *runtime;
+    char *control_id;
+    GtkWidget *list;
+    GtkGesture *gesture;
+    int from_index;
+    int last_index;
+    char last_place[8];
+    gboolean armed;
+    gboolean cancelled;
+    gboolean finished;
+    double list_x;
+    double list_y;
+    double viewport_y;
+    double point_adj;
+    guint scroll_timer;
+} ReorderDrag;
+
+static gboolean
+reorder_index_at(GtkWidget *list, double y, int *index, char *place)
+{
+    GtkListBox *box = GTK_LIST_BOX(list);
+    GtkListBoxRow *row;
+    int count = 0;
+    graphene_rect_t bounds;
+    double fraction;
+    while (gtk_list_box_get_row_at_index(box, count) != NULL) count++;
+    if (count == 0) return FALSE;
+    row = gtk_list_box_get_row_at_y(box, (int) y);
+    if (row == NULL) {
+        GtkWidget *first = GTK_WIDGET(gtk_list_box_get_row_at_index(box, 0));
+        GtkWidget *last = GTK_WIDGET(gtk_list_box_get_row_at_index(box, count - 1));
+        graphene_rect_t first_bounds;
+        graphene_rect_t last_bounds;
+        if (!gtk_widget_compute_bounds(first, list, &first_bounds) ||
+            !gtk_widget_compute_bounds(last, list, &last_bounds)) {
+            return FALSE;
+        }
+        if (y < first_bounds.origin.y + first_bounds.size.height / 2.0) {
+            *index = 0;
+            g_strlcpy(place, "before", 8);
+        } else {
+            *index = count - 1;
+            g_strlcpy(place, "after", 8);
+        }
+        return TRUE;
+    }
+    *index = gtk_list_box_row_get_index(row);
+    if (!gtk_widget_compute_bounds(GTK_WIDGET(row), list, &bounds) ||
+        bounds.size.height <= 0) {
+        g_strlcpy(place, "into", 8);
+        return TRUE;
+    }
+    fraction = (y - bounds.origin.y) / bounds.size.height;
+    if (fraction < 0.28) g_strlcpy(place, "before", 8);
+    else if (fraction > 0.72) g_strlcpy(place, "after", 8);
+    else g_strlcpy(place, "into", 8);
+    return TRUE;
+}
+
+static void
+reorder_move(ReorderDrag *drag, double list_y)
+{
+    int index = -1;
+    char place[8];
+    if (!reorder_index_at(drag->list, list_y, &index, place)) return;
+    if (index == drag->last_index && g_strcmp0(place, drag->last_place) == 0) return;
+    drag->last_index = index;
+    g_strlcpy(drag->last_place, place, sizeof drag->last_place);
+    action_runtime_reorder(drag->runtime, drag->control_id,
+                           drag->from_index, index, place);
+}
+
+static void
+reorder_note_point(ReorderDrag *drag, double x, double y)
+{
+    GtkWidget *scroll;
+    graphene_point_t in_list;
+    graphene_point_t in_scroll;
+    GtkAdjustment *adjustment;
+    drag->list_x = x;
+    drag->list_y = y;
+    scroll = gtk_widget_get_ancestor(drag->list, GTK_TYPE_SCROLLED_WINDOW);
+    if (scroll == NULL) return;
+    in_list.x = (float) x;
+    in_list.y = (float) y;
+    if (gtk_widget_compute_point(drag->list, scroll, &in_list, &in_scroll)) {
+        drag->viewport_y = in_scroll.y;
+    }
+    adjustment = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroll));
+    drag->point_adj = gtk_adjustment_get_value(adjustment);
+}
+
+static gboolean
+reorder_scroll_tick(gpointer data)
+{
+    ReorderDrag *drag = data;
+    GtkWidget *scroll;
+    GtkAdjustment *adjustment;
+    double value;
+    double next;
+    double lower;
+    double upper;
+    double page;
+    double y;
+    if (!drag->armed || drag->finished) return G_SOURCE_REMOVE;
+    scroll = gtk_widget_get_ancestor(drag->list, GTK_TYPE_SCROLLED_WINDOW);
+    if (scroll == NULL) return G_SOURCE_CONTINUE;
+    adjustment = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroll));
+    value = gtk_adjustment_get_value(adjustment);
+    lower = gtk_adjustment_get_lower(adjustment);
+    upper = gtk_adjustment_get_upper(adjustment);
+    page = gtk_adjustment_get_page_size(adjustment);
+    next = value;
+    if (drag->viewport_y < 24.0) next = value - 16.0;
+    else if (drag->viewport_y > gtk_widget_get_height(scroll) - 24.0) next = value + 16.0;
+    if (next < lower) next = lower;
+    if (next > upper - page) next = upper - page;
+    if (next != value) {
+        gtk_adjustment_set_value(adjustment, next);
+        y = drag->list_y + (next - drag->point_adj);
+        drag->list_y = y;
+        drag->point_adj = next;
+        reorder_move(drag, y);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static void
+reorder_finish(ReorderDrag *drag, gboolean cancel)
+{
+    if (drag->finished) return;
+    drag->finished = TRUE;
+    if (drag->scroll_timer != 0) {
+        g_source_remove(drag->scroll_timer);
+        drag->scroll_timer = 0;
+    }
+    gtk_widget_set_cursor(drag->list, NULL);
+    control_renderer_set_drag_source(drag->list, -1);
+    if (drag->armed) {
+        action_runtime_reorder(drag->runtime, drag->control_id, drag->from_index,
+                               drag->last_index, cancel ? "cancel" : "drop");
+    }
+    drag->armed = FALSE;
+}
+
+static void
+on_reorder_begin(GtkGestureDrag *gesture, double start_x, double start_y, gpointer user_data)
+{
+    ReorderDrag *drag = user_data;
+    int index = -1;
+    char place[8];
+    (void) gesture;
+    (void) start_x;
+    drag->armed = FALSE;
+    drag->cancelled = FALSE;
+    drag->finished = FALSE;
+    drag->from_index = -1;
+    drag->last_index = -2;
+    drag->last_place[0] = '\0';
+    if (reorder_index_at(drag->list, start_y, &index, place)) {
+        drag->from_index = index;
+    }
+}
+
+static void
+on_reorder_update(GtkGestureDrag *gesture, double offset_x, double offset_y, gpointer user_data)
+{
+    ReorderDrag *drag = user_data;
+    double x = 0;
+    double y = 0;
+    GdkEventSequence *sequence;
+    GdkCursor *cursor;
+    if (drag->finished) return;
+    if (!drag->armed) {
+        /* Leave the press alone until the pointer actually moves, so a click
+         * still selects the row. */
+        if (offset_x * offset_x + offset_y * offset_y < 64.0) return;
+        if (drag->from_index < 0 ||
+            !action_runtime_reorder(drag->runtime, drag->control_id,
+                                    drag->from_index, drag->from_index, "start")) {
+            drag->finished = TRUE;
+            gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_DENIED);
+            return;
+        }
+        drag->armed = TRUE;
+        gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+        control_renderer_set_drag_source(drag->list, drag->from_index);
+        cursor = gdk_cursor_new_from_name("grabbing", NULL);
+        gtk_widget_set_cursor(drag->list, cursor);
+        if (cursor != NULL) g_object_unref(cursor);
+        if (drag->scroll_timer == 0) {
+            drag->scroll_timer = g_timeout_add(50, reorder_scroll_tick, drag);
+        }
+    }
+    sequence = gtk_gesture_single_get_current_sequence(GTK_GESTURE_SINGLE(gesture));
+    if (!gtk_gesture_get_point(GTK_GESTURE(gesture), sequence, &x, &y)) return;
+    reorder_note_point(drag, x, y);
+    reorder_move(drag, y);
+}
+
+static void
+on_reorder_end(GtkGestureDrag *gesture, double offset_x, double offset_y, gpointer user_data)
+{
+    ReorderDrag *drag = user_data;
+    (void) gesture;
+    (void) offset_x;
+    (void) offset_y;
+    reorder_finish(drag, drag->cancelled);
+}
+
+static gboolean
+on_reorder_key(GtkEventControllerKey *controller,
+               guint keyval,
+               guint keycode,
+               GdkModifierType state,
+               gpointer user_data)
+{
+    ReorderDrag *drag = user_data;
+    (void) controller;
+    (void) keycode;
+    (void) state;
+    if (keyval != GDK_KEY_Escape || !drag->armed || drag->finished) return FALSE;
+    drag->cancelled = TRUE;
+    reorder_finish(drag, TRUE);
+    gtk_gesture_set_state(drag->gesture, GTK_EVENT_SEQUENCE_DENIED);
+    return TRUE;
+}
+
+static void
+reorder_drag_free(gpointer data)
+{
+    ReorderDrag *drag = data;
+    if (drag->scroll_timer != 0) {
+        g_source_remove(drag->scroll_timer);
+        drag->scroll_timer = 0;
+    }
+    g_free(drag->control_id);
+    g_free(drag);
+}
+
+static void
+attach_list_reorder(GtkWidget *list, ActionRuntime *runtime, const char *control_id)
+{
+    ReorderDrag *drag = g_new0(ReorderDrag, 1);
+    GtkGesture *gesture = gtk_gesture_drag_new();
+    GtkEventController *keys = gtk_event_controller_key_new();
+    drag->runtime = runtime;
+    drag->control_id = g_strdup(control_id);
+    drag->list = list;
+    drag->gesture = gesture;
+    drag->last_index = -2;
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(gesture), GDK_BUTTON_PRIMARY);
+    gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(gesture), GTK_PHASE_CAPTURE);
+    g_signal_connect(gesture, "drag-begin", G_CALLBACK(on_reorder_begin), drag);
+    g_signal_connect(gesture, "drag-update", G_CALLBACK(on_reorder_update), drag);
+    g_signal_connect(gesture, "drag-end", G_CALLBACK(on_reorder_end), drag);
+    gtk_widget_add_controller(list, GTK_EVENT_CONTROLLER(gesture));
+    gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(on_reorder_key), drag);
+    gtk_widget_add_controller(list, keys);
+    g_object_set_data_full(G_OBJECT(list), "marino-reorder", drag, reorder_drag_free);
+}
+
+gboolean
+control_renderer_assign_drag_source(GtkWidget *list, int index)
+{
+    ReorderDrag *drag;
+    if (list == NULL || !GTK_IS_LIST_BOX(list)) return FALSE;
+    drag = g_object_get_data(G_OBJECT(list), "marino-reorder");
+    if (drag == NULL) return FALSE;
+    drag->from_index = index;
+    if (drag->armed) control_renderer_set_drag_source(list, index);
     return TRUE;
 }
 
@@ -956,12 +1543,21 @@ control_renderer_contrast_foreground(const char *color)
     return luminance > 179128UL ? "#000000" : "#FFFFFF";
 }
 
+/* The whitespace marks are a full-size overlay on the script text. A
+ * background here covers the glyphs and leaves only the dots. */
+static gboolean
+widget_is_editor_marks(GtkWidget *widget)
+{
+    return gtk_widget_has_css_class(widget, "editor-marks");
+}
+
 void
 control_renderer_style_widget(GtkWidget *widget,
                               const char *background,
                               const char *foreground)
 {
-    if (widget == NULL || (background == NULL && foreground == NULL)) {
+    if (widget == NULL || widget_is_editor_marks(widget) ||
+        (background == NULL && foreground == NULL)) {
         return;
     }
     static guint style_id;
@@ -1229,6 +1825,9 @@ static gboolean
 widget_wants_dark_face(GtkWidget *widget)
 {
     GtkWidget *child;
+    if (g_object_get_data(G_OBJECT(widget), "marino-swatch-hit") != NULL) {
+        return FALSE;
+    }
     if (GTK_IS_BUTTON(widget)) {
         return gtk_widget_get_ancestor(widget, GTK_TYPE_DROP_DOWN) == NULL;
     }
@@ -1276,7 +1875,8 @@ paint_control_fill(GtkWidget *widget, gboolean is_root)
     }
     /* A label or icon inside a button must stay transparent, or it covers
      * the lifted face with the panel color. */
-    if (GTK_IS_LABEL(widget) || GTK_IS_IMAGE(widget)) {
+    if (GTK_IS_LABEL(widget) || GTK_IS_IMAGE(widget) ||
+        g_object_get_data(G_OBJECT(widget), "marino-swatch-hit") != NULL) {
         return FALSE;
     }
     if (gtk_widget_get_ancestor(widget, GTK_TYPE_BUTTON) != NULL ||
@@ -1308,6 +1908,10 @@ style_control_tree(GtkWidget *widget,
             control_renderer_style_widget(child, NULL, foreground);
         }
         return;
+    }
+    if (is_root && foreground != NULL) {
+        g_object_set_data_full(G_OBJECT(widget), "marino-ink",
+                               g_strdup(foreground), g_free);
     }
     control_renderer_style_widget(
         widget,
@@ -1344,6 +1948,7 @@ remove_overlay_class(GtkWidget *widget, const char *class_name, gboolean is_root
 static void
 add_overlay_class(GtkWidget *widget, const char *class_name, gboolean is_root)
 {
+    if (widget_is_editor_marks(widget)) return;
     if (!is_root &&
         g_object_get_data(G_OBJECT(widget), "marino-control-root") != NULL) {
         return;
@@ -1583,6 +2188,14 @@ apply_layout(ResponsiveBox *entry)
         } else if (horizontal && !gtk_widget_get_hexpand(child)) {
             gtk_widget_set_hexpand(child, TRUE);
             g_object_set_data(G_OBJECT(child), "marino-auto-hexpand", GINT_TO_POINTER(1));
+            /* Align from a vertical pass stays on the child. A horizontal
+             * row still gives that child the full column. */
+            if (gtk_widget_get_halign(child) != GTK_ALIGN_CENTER) {
+                gtk_widget_set_halign(child, GTK_ALIGN_FILL);
+            }
+        } else if (horizontal &&
+                   gtk_widget_get_halign(child) != GTK_ALIGN_CENTER) {
+            gtk_widget_set_halign(child, GTK_ALIGN_FILL);
         } else if (!horizontal && automatic) {
             gtk_widget_set_hexpand(child, FALSE);
             g_object_set_data(G_OBJECT(child), "marino-auto-hexpand", NULL);
@@ -1594,8 +2207,11 @@ apply_layout(ResponsiveBox *entry)
             gtk_widget_set_valign(child,
                 horizontal && !fill_height ? cross : GTK_ALIGN_FILL);
         }
+        /* A child that fills leftover height also fills the column width.
+         * Start alignment would shrink it to its content. */
         if (!horizontal && align_set &&
             !gtk_widget_get_hexpand(child) &&
+            !widget_fills_height(child) &&
             !G_TYPE_CHECK_INSTANCE_TYPE(child, percent_width_get_type()) &&
             gtk_widget_get_halign(child) != GTK_ALIGN_CENTER) {
             gtk_widget_set_halign(child, cross);
@@ -1731,6 +2347,38 @@ ensure_flex_button_css(GtkWidget *widget)
         provider,
         "button.marino-flex-button, button.marino-flex-button label {"
         " min-width: 0; min-height: 0; padding: 0; }");
+    gtk_style_context_add_provider_for_display(
+        gtk_widget_get_display(widget),
+        GTK_STYLE_PROVIDER(provider),
+        GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    g_object_unref(provider);
+}
+
+/* The swatch keeps its own fill and border. This button is only the hit target. */
+static void
+ensure_swatch_hit_css(GtkWidget *widget)
+{
+    static gboolean loaded = FALSE;
+    GtkCssProvider *provider;
+    if (loaded || widget == NULL || gtk_widget_get_display(widget) == NULL) {
+        return;
+    }
+    loaded = TRUE;
+    provider = gtk_css_provider_new();
+    gtk_css_provider_load_from_string(
+        provider,
+        "button.marino-swatch-hit,"
+        "button.marino-swatch-hit:hover,"
+        "button.marino-swatch-hit:active {"
+        " background-color: transparent;"
+        " background-image: none;"
+        " border: none;"
+        " box-shadow: none;"
+        " padding: 0;"
+        " min-width: 0;"
+        " min-height: 0;"
+        " margin: 0;"
+        " border-radius: 0; }");
     gtk_style_context_add_provider_for_display(
         gtk_widget_get_display(widget),
         GTK_STYLE_PROVIDER(provider),
@@ -2064,6 +2712,209 @@ move_widget_margin(GtkWidget *from, GtkWidget *to)
     gtk_widget_set_margin_end(from, 0);
 }
 
+/* A matchField control is a square as tall as the other controls in its row,
+ * so a swatch or icon well lines up with the text field beside it. */
+typedef struct {
+    GWeakRef widget;
+    GtkWidget *parent;
+} MatchFieldLink;
+
+static void match_field_parent_gone(gpointer data, GObject *parent);
+
+static void
+match_field_link_free(gpointer data)
+{
+    MatchFieldLink *link = data;
+    if (link->parent != NULL) {
+        g_object_weak_unref(G_OBJECT(link->parent), match_field_parent_gone, link);
+        g_signal_handlers_disconnect_by_data(link->parent, link);
+    }
+    g_weak_ref_clear(&link->widget);
+    g_free(link);
+}
+
+static void
+match_field_parent_gone(gpointer data, GObject *parent)
+{
+    MatchFieldLink *link = data;
+    (void) parent;
+    link->parent = NULL;
+}
+
+static int
+match_field_target(GtkWidget *widget)
+{
+    GtkWidget *parent = gtk_widget_get_parent(widget);
+    int best = 0;
+    if (parent == NULL) {
+        return 0;
+    }
+    for (GtkWidget *child = gtk_widget_get_first_child(parent);
+         child != NULL; child = gtk_widget_get_next_sibling(child)) {
+        int height;
+        int minimum = 0;
+        int natural = 0;
+        if (child == widget || !gtk_widget_get_visible(child)) {
+            continue;
+        }
+        if (g_object_get_data(G_OBJECT(child), "marino-match-field") != NULL) {
+            continue;
+        }
+        /* Natural height is the field's own size. The allocated height can be
+         * the whole row, and copying that would make the square grow the row. */
+        gtk_widget_measure(child, GTK_ORIENTATION_VERTICAL, -1,
+                           &minimum, &natural, NULL, NULL);
+        height = natural > 0 ? natural : minimum;
+        if (height <= 0) {
+            height = gtk_widget_get_height(child);
+        }
+        if (height > best) {
+            best = height;
+        }
+    }
+    return best;
+}
+
+static void
+sync_group_icon(GtkWidget *widget)
+{
+    GtkWidget *image = g_object_get_data(G_OBJECT(widget), "marino-icon-image");
+    int height;
+    int pixel;
+    if (image == NULL || !GTK_IS_IMAGE(image)) {
+        return;
+    }
+    height = gtk_widget_get_height(widget);
+    if (height <= 0) {
+        gtk_widget_get_size_request(widget, NULL, &height);
+    }
+    if (height < 8) {
+        return;
+    }
+    /* Leave the border and a small gap, so the glyph fills the well. */
+    pixel = height - 6;
+    if (pixel < 12) {
+        pixel = height - 2;
+    }
+    if (gtk_image_get_pixel_size(GTK_IMAGE(image)) != pixel) {
+        gtk_image_set_pixel_size(GTK_IMAGE(image), pixel);
+    }
+}
+
+static gboolean match_field_idle(gpointer data);
+
+static void
+queue_match_field(GtkWidget *widget)
+{
+    MatchFieldLink *hook;
+    if (widget == NULL) {
+        return;
+    }
+    if (g_object_get_data(G_OBJECT(widget), "marino-match-field-idle") != NULL) {
+        return;
+    }
+    hook = g_new0(MatchFieldLink, 1);
+    g_weak_ref_init(&hook->widget, widget);
+    g_object_set_data(G_OBJECT(widget), "marino-match-field-idle", hook);
+    g_idle_add_full(G_PRIORITY_DEFAULT, match_field_idle, hook, match_field_link_free);
+}
+
+static gboolean
+match_field_idle(gpointer data)
+{
+    MatchFieldLink *hook = data;
+    GtkWidget *widget = g_weak_ref_get(&hook->widget);
+    int target;
+    int requested_width = 0;
+    int requested_height = 0;
+    if (widget == NULL) {
+        return G_SOURCE_REMOVE;
+    }
+    g_object_set_data(G_OBJECT(widget), "marino-match-field-idle", NULL);
+    target = match_field_target(widget);
+    if (target > 0) {
+        gtk_widget_get_size_request(widget, &requested_width, &requested_height);
+        if (requested_width != target || requested_height != target) {
+            gtk_widget_set_size_request(widget, target, target);
+        }
+    }
+    sync_group_icon(widget);
+    g_object_unref(widget);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+on_match_field_parent_height(GObject *object, GParamSpec *pspec, gpointer user_data)
+{
+    MatchFieldLink *link = user_data;
+    GtkWidget *widget = g_weak_ref_get(&link->widget);
+    (void) object;
+    (void) pspec;
+    if (widget == NULL) {
+        return;
+    }
+    queue_match_field(widget);
+    g_object_unref(widget);
+}
+
+static void
+track_match_field(GtkWidget *widget)
+{
+    GtkWidget *parent = gtk_widget_get_parent(widget);
+    MatchFieldLink *link;
+    if (parent == NULL) {
+        return;
+    }
+    link = g_new0(MatchFieldLink, 1);
+    g_weak_ref_init(&link->widget, widget);
+    link->parent = parent;
+    g_object_weak_ref(G_OBJECT(parent), match_field_parent_gone, link);
+    g_object_set_data_full(G_OBJECT(widget), "marino-match-field-link",
+                           link, match_field_link_free);
+    g_signal_connect(parent, "notify::height",
+                     G_CALLBACK(on_match_field_parent_height), link);
+    queue_match_field(widget);
+}
+
+void
+control_renderer_set_icon(GtkWidget *widget, const char *name)
+{
+    GtkWidget *previous;
+    GtkWidget *image;
+    const char *gtk_name;
+    const char *ink;
+    if (widget == NULL || !GTK_IS_BOX(widget)) {
+        return;
+    }
+    previous = g_object_get_data(G_OBJECT(widget), "marino-icon-image");
+    if (previous != NULL) {
+        g_object_set_data(G_OBJECT(widget), "marino-icon-image", NULL);
+        gtk_widget_unparent(previous);
+    }
+    if (name == NULL || name[0] == '\0') {
+        return;
+    }
+    gtk_name = button_icon_gtk_name(name);
+    if (gtk_name == NULL) {
+        return;
+    }
+    image = gtk_image_new_from_icon_name(gtk_name);
+    gtk_widget_set_halign(image, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(image, GTK_ALIGN_CENTER);
+    gtk_widget_set_hexpand(image, FALSE);
+    gtk_widget_set_vexpand(image, FALSE);
+    ink = g_object_get_data(G_OBJECT(widget), "marino-ink");
+    if (ink != NULL) {
+        control_renderer_style_widget(image, NULL, ink);
+    }
+    g_object_set_data(G_OBJECT(widget), "marino-icon-image", image);
+    gtk_box_append(GTK_BOX(widget), image);
+    sync_group_icon(widget);
+    if (g_object_get_data(G_OBJECT(widget), "marino-match-field") != NULL) {
+        queue_match_field(widget);
+    }
+}
+
 static void
 append_control(GtkWidget *parent,
                GtkWidget *control,
@@ -2073,10 +2924,14 @@ append_control(GtkWidget *parent,
 {
     const char *background = NULL;
     const char *foreground = NULL;
+    gboolean match_field = FALSE;
     gboolean has_width = json_object_has_member(spec, "width");
     gboolean has_height =
         json_object_has_member(spec, "height") &&
         !g_str_equal(json_object_get_string_member(spec, "type"), "scrollPanel");
+    if (json_object_has_member(spec, "matchField")) {
+        ui_read_boolean(spec, "matchField", &match_field);
+    }
     gboolean has_max_width = json_object_has_member(spec, "maxWidth");
     int max_width = 0;
     if (has_max_width) {
@@ -2238,7 +3093,18 @@ append_control(GtkWidget *parent,
         gtk_widget_set_hexpand(aspect_widget, FALSE);
         gtk_widget_set_vexpand(aspect_widget, FALSE);
     }
+    if (match_field) {
+        /* Keep the row from giving this square an equal share of the width. */
+        g_object_set_data(G_OBJECT(child), "marino-match-field", GINT_TO_POINTER(1));
+        g_object_set_data(G_OBJECT(child), "marino-fixed-width", GINT_TO_POINTER(1));
+        gtk_widget_set_hexpand(child, FALSE);
+        gtk_widget_set_halign(child, GTK_ALIGN_START);
+        gtk_widget_set_vexpand(child, FALSE);
+    }
     gtk_box_append(GTK_BOX(parent), child);
+    if (match_field) {
+        track_match_field(child);
+    }
     if (json_object_has_member(spec, "media")) {
         track_responsive_visibility(
             rendered, json_object_get_array_member(spec, "media"));
@@ -2543,6 +3409,184 @@ control_renderer_set_wireframe(GtkWidget *widget, const char *json, const char *
     return TRUE;
 }
 
+typedef struct {
+    GtkWidget *root;
+    GPtrArray *buttons;
+    GPtrArray *pages;
+    int index;
+} TabStrip;
+
+typedef struct {
+    TabStrip *strip;
+    ActionRuntime *runtime;
+    GtkWidget *status;
+    char *control_id;
+    char *title;
+    int index;
+} TabClick;
+
+static void
+tab_strip_free(gpointer data)
+{
+    TabStrip *strip = data;
+    if (strip == NULL) return;
+    g_ptr_array_free(strip->buttons, TRUE);
+    g_ptr_array_free(strip->pages, TRUE);
+    g_free(strip);
+}
+
+static void
+free_tab_click(gpointer user_data, GClosure *closure)
+{
+    TabClick *click = user_data;
+    (void) closure;
+    g_free(click->control_id);
+    g_free(click->title);
+    g_free(click);
+}
+
+static guint
+box_child_count(GtkWidget *box)
+{
+    guint count = 0;
+    for (GtkWidget *child = gtk_widget_get_first_child(box);
+         child != NULL; child = gtk_widget_get_next_sibling(child)) {
+        count++;
+    }
+    return count;
+}
+
+static const char *
+page_title(JsonObject *spec, const char *id)
+{
+    const char *text = NULL;
+    if (json_object_has_member(spec, "title") &&
+        ui_read_string(spec, "title", &text)) {
+        return text;
+    }
+    if (json_object_has_member(spec, "label") &&
+        ui_read_string(spec, "label", &text)) {
+        return text;
+    }
+    if (json_object_has_member(spec, "text") &&
+        ui_read_string(spec, "text", &text)) {
+        return text;
+    }
+    return id;
+}
+
+static void
+ensure_tab_css(GtkWidget *widget)
+{
+    static gboolean loaded = FALSE;
+    GtkCssProvider *provider;
+    if (loaded || widget == NULL || gtk_widget_get_display(widget) == NULL) {
+        return;
+    }
+    loaded = TRUE;
+    provider = gtk_css_provider_new();
+    gtk_css_provider_load_from_string(
+        provider,
+        "button.marino-tab {"
+        " background: none; background-image: none; border: none;"
+        " border-radius: 0; box-shadow: none; padding: 6px 14px;"
+        " min-height: 0; min-width: 0; }"
+        "button.marino-tab-selected {"
+        " background-color: alpha(currentColor, 0.16); font-weight: 700; }"
+        ".marino-tab-strip { border-bottom: 1px solid alpha(currentColor, 0.35); }");
+    gtk_style_context_add_provider_for_display(
+        gtk_widget_get_display(widget),
+        GTK_STYLE_PROVIDER(provider),
+        GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    g_object_unref(provider);
+}
+
+static void
+paint_tab_button(GtkWidget *button, gboolean selected)
+{
+    if (selected) {
+        gtk_widget_add_css_class(button, "marino-tab-selected");
+    } else {
+        gtk_widget_remove_css_class(button, "marino-tab-selected");
+    }
+    gtk_accessible_update_state(
+        GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_STATE_SELECTED, selected, -1);
+}
+
+static gboolean
+tab_body_open(const TabStrip *strip)
+{
+    guint index;
+    for (index = 0; index < strip->pages->len; index++) {
+        if (gtk_widget_get_visible(g_ptr_array_index(strip->pages, index))) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+gboolean
+control_renderer_select_tab(GtkWidget *tabs, int index, gboolean reveal)
+{
+    TabStrip *strip;
+    gboolean open;
+    guint page;
+    if (tabs == NULL) return FALSE;
+    strip = g_object_get_data(G_OBJECT(tabs), "marino-tabs");
+    if (strip == NULL || index < 0 || (guint) index >= strip->pages->len) {
+        return FALSE;
+    }
+    open = reveal || tab_body_open(strip);
+    strip->index = index;
+    for (page = 0; page < strip->pages->len; page++) {
+        paint_tab_button(g_ptr_array_index(strip->buttons, page),
+                         (int) page == index);
+        gtk_widget_set_visible(g_ptr_array_index(strip->pages, page),
+                               open && (int) page == index);
+    }
+    return TRUE;
+}
+
+int
+control_renderer_tab_index(GtkWidget *tabs)
+{
+    TabStrip *strip;
+    if (tabs == NULL) return -1;
+    strip = g_object_get_data(G_OBJECT(tabs), "marino-tabs");
+    return strip == NULL ? -1 : strip->index;
+}
+
+static void
+on_tab_clicked(GtkButton *button, gpointer user_data)
+{
+    TabClick *click = user_data;
+    (void) button;
+    if (action_runtime_is_updating(click->runtime)) return;
+    control_renderer_select_tab(click->strip->root, click->index, TRUE);
+    control_renderer_set_status(click->status, click->title);
+    action_runtime_invoke(click->runtime, click->control_id, "change");
+}
+
+static gboolean
+render_child_list(JsonArray *ids,
+                  JsonObject *controls,
+                  GtkWidget *parent,
+                  GtkWidget *status,
+                  ActionRuntime *runtime)
+{
+    guint index;
+    for (index = 0; index < json_array_get_length(ids); index++) {
+        const char *child_id =
+            json_node_get_string(json_array_get_element(ids, index));
+        JsonNode *child_node = json_object_get_member(controls, child_id);
+        if (!control_renderer_render(child_id, json_node_get_object(child_node),
+                                     controls, parent, status, runtime)) {
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
 gboolean
 control_renderer_render(const char *control_id,
                         JsonObject *spec,
@@ -2620,10 +3664,12 @@ control_renderer_render(const char *control_id,
         return TRUE;
     }
     if (g_str_equal(type, "comboBox")) {
-        const char *label;
+        const char *label = NULL;
         int selected_index;
         JsonArray *items;
-        ui_read_string(spec, "label", &label);
+        if (json_object_has_member(spec, "label")) {
+            ui_read_string(spec, "label", &label);
+        }
         ui_read_integer(spec, "selectedIndex", &selected_index);
         ui_read_array(spec, "options", &items);
         GtkStringList *options = gtk_string_list_new(NULL);
@@ -2637,10 +3683,13 @@ control_renderer_render(const char *control_id,
         control_renderer_ellipsize_combo(combo);
         gtk_widget_set_hexpand(combo, TRUE);
         StatusBinding *binding =
-            new_status_binding(status, label, runtime, control_id, "change");
+            new_status_binding(status, label != NULL ? label : control_id,
+                               runtime, control_id, "change");
         g_signal_connect_data(combo, "notify::selected", G_CALLBACK(on_combo_changed),
                               binding, free_status_binding, 0);
-        append_control(parent, labeled_control(label, combo), spec, control_id, runtime);
+        append_control(parent,
+                       label != NULL ? labeled_control(label, combo) : combo,
+                       spec, control_id, runtime);
         return TRUE;
     }
     if (g_str_equal(type, "textField")) {
@@ -2679,6 +3728,12 @@ control_renderer_render(const char *control_id,
         GtkWidget *field = password ? password_entry_row(entry) : entry;
         if (label != NULL) {
             field = labeled_control(label, field);
+        }
+        if (runtime != NULL) {
+            gboolean plain_keys = FALSE;
+            if (ui_read_boolean(spec, "plainKeys", &plain_keys) && plain_keys) {
+                action_runtime_set_plain_keys(runtime, control_id, TRUE);
+            }
         }
         append_control(parent, field, spec, control_id, runtime);
         return TRUE;
@@ -2750,7 +3805,8 @@ control_renderer_render(const char *control_id,
                 0xD3 * 257, 0x2F * 257, 0x2F * 257));
             gtk_label_set_attributes(GTK_LABEL(error), attrs);
             pango_attr_list_unref(attrs);
-            gtk_box_append(GTK_BOX(column), scroll);
+            gtk_box_append(GTK_BOX(column),
+                           javascript_editor_chrome(text_view, scroll));
             gtk_box_append(GTK_BOX(column), error);
             GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(text_view));
             g_object_set_data(G_OBJECT(buffer), "marino-javascript-error", error);
@@ -2769,6 +3825,12 @@ control_renderer_render(const char *control_id,
         g_signal_connect_data(gtk_text_view_get_buffer(GTK_TEXT_VIEW(text_view)),
                               "changed", G_CALLBACK(on_text_buffer_changed),
                               binding, free_status_binding, 0);
+        if (runtime != NULL) {
+            gboolean plain_keys = FALSE;
+            if (ui_read_boolean(spec, "plainKeys", &plain_keys) && plain_keys) {
+                action_runtime_set_plain_keys(runtime, control_id, TRUE);
+            }
+        }
         append_control(parent, labeled_control(label, field), spec, control_id, runtime);
         return TRUE;
     }
@@ -2876,6 +3938,18 @@ control_renderer_render(const char *control_id,
         /* A click on the selected row emits row-activated and not row-selected. */
         g_signal_connect_data(list, "row-activated", G_CALLBACK(on_list_selected),
                               binding, NULL, 0);
+        if (json_object_has_member(spec, "contextMenu")) {
+            JsonArray *context_items = NULL;
+            if (ui_read_array(spec, "contextMenu", &context_items) && context_items != NULL) {
+                attach_list_context_menu(list, context_items, status, runtime, control_id);
+            }
+        }
+        if (json_object_has_member(spec, "actions")) {
+            JsonObject *actions = json_object_get_object_member(spec, "actions");
+            if (actions != NULL && json_object_has_member(actions, "reorder")) {
+                attach_list_reorder(list, runtime, control_id);
+            }
+        }
         append_control(parent, labeled_control(label, scroll), spec, control_id, runtime);
         return TRUE;
     }
@@ -2919,6 +3993,90 @@ control_renderer_render(const char *control_id,
         append_control(parent, box, spec, control_id, runtime);
         return TRUE;
     }
+    if (g_str_equal(type, "tabs")) {
+        JsonArray *children;
+        JsonArray *leading = NULL;
+        int selected = 0;
+        guint index;
+        TabStrip *strip;
+        GtkWidget *root;
+        GtkWidget *header;
+        GtkWidget *strip_box;
+        GtkWidget *pages;
+        ui_read_array(spec, "children", &children);
+        ui_read_integer(spec, "selectedIndex", &selected);
+        if (json_object_has_member(spec, "leading")) {
+            ui_read_array(spec, "leading", &leading);
+        }
+        ensure_tab_css(parent);
+        root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+        gtk_widget_set_hexpand(root, TRUE);
+        gtk_widget_set_halign(root, GTK_ALIGN_FILL);
+        header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        gtk_widget_set_halign(header, GTK_ALIGN_START);
+        strip_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+        gtk_widget_add_css_class(strip_box, "marino-tab-strip");
+        pages = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+        gtk_widget_set_hexpand(pages, TRUE);
+        gtk_widget_set_halign(pages, GTK_ALIGN_FILL);
+        gtk_box_append(GTK_BOX(root), header);
+        gtk_box_append(GTK_BOX(root), pages);
+        strip = g_new0(TabStrip, 1);
+        strip->root = root;
+        strip->buttons = g_ptr_array_new();
+        strip->pages = g_ptr_array_new();
+        strip->index = selected;
+        g_object_set_data_full(G_OBJECT(root), "marino-tabs", strip, tab_strip_free);
+        if (leading != NULL &&
+            !render_child_list(leading, controls, header, status, runtime)) {
+            return FALSE;
+        }
+        gtk_box_append(GTK_BOX(header), strip_box);
+        for (index = 0; index < json_array_get_length(children); index++) {
+            const char *child_id =
+                json_node_get_string(json_array_get_element(children, index));
+            JsonObject *child_spec =
+                json_object_get_object_member(controls, child_id);
+            const char *title = page_title(child_spec, child_id);
+            guint before = box_child_count(pages);
+            GtkWidget *page;
+            GtkWidget *button;
+            TabClick *click;
+            if (!control_renderer_render(child_id, child_spec, controls, pages,
+                                         status, runtime)) {
+                return FALSE;
+            }
+            /* A dialog is not placed in the layout, so keep a stand-in page
+             * and the tab indexes stay aligned. */
+            page = box_child_count(pages) == before
+                ? NULL : gtk_widget_get_last_child(pages);
+            if (page == NULL) {
+                page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+                gtk_box_append(GTK_BOX(pages), page);
+            }
+            button = gtk_button_new_with_label(title);
+            gtk_widget_add_css_class(button, "marino-tab");
+            gtk_widget_set_halign(button, GTK_ALIGN_START);
+            gtk_accessible_update_property(
+                GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_PROPERTY_LABEL, title, -1);
+            control_renderer_use_pointing_hand(button);
+            click = g_new0(TabClick, 1);
+            click->strip = strip;
+            click->runtime = runtime;
+            click->status = status;
+            click->control_id = g_strdup(control_id);
+            click->title = g_strdup(title);
+            click->index = (int) index;
+            g_signal_connect_data(button, "clicked", G_CALLBACK(on_tab_clicked),
+                                  click, free_tab_click, 0);
+            gtk_box_append(GTK_BOX(strip_box), button);
+            g_ptr_array_add(strip->buttons, button);
+            g_ptr_array_add(strip->pages, page);
+        }
+        control_renderer_select_tab(root, selected, TRUE);
+        append_control(parent, root, spec, control_id, runtime);
+        return TRUE;
+    }
     if (g_str_equal(type, "group")) {
         JsonArray *children;
         ui_read_array(spec, "children", &children);
@@ -2949,6 +4107,30 @@ control_renderer_render(const char *control_id,
         if (json_object_has_member(spec, "layout")) {
             control_renderer_track_layout(
                 box, json_object_get_object_member(spec, "layout"));
+        }
+        if (json_object_has_member(spec, "actions") &&
+            json_object_has_member(
+                json_object_get_object_member(spec, "actions"), "click")) {
+            GroupClick *click = g_new0(GroupClick, 1);
+            GtkWidget *hit = gtk_button_new();
+            click->runtime = runtime;
+            click->control_id = g_strdup(control_id);
+            g_object_set_data(G_OBJECT(hit), "marino-swatch-hit", GINT_TO_POINTER(1));
+            gtk_widget_add_css_class(hit, "marino-flex-button");
+            gtk_widget_add_css_class(hit, "marino-swatch-hit");
+            ensure_flex_button_css(hit);
+            ensure_swatch_hit_css(hit);
+            gtk_widget_set_hexpand(hit, TRUE);
+            gtk_widget_set_vexpand(hit, TRUE);
+            gtk_widget_set_halign(hit, GTK_ALIGN_FILL);
+            gtk_widget_set_valign(hit, GTK_ALIGN_FILL);
+            gtk_accessible_update_property(
+                GTK_ACCESSIBLE(hit), GTK_ACCESSIBLE_PROPERTY_LABEL, "Choose color", -1);
+            g_signal_connect_data(hit, "clicked", G_CALLBACK(on_group_clicked),
+                                  click, free_group_click, 0);
+            control_renderer_use_pointing_hand(hit);
+            gtk_widget_set_cursor_from_name(box, "pointer");
+            gtk_box_append(GTK_BOX(box), hit);
         }
         append_control(parent, box, spec, control_id, runtime);
         return TRUE;

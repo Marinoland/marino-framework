@@ -1,6 +1,9 @@
 package org.marino.starter
 
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.text.Editable
 import android.text.Spannable
 import android.text.style.ForegroundColorSpan
@@ -73,22 +76,30 @@ internal object JavaScriptHighlight {
         return message
     }
 
-    fun apply(edit: EditText, text: Editable, issue: SyntaxIssue? = null) {
+    fun apply(
+        edit: EditText,
+        text: Editable,
+        issue: SyntaxIssue? = null,
+        colorTokens: Boolean = true
+    ) {
         val dark = luminance(edit.currentTextColor) > 0.6
         for (span in text.getSpans(0, text.length, ColorSpan::class.java)) {
             text.removeSpan(span)
         }
-        for (token in tokenize(text.toString())) {
-            text.setSpan(
-                ColorSpan(tokenColor(token.kind, dark)),
-                token.start,
-                token.end,
-                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
-            )
+        if (colorTokens) {
+            for (token in tokenize(text.toString())) {
+                text.setSpan(
+                    ColorSpan(tokenColor(token.kind, dark)),
+                    token.start,
+                    token.end,
+                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
         }
         for (span in text.getSpans(0, text.length, ErrorSpan::class.java)) {
             text.removeSpan(span)
         }
+        if (!colorTokens) return
         val range = if (issue == null) null else errorRange(text.toString(), issue.line, issue.column)
         if (range != null) {
             text.setSpan(
@@ -670,6 +681,189 @@ internal object JavaScriptHighlight {
 }
 
 internal class JavascriptEditor(context: android.content.Context) : EditText(context) {
+    var highlightLanguage: String = "javascript"
+        set(value) {
+            field = value
+            refreshHighlight?.invoke()
+        }
+    var refreshHighlight: (() -> Unit)? = null
+
+    private var gutterPx = 0
+    private var baseLeft = -1
+    private var baseTop = 0
+    private var baseRight = 0
+    private var baseBottom = 0
+    private var adjusting = false
+    private val numberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.RIGHT
+    }
+    private val markPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    override fun setPadding(left: Int, top: Int, right: Int, bottom: Int) {
+        if (adjusting) {
+            super.setPadding(left, top, right, bottom)
+            return
+        }
+        baseLeft = left
+        baseTop = top
+        baseRight = right
+        baseBottom = bottom
+        applyPad()
+    }
+
+    private fun applyPad() {
+        if (baseLeft < 0) return
+        adjusting = true
+        try {
+            super.setPadding(baseLeft + gutterPx, baseTop, baseRight, baseBottom)
+        } finally {
+            adjusting = false
+        }
+    }
+
+    override fun onTextChanged(
+        value: CharSequence,
+        start: Int,
+        lengthBefore: Int,
+        lengthAfter: Int
+    ) {
+        super.onTextChanged(value, start, lengthBefore, lengthAfter)
+        updateGutter()
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        updateGutter()
+    }
+
+    private fun updateGutter() {
+        val value = text
+        var lines = 1
+        if (value != null) {
+            var index = 0
+            while (index < value.length) {
+                if (value[index] == '\n') lines++
+                index++
+            }
+        }
+        var digits = 1
+        var probe = lines
+        while (probe >= 10) {
+            digits++
+            probe /= 10
+        }
+        if (digits < 2) digits = 2
+        numberPaint.textSize = textSize
+        numberPaint.typeface = Typeface.MONOSPACE
+        val density = resources.displayMetrics.density
+        val width = (digits * numberPaint.measureText("0") + density * 8f).toInt()
+        if (width == gutterPx) return
+        gutterPx = width
+        applyPad()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val contentLayout = layout ?: return
+        if (contentLayout.lineCount <= 0) return
+        val value = text?.toString() ?: ""
+        val density = resources.displayMetrics.density
+        val ink = currentTextColor
+        val red = Color.red(ink)
+        val green = Color.green(ink)
+        val blue = Color.blue(ink)
+        numberPaint.color = Color.argb(150, red, green, blue)
+        numberPaint.textSize = textSize
+        numberPaint.typeface = typeface ?: Typeface.MONOSPACE
+        markPaint.color = Color.argb(120, red, green, blue)
+        markPaint.strokeWidth = density
+        val scrolled = scrollY
+        val visibleBottom = scrolled + (height - paddingTop - paddingBottom).coerceAtLeast(0)
+        var first = contentLayout.getLineForVertical(scrolled)
+        var last = contentLayout.getLineForVertical(visibleBottom)
+        if (first < 0) first = 0
+        if (last >= contentLayout.lineCount) last = contentLayout.lineCount - 1
+        if (last < first) last = first
+        if (gutterPx > 0) {
+            canvas.save()
+            canvas.clipRect(0f, 0f, gutterPx.toFloat(), height.toFloat())
+            var offset = 0
+            var logical = 1
+            while (offset <= value.length) {
+                val visual = contentLayout.getLineForOffset(offset.coerceAtMost(value.length))
+                if (visual > last) break
+                if (visual >= first) {
+                    val baseline = paddingTop + contentLayout.getLineBaseline(visual) - scrolled
+                    canvas.drawText(
+                        logical.toString(),
+                        gutterPx - 4f * density,
+                        baseline.toFloat(),
+                        numberPaint
+                    )
+                }
+                val next = if (offset >= value.length) -1 else value.indexOf('\n', offset)
+                if (next < 0) break
+                offset = next + 1
+                logical++
+            }
+            canvas.restore()
+        }
+        canvas.save()
+        canvas.clipRect(paddingLeft.toFloat(), 0f, width.toFloat(), height.toFloat())
+        var line = first
+        while (line <= last) {
+            val lineStart = contentLayout.getLineStart(line)
+            var lineEnd = contentLayout.getLineEnd(line)
+            if (lineEnd > value.length) lineEnd = value.length
+            var index = lineStart
+            while (index < lineEnd) {
+                val character = value[index]
+                if (character == ' ' || character == '\t') {
+                    val leftEdge = paddingLeft + contentLayout.getPrimaryHorizontal(index) - scrollX
+                    val mid = paddingTop +
+                        (contentLayout.getLineTop(line) + contentLayout.getLineBottom(line)) / 2f -
+                        scrolled
+                    val nextOffset = index + 1
+                    val rightEdge = if (
+                        nextOffset <= value.length &&
+                        contentLayout.getLineForOffset(nextOffset) == line
+                    ) {
+                        paddingLeft + contentLayout.getPrimaryHorizontal(nextOffset) - scrollX
+                    } else {
+                        paddingLeft + contentLayout.getLineRight(line) - scrollX
+                    }
+                    if (character == ' ') {
+                        markPaint.style = Paint.Style.FILL
+                        canvas.drawCircle(
+                            (leftEdge + rightEdge) / 2f,
+                            mid,
+                            density * 1.15f,
+                            markPaint
+                        )
+                    } else {
+                        val mark = minOf(
+                            maxOf(rightEdge - leftEdge - density * 2f, density * 3f),
+                            density * 10f
+                        )
+                        val ax = leftEdge + density
+                        markPaint.style = Paint.Style.STROKE
+                        markPaint.strokeCap = Paint.Cap.ROUND
+                        canvas.drawLine(ax, mid, ax + mark, mid, markPaint)
+                        canvas.drawLine(
+                            ax + mark - density * 3f, mid - density * 3f, ax + mark, mid, markPaint
+                        )
+                        canvas.drawLine(
+                            ax + mark - density * 3f, mid + density * 3f, ax + mark, mid, markPaint
+                        )
+                    }
+                }
+                index++
+            }
+            line++
+        }
+        canvas.restore()
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyListener != null && JavaScriptHighlight.handleKey(this, keyCode, event)) {
             return true
