@@ -203,13 +203,17 @@ internal static class JavaScriptHighlight
     {
         public string Language = "javascript";
         public Label? Message;
+        public List<Token> Tokens = new();
+        public bool TokensValid;
     }
 
     private static readonly ConditionalWeakTable<RichTextBox, HighlightMode> Modes = new();
 
     internal static void Attach(RichTextBox box, Label message)
     {
-        Modes.GetOrCreateValue(box).Message = message;
+        HighlightMode mode = Modes.GetOrCreateValue(box);
+        mode.Message = message;
+        box.TextChanged += (_, _) => mode.TokensValid = false;
     }
 
     internal static bool UsesJavaScript(RichTextBox box) =>
@@ -240,6 +244,7 @@ internal static class JavaScriptHighlight
         {
             mark.Depth++;
             string text = box.Text ?? "";
+            List<Token>? tokens = colorTokens ? CachedTokens(box, text) : null;
             (int start, int end) = VisibleSpan(box, text);
             int caret = box.SelectionStart;
             int selection = box.SelectionLength;
@@ -252,11 +257,20 @@ internal static class JavaScriptHighlight
                 box.Select(start, end - start);
                 box.SelectionColor = plain;
             }
-            if (colorTokens)
+            if (tokens != null)
             {
-                foreach (Token token in Tokenize(text))
+                int low = 0;
+                int high = tokens.Count;
+                while (low < high)
                 {
-                    if (token.End <= start || token.Start >= end) continue;
+                    int middle = low + (high - low) / 2;
+                    if (tokens[middle].End <= start) low = middle + 1;
+                    else high = middle;
+                }
+                for (int index = low; index < tokens.Count; index++)
+                {
+                    Token token = tokens[index];
+                    if (token.Start >= end) break;
                     int from = Math.Max(token.Start, start);
                     int to = Math.Min(token.End, end);
                     if (to <= from) continue;
@@ -264,6 +278,7 @@ internal static class JavaScriptHighlight
                     box.SelectionColor = TokenColor(token.Kind, dark);
                 }
             }
+
             ClearUnderline(box, text, mark);
             (int Start, int Length)? range = issue is SyntaxIssue found
                 ? ErrorRange(text, found)
@@ -286,6 +301,17 @@ internal static class JavaScriptHighlight
             SendMessage(box.Handle, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
             box.Invalidate();
         }
+    }
+
+    private static List<Token> CachedTokens(RichTextBox box, string text)
+    {
+        HighlightMode mode = Modes.GetOrCreateValue(box);
+        if (!mode.TokensValid)
+        {
+            mode.Tokens = Tokenize(text);
+            mode.TokensValid = true;
+        }
+        return mode.Tokens;
     }
 
     // RichTextBox keeps character formatting attached to the characters, so an
@@ -954,14 +980,11 @@ internal sealed class CodeTextBox : RichTextBox
 {
     private const int WM_PAINT = 0x000F;
 
-    internal EditorGutter? Gutter { get; set; }
-
     protected override void WndProc(ref Message m)
     {
         base.WndProc(ref m);
         if (m.Msg != WM_PAINT || IsDisposed || !IsHandleCreated) return;
         PaintWhitespace();
-        if (Gutter != null && !Gutter.IsDisposed) Gutter.Invalidate();
     }
 
     private void PaintWhitespace()
@@ -1080,9 +1103,9 @@ internal sealed class EditorGutter : Control
         int end = text.IndexOf('\n', last);
         if (end < 0) end = text.Length;
         int line = 1;
-        for (int index = 0; index < start; index++)
+        for (int position = 0; position < start; position++)
         {
-            if (text[index] == '\n') line++;
+            if (text[position] == '\n') line++;
         }
         Point boxOrigin = box.PointToScreen(Point.Empty);
         Point origin = PointToScreen(Point.Empty);

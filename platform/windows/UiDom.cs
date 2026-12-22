@@ -33,6 +33,7 @@ public sealed class UiDom
     private readonly Dictionary<string, List<ToolStripMenuItem>> menuCommands =
         new(StringComparer.Ordinal);
     private readonly Dictionary<string, Form> dialogs = new(StringComparer.Ordinal);
+    private readonly HashSet<Form> pendingDialogs = new();
     private Func<string, Control>? renderControl;
     internal Form? DialogOwner { get; set; }
 
@@ -519,15 +520,33 @@ public sealed class UiDom
         {
             if (visible)
             {
-                if (!dialog.Visible)
+                if (!dialog.Visible && pendingDialogs.Add(dialog))
                 {
-                    if (DialogOwner != null) dialog.ShowDialog(DialogOwner);
-                    else dialog.ShowDialog();
+                    void ShowDialog()
+                    {
+                        if (!pendingDialogs.Remove(dialog) ||
+                            dialog.IsDisposed ||
+                            dialog.Visible)
+                        {
+                            return;
+                        }
+                        dialog.DialogResult = DialogResult.None;
+                        if (DialogOwner != null) dialog.ShowDialog(DialogOwner);
+                        else dialog.ShowDialog();
+                    }
+                    Control dispatcher = DialogOwner ?? dialog;
+                    _ = dispatcher.Handle;
+                    dispatcher.BeginInvoke((Action)ShowDialog);
                 }
             }
-            else if (dialog.Visible)
+            else
             {
-                dialog.Hide();
+                pendingDialogs.Remove(dialog);
+                if (dialog.Visible)
+                {
+                    dialog.DialogResult = DialogResult.Cancel;
+                    dialog.Hide();
+                }
             }
             return;
         }
@@ -718,17 +737,34 @@ public sealed class UiDom
         }
         editor.HideSelection = false;
         editor.Focus();
-        editor.Select(from, 0);
-        editor.ScrollToCaret();
+        Point target = editor.GetPositionFromCharIndex(from);
+        bool targetVisible = target.Y >= 0 &&
+            target.Y + editor.Font.Height <= editor.ClientSize.Height;
         ScrollPoint scroll = new();
         if (editor.IsHandleCreated)
         {
             SendMessagePoint(editor.Handle, EM_GETSCROLLPOS, IntPtr.Zero, ref scroll);
         }
-        editor.Select(from, to - from);
-        if (editor.IsHandleCreated)
+        if (editor.IsHandleCreated) SendMessage(editor.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+        try
         {
-            SendMessagePoint(editor.Handle, EM_SETSCROLLPOS, IntPtr.Zero, ref scroll);
+            editor.Select(from, to - from);
+            if (editor.IsHandleCreated && targetVisible)
+            {
+                SendMessagePoint(editor.Handle, EM_SETSCROLLPOS, IntPtr.Zero, ref scroll);
+            }
+            else
+            {
+                editor.ScrollToCaret();
+            }
+        }
+        finally
+        {
+            if (editor.IsHandleCreated)
+            {
+                SendMessage(editor.Handle, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
+                editor.Invalidate();
+            }
         }
     }
 
@@ -1010,18 +1046,34 @@ public sealed class UiDom
             {
                 throw new InvalidDataException($"Control '{id}' does not expose options.");
             }
-            list.Items.Clear();
-            list.Items.AddRange(options);
-            list.SelectedIndex = index;
+            list.BeginUpdate();
+            try
+            {
+                list.Items.Clear();
+                list.Items.AddRange(options);
+                list.SelectedIndex = index;
+            }
+            finally
+            {
+                list.EndUpdate();
+            }
             return;
         }
         if (Find<ComboBox>(control) is not ComboBox combo)
         {
             throw new InvalidDataException($"Control '{id}' does not expose options.");
         }
-        combo.Items.Clear();
-        combo.Items.AddRange(options);
-        combo.SelectedIndex = index;
+        combo.BeginUpdate();
+        try
+        {
+            combo.Items.Clear();
+            combo.Items.AddRange(options);
+            combo.SelectedIndex = index;
+        }
+        finally
+        {
+            combo.EndUpdate();
+        }
     }
 
     public string focused()

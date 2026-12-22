@@ -676,7 +676,7 @@ internal sealed class ControlRenderer
                 bool isPassword = UiDefinition.OptionalBoolean(spec, "password");
                 var textBox = new TextBox
                 {
-                    Text = UiDefinition.GetString(spec, "value"),
+                    Text = UiDefinition.GetString(spec, "value", allowEmpty: true),
                     PlaceholderText = UiDefinition.OptionalString(spec, "placeholder"),
                     UseSystemPasswordChar = isPassword,
                     Width = width - 8
@@ -771,7 +771,6 @@ internal sealed class ControlRenderer
                     };
                     row.Controls.Add(box);
                     row.Controls.Add(gutter);
-                    box.Gutter = gutter;
                     box.KeyDown += (_, args) =>
                     {
                         if (JavaScriptHighlight.HandleKeyDown(box, args))
@@ -1312,6 +1311,7 @@ internal sealed class ControlRenderer
             if (args.CloseReason == CloseReason.UserClosing)
             {
                 args.Cancel = true;
+                dialog.DialogResult = DialogResult.Cancel;
                 dialog.Hide();
             }
         };
@@ -1355,6 +1355,22 @@ internal sealed class ControlRenderer
     private void Track(Control control, int offset) => widthOffsets[control] = offset;
 
     internal void RegisterGroup(Control group, JsonElement layout) => groups[group] = layout;
+
+    private void SetColumnWidth(Control control, int width)
+    {
+        int targetWidth = Math.Max(1, width);
+        int preferredHeight = Math.Max(
+            1, control.GetPreferredSize(new Size(targetWidth, 0)).Height);
+        bool hasHeight = sizes.TryGetValue(control, out ControlSizeSpec? size) &&
+            size?.Height is not null;
+        control.AutoSize = false;
+        control.Width = targetWidth;
+        if (!hasHeight && !assignedHeights.Contains(control))
+        {
+            control.Height = preferredHeight;
+        }
+        assignedWidths.Add(control);
+    }
 
     // Sizes controls to the available column width and picks each group's
     // direction from its media rules for the current window width.
@@ -1655,9 +1671,10 @@ internal sealed class ControlRenderer
         }
         if (widthOffsets.TryGetValue(control, out int offset))
         {
-            control.Width = maxAllowedWidth.HasValue
+            int requestedWidth = maxAllowedWidth.HasValue
                 ? Math.Min(columnWidth + offset, maxAllowedWidth.Value)
                 : columnWidth + offset;
+            SetColumnWidth(control, requestedWidth);
         }
         if (sizes.TryGetValue(control, out ControlSizeSpec? size))
         {
@@ -1673,6 +1690,14 @@ internal sealed class ControlRenderer
             {
                 control.AutoSize = false;
                 int available = columnHeight > 0 ? columnHeight : windowHeight;
+                if (control.Parent is FlowLayoutPanel parentFlow &&
+                    groups.TryGetValue(parentFlow, out JsonElement parentLayout) &&
+                    UiDefinition.ResolveLayoutType(parentLayout, windowWidth) == "horizontal" &&
+                    parentFlow.ClientSize.Height > 0)
+                {
+                    available = Math.Max(
+                        1, parentFlow.ClientSize.Height - parentFlow.Padding.Vertical);
+                }
                 if (controlHeight.Percent is null)
                 {
                     if (control.Parent?.ClientSize.Height > 0 &&
@@ -1698,6 +1723,17 @@ internal sealed class ControlRenderer
                 control.Margin = new Padding(
                     left + extra, size.Margin.Top, right + extra, size.Margin.Bottom);
             }
+        }
+        bool centered = sizes.TryGetValue(control, out ControlSizeSpec? widthSize) &&
+            widthSize?.Center == true;
+        if (control.Dock != DockStyle.Fill &&
+            !centered &&
+            !assignedWidths.Contains(control) &&
+            !widthOffsets.ContainsKey(control) &&
+            !maxWidths.ContainsKey(control) &&
+            !wrappingLabels.Contains(control))
+        {
+            SetColumnWidth(control, columnWidth - control.Margin.Horizontal);
         }
         bool ownPercentHeight = sizes.TryGetValue(control, out ControlSizeSpec? sized) &&
             sized?.Height?.Percent is not null;
@@ -1799,11 +1835,10 @@ internal sealed class ControlRenderer
                             {
                                 contentWidth = flexibleShare;
                             }
-                            if (child is FlowLayoutPanel && !explicitWidths.ContainsKey(child))
+                            if (!explicitWidths.ContainsKey(child) &&
+                                !wrappingLabels.Contains(child))
                             {
-                                child.AutoSize = false;
-                                child.Width = Math.Max(1, contentWidth);
-                                assignedWidths.Add(child);
+                                SetColumnWidth(child, contentWidth);
                             }
                             ApplyColumnWidth(
                                 child,
@@ -1847,6 +1882,11 @@ internal sealed class ControlRenderer
                         {
                             childColumnWidth = flexibleWidth +
                                 (fixedWidthChildren.Length > 0 ? child.Margin.Horizontal : 0);
+                        }
+                        if (child.Visible && !wrappingLabels.Contains(child))
+                        {
+                            SetColumnWidth(
+                                child, childColumnWidth - child.Margin.Horizontal);
                         }
                         ApplyColumnWidth(
                             child, childColumnWidth, childHeight, windowWidth, windowHeight);
