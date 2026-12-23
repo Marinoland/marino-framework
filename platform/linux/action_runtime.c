@@ -65,9 +65,11 @@ struct _ActionRuntime {
     GPtrArray *ready_handlers;
     GPtrArray *key_handlers;
     GHashTable *mutated_text;
+    GHashTable *pending_visibility;
     gboolean keys_attached;
     gboolean ready_notified;
     gboolean invoking;
+    int layout_suspended;
     int updating;
     GtkWidget *busy_cover;
     GtkWidget *busy_label;
@@ -760,6 +762,13 @@ static JSStaticFunction sound_functions[] = {
 };
 #endif
 
+static JSValueRef dom_set_visible(JSContextRef, JSObjectRef, JSObjectRef, size_t,
+                                  const JSValueRef[], JSValueRef *);
+static JSValueRef dom_suspend_layout(JSContextRef, JSObjectRef, JSObjectRef, size_t,
+                                     const JSValueRef[], JSValueRef *);
+static JSValueRef dom_resume_layout(JSContextRef, JSObjectRef, JSObjectRef, size_t,
+                                    const JSValueRef[], JSValueRef *);
+
 static JSStaticFunction dom_functions[] = {
     { "getText", dom_get_text, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "setText", dom_set_text, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
@@ -769,6 +778,8 @@ static JSStaticFunction dom_functions[] = {
     { "setBackground", dom_set_background, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "setForeground", dom_set_foreground, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "setVisible", dom_set_visible, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "suspendLayout", dom_suspend_layout, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "resumeLayout", dom_resume_layout, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "getValue", dom_get_value, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "setValue", dom_set_value, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "reviseText", dom_revise_text, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
@@ -2289,16 +2300,85 @@ dom_set_visible(JSContextRef context,
         g_free(id);
         return JSValueMakeUndefined(context);
     }
+    gboolean visible = JSValueToBoolean(context, arguments[1]);
+    if (runtime->layout_suspended > 0) {
+        g_hash_table_replace(runtime->pending_visibility, g_strdup(id),
+                             GINT_TO_POINTER(visible ? 1 : 2));
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
     if (GTK_IS_WINDOW(widget)) {
-        if (JSValueToBoolean(context, arguments[1])) {
+        if (visible) {
             gtk_window_present(GTK_WINDOW(widget));
         } else {
             gtk_widget_set_visible(widget, FALSE);
         }
     } else {
-        gtk_widget_set_visible(widget, JSValueToBoolean(context, arguments[1]));
+        gtk_widget_set_visible(widget, visible);
     }
     g_free(id);
+    return JSValueMakeUndefined(context);
+}
+
+static JSValueRef
+dom_suspend_layout(JSContextRef context,
+                   JSObjectRef function,
+                   JSObjectRef this_object,
+                   size_t count,
+                   const JSValueRef arguments[],
+                   JSValueRef *exception)
+{
+    (void) context;
+    (void) function;
+    (void) count;
+    (void) arguments;
+    (void) exception;
+    ActionRuntime *runtime = JSObjectGetPrivate(this_object);
+    runtime->layout_suspended++;
+    return JSValueMakeUndefined(context);
+}
+
+static JSValueRef
+dom_resume_layout(JSContextRef context,
+                  JSObjectRef function,
+                  JSObjectRef this_object,
+                  size_t count,
+                  const JSValueRef arguments[],
+                  JSValueRef *exception)
+{
+    (void) function;
+    (void) count;
+    (void) arguments;
+    ActionRuntime *runtime = JSObjectGetPrivate(this_object);
+    if (runtime->layout_suspended == 0) {
+        set_exception(context, exception,
+                      "resumeLayout requires a matching suspendLayout.");
+        return JSValueMakeUndefined(context);
+    }
+    if (--runtime->layout_suspended > 0) return JSValueMakeUndefined(context);
+
+    gboolean had_visibility_changes =
+        g_hash_table_size(runtime->pending_visibility) > 0;
+    GHashTableIter iter;
+    gpointer key;
+    gpointer value;
+    g_hash_table_iter_init(&iter, runtime->pending_visibility);
+    while (g_hash_table_iter_next(&iter, &key, &value)) {
+        GtkWidget *widget = get_element(runtime, key);
+        if (widget == NULL) continue;
+        gboolean visible = GPOINTER_TO_INT(value) == 1;
+        if (GTK_IS_WINDOW(widget)) {
+            if (visible) gtk_window_present(GTK_WINDOW(widget));
+            else gtk_widget_set_visible(widget, FALSE);
+        } else {
+            gtk_widget_set_visible(widget, visible);
+        }
+    }
+    g_hash_table_remove_all(runtime->pending_visibility);
+    if (had_visibility_changes && runtime->window != NULL) {
+        gtk_widget_queue_resize(GTK_WIDGET(runtime->window));
+        gtk_widget_queue_draw(GTK_WIDGET(runtime->window));
+    }
     return JSValueMakeUndefined(context);
 }
 
@@ -3969,6 +4049,8 @@ action_runtime_new(JsonObject *controls,
     runtime->ready_handlers = g_ptr_array_new();
     runtime->key_handlers = g_ptr_array_new();
     runtime->mutated_text = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    runtime->pending_visibility = g_hash_table_new_full(
+        g_str_hash, g_str_equal, g_free, NULL);
     runtime->plain_keys = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     runtime->intervals = g_hash_table_new(g_direct_hash, g_direct_equal);
     runtime->next_interval = 1;
@@ -4748,6 +4830,9 @@ action_runtime_free(gpointer data)
     }
     if (runtime->mutated_text != NULL) {
         g_hash_table_unref(runtime->mutated_text);
+    }
+    if (runtime->pending_visibility != NULL) {
+        g_hash_table_unref(runtime->pending_visibility);
     }
     if (runtime->menu_groups != NULL) {
         g_hash_table_unref(runtime->menu_groups);

@@ -1027,7 +1027,7 @@ internal sealed class CodeTextBox : RichTextBox
         IntPtr hdc = BeginPaint(Handle, out PaintStruct paint);
         try
         {
-            if (hdc == IntPtr.Zero) return;
+            if (hdc == IntPtr.Zero || ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
             SendPrintClient(
                 Handle,
                 WM_PRINTCLIENT,

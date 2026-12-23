@@ -124,6 +124,7 @@ internal static class Program
                     }
                 }
                 centeredLayout.SizeChanged += (_, _) => RelayoutCentered();
+                dom.LayoutResumed = RelayoutCentered;
                 RelayoutCentered();
                 if (fullscreenCenter)
                 {
@@ -234,7 +235,10 @@ internal static class Program
                 }
                 void WatchVisibility(Control control)
                 {
-                    control.VisibleChanged += (_, _) => Relayout();
+                    control.VisibleChanged += (_, _) =>
+                    {
+                        if (!dom.IsLayoutSuspended) Relayout();
+                    };
                     control.ControlAdded += (_, eventArgs) =>
                     {
                         if (eventArgs.Control is Control added)
@@ -248,6 +252,7 @@ internal static class Program
                     }
                 }
                 form.ClientSizeChanged += (_, _) => Relayout();
+                dom.LayoutResumed = Relayout;
                 WatchVisibility(controlList);
                 Relayout();
             }

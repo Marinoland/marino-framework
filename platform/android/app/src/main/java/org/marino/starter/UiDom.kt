@@ -39,6 +39,10 @@ class UiDom(
     private val status: TextView?
 ) {
     private val elements = mutableMapOf<String, View>()
+    private val pendingVisibility = linkedMapOf<String, Boolean>()
+    private val pendingCenteredParents = linkedSetOf<LinearLayout>()
+    private var layoutSuspendCount = 0
+    private var applyingVisibilityBatch = false
     private val menuGroups = mutableMapOf<String, MutableList<MenuItem>>()
     private val menuCommands = mutableMapOf<String, MutableList<MenuItem>>()
     private val mutatedText = mutableSetOf<String>()
@@ -497,15 +501,70 @@ class UiDom(
     }
 
     fun setVisible(id: String, visible: Boolean) {
+        if (layoutSuspendCount > 0) {
+            if (!elements.containsKey(id) && renderer?.hasDialog(id) != true) {
+                throw IllegalArgumentException("Unknown or unrendered control id: $id")
+            }
+            pendingVisibility[id] = visible
+            return
+        }
+        applyVisible(id, visible)
+    }
+
+    fun suspendLayout() {
+        if (layoutSuspendCount++ == 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            (activity.window.decorView as? ViewGroup)?.suppressLayout(true)
+        }
+    }
+
+    fun resumeLayout() {
+        if (layoutSuspendCount == 0) {
+            throw IllegalStateException("resumeLayout requires a matching suspendLayout.")
+        }
+        layoutSuspendCount--
+        if (layoutSuspendCount > 0) return
+
+        val hadVisibilityChanges = pendingVisibility.isNotEmpty()
+        applyingVisibilityBatch = true
+        try {
+            for ((id, visible) in pendingVisibility) {
+                applyVisible(id, visible)
+            }
+        } finally {
+            pendingVisibility.clear()
+            applyingVisibilityBatch = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                (activity.window.decorView as? ViewGroup)?.suppressLayout(false)
+            }
+        }
+        for (parent in pendingCenteredParents) {
+            parent.post { renderer?.refreshCenteredChildren(parent) }
+        }
+        pendingCenteredParents.clear()
+        if (hadVisibilityChanges) {
+            renderer?.refitAspect()
+            activity.window.decorView.post {
+                (activity.window.decorView as? ViewGroup)?.let { root ->
+                    root.requestLayout()
+                    root.invalidate()
+                }
+            }
+        }
+    }
+
+    private fun applyVisible(id: String, visible: Boolean) {
         if (renderer?.setDialogVisible(id, visible) == true) return
         val view = element(id)
         val target = if (visible) View.VISIBLE else View.GONE
         if (view.visibility != target) {
             view.visibility = target
-            (view.parent as? LinearLayout)?.let { parent ->
-                parent.post { renderer?.refreshCenteredChildren(parent) }
+            val parent = view.parent as? LinearLayout
+            if (applyingVisibilityBatch) {
+                if (parent != null) pendingCenteredParents.add(parent)
+            } else {
+                parent?.let { it.post { renderer?.refreshCenteredChildren(it) } }
+                renderer?.refitAspect()
             }
-            renderer?.refitAspect()
         }
     }
 

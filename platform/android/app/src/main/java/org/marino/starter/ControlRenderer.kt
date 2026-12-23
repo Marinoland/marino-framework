@@ -1006,6 +1006,8 @@ internal class ControlRenderer(
         return true
     }
 
+    internal fun hasDialog(id: String): Boolean = modalDialogs.containsKey(id)
+
     internal fun releaseDialog(id: String) {
         val dialog = modalDialogs.remove(id) ?: return
         if (dialog.isShowing) dialog.dismiss()

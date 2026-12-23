@@ -175,6 +175,8 @@ export class UiDom {
     this.menuCommands = new Map();
     this.viKeys = false;
     this.plainKeyIds = new Set();
+    this.layoutSuspendCount = 0;
+    this.pendingVisibility = new Map();
   }
 
   registerMenuCommand(text, button) {
@@ -628,6 +630,36 @@ export class UiDom {
       throw new Error("visible must be a boolean.");
     }
     const element = this.element(id);
+    if (this.layoutSuspendCount > 0) {
+      this.pendingVisibility.set(id, visible);
+      return;
+    }
+    this.applyVisible(element, visible);
+    if (!(element instanceof HTMLDialogElement)) applyAspectFit();
+  }
+
+  suspendLayout() {
+    this.layoutSuspendCount += 1;
+  }
+
+  resumeLayout() {
+    if (this.layoutSuspendCount === 0) {
+      throw new Error("resumeLayout requires a matching suspendLayout.");
+    }
+    this.layoutSuspendCount -= 1;
+    if (this.layoutSuspendCount > 0) return;
+    const hadVisibilityChanges = this.pendingVisibility.size > 0;
+    try {
+      for (const [id, visible] of this.pendingVisibility) {
+        this.applyVisible(this.element(id), visible);
+      }
+    } finally {
+      this.pendingVisibility.clear();
+    }
+    if (hadVisibilityChanges) applyAspectFit();
+  }
+
+  applyVisible(element, visible) {
     if (element instanceof HTMLDialogElement) {
       if (visible) {
         element.hidden = false;
@@ -638,7 +670,6 @@ export class UiDom {
       return;
     }
     element.hidden = !visible;
-    applyAspectFit();
   }
 
   getChecked(id) {

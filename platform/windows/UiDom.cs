@@ -28,6 +28,11 @@ public sealed class UiDom
         new(StringComparer.Ordinal);
     private Control? mountParent;
     private Action<Control>? prepareMount;
+    private readonly Dictionary<string, bool> pendingVisibility = new(StringComparer.Ordinal);
+    private readonly List<Control> suspendedControls = new();
+    private int layoutSuspendCount;
+    internal bool IsLayoutSuspended => layoutSuspendCount > 0;
+    internal Action? LayoutResumed { get; set; }
     private readonly Dictionary<string, List<ToolStripMenuItem>> menuGroups =
         new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> menuChoices = new(StringComparer.Ordinal);
@@ -520,6 +525,80 @@ public sealed class UiDom
     }
 
     public void setVisible(string id, bool visible)
+    {
+        if (layoutSuspendCount > 0)
+        {
+            if (!dialogs.ContainsKey(id)) _ = Element(id);
+            pendingVisibility[id] = visible;
+            return;
+        }
+        ApplyVisibility(id, visible);
+    }
+
+    public void suspendLayout()
+    {
+        if (layoutSuspendCount++ != 0) return;
+        suspendedControls.Clear();
+        if (DialogOwner != null)
+        {
+            SuspendControlTree(DialogOwner);
+        }
+    }
+
+    public void resumeLayout()
+    {
+        if (layoutSuspendCount == 0)
+        {
+            throw new InvalidOperationException("resumeLayout requires a matching suspendLayout.");
+        }
+        if (layoutSuspendCount > 1)
+        {
+            layoutSuspendCount--;
+            return;
+        }
+
+        bool hadVisibilityChanges = pendingVisibility.Count > 0;
+        try
+        {
+            foreach (KeyValuePair<string, bool> change in pendingVisibility)
+            {
+                ApplyVisibility(change.Key, change.Value);
+            }
+        }
+        finally
+        {
+            pendingVisibility.Clear();
+            for (int index = suspendedControls.Count - 1; index >= 0; index--)
+            {
+                suspendedControls[index].ResumeLayout(false);
+            }
+            suspendedControls.Clear();
+            layoutSuspendCount = 0;
+        }
+
+        if (hadVisibilityChanges)
+        {
+            LayoutResumed?.Invoke();
+            DialogOwner?.PerformLayout();
+        }
+    }
+
+    private static void SuspendControlTree(Control control, List<Control> suspended)
+    {
+        control.SuspendLayout();
+        suspended.Add(control);
+        foreach (Control child in control.Controls)
+        {
+            SuspendControlTree(child, suspended);
+        }
+    }
+
+    private void SuspendControlTree(Control control)
+    {
+        SuspendControlTree(control, suspendedControls);
+    }
+
+    private void ApplyVisibility(string id, bool visible)
     {
         if (dialogs.TryGetValue(id, out Form? dialog))
         {

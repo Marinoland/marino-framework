@@ -14,6 +14,21 @@ internal sealed class BufferedFlowLayoutPanel : FlowLayoutPanel
     }
 }
 
+internal sealed class CompositedPanel : Panel
+{
+    private const int WS_EX_COMPOSITED = 0x02000000;
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams parameters = base.CreateParams;
+            parameters.ExStyle |= WS_EX_COMPOSITED;
+            return parameters;
+        }
+    }
+}
+
 internal static class ListReorder
 {
     internal sealed class State
@@ -416,7 +431,10 @@ internal sealed class ControlRenderer
                 ? UiDefinition.GetDimension(spec, "width") : null;
         UiDefinition.ControlDimension? controlHeight =
             spec.TryGetProperty("height", out _)
-                ? UiDefinition.GetDimension(spec, "height") : null;
+                ? UiDefinition.GetDimension(spec, "height")
+                : UiDefinition.GetString(spec, "type") == "radioGroup"
+                    ? new UiDefinition.ControlDimension(control.Height, null)
+                    : null;
         if (controlWidth is UiDefinition.ControlDimension widthDimension)
         {
             control.AutoSize = false;
@@ -772,7 +790,7 @@ internal sealed class ControlRenderer
                         Dock = DockStyle.Fill
                     };
                     var gutter = new EditorGutter(box) { Dock = DockStyle.Left };
-                    var row = new Panel
+                    var row = new CompositedPanel
                     {
                         Height = 96,
                         Width = width - 8,
