@@ -5,6 +5,15 @@ using System.Windows.Forms;
 
 namespace Marino.Windows;
 
+internal sealed class BufferedFlowLayoutPanel : FlowLayoutPanel
+{
+    internal BufferedFlowLayoutPanel()
+    {
+        DoubleBuffered = true;
+        ResizeRedraw = true;
+    }
+}
+
 internal static class ListReorder
 {
     internal sealed class State
@@ -704,7 +713,7 @@ internal sealed class ControlRenderer
                     Tag = PasswordField.ToggleTag
                 };
                 UsePointingHand(toggle);
-                var row = new FlowLayoutPanel
+                var row = new BufferedFlowLayoutPanel
                 {
                     FlowDirection = FlowDirection.LeftToRight,
                     WrapContents = false,
@@ -920,7 +929,7 @@ internal sealed class ControlRenderer
                     Margin = new Padding(3, 6, 3, 6)
                 };
                 Track(group, 0);
-                var optionList = new FlowLayoutPanel
+                var optionList = new BufferedFlowLayoutPanel
                 {
                     Dock = DockStyle.Fill,
                     FlowDirection = FlowDirection.LeftToRight,
@@ -1054,7 +1063,7 @@ internal sealed class ControlRenderer
             }
             case "panel":
             {
-                var panel = new FlowLayoutPanel
+                var panel = new BufferedFlowLayoutPanel
                 {
                     AutoSize = true,
                     Width = width,
@@ -1094,7 +1103,7 @@ internal sealed class ControlRenderer
                     return id;
                 }
                 var state = new TabStripState();
-                var root = new FlowLayoutPanel
+                var root = new BufferedFlowLayoutPanel
                 {
                     FlowDirection = FlowDirection.TopDown,
                     WrapContents = false,
@@ -1102,7 +1111,7 @@ internal sealed class ControlRenderer
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
                     Margin = Padding.Empty
                 };
-                var header = new FlowLayoutPanel
+                var header = new BufferedFlowLayoutPanel
                 {
                     FlowDirection = FlowDirection.LeftToRight,
                     WrapContents = false,
@@ -1110,7 +1119,7 @@ internal sealed class ControlRenderer
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
                     Margin = Padding.Empty
                 };
-                var pages = new FlowLayoutPanel
+                var pages = new BufferedFlowLayoutPanel
                 {
                     FlowDirection = FlowDirection.TopDown,
                     WrapContents = false,
@@ -1168,7 +1177,7 @@ internal sealed class ControlRenderer
             }
             case "group":
             {
-                var group = new FlowLayoutPanel
+                var group = new BufferedFlowLayoutPanel
                 {
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -1206,7 +1215,7 @@ internal sealed class ControlRenderer
                     AutoScroll = true,
                     Padding = new Padding(6)
                 };
-                var children = new FlowLayoutPanel
+                var children = new BufferedFlowLayoutPanel
                 {
                     Dock = DockStyle.Top,
                     AutoSize = true,
@@ -1283,7 +1292,7 @@ internal sealed class ControlRenderer
         {
             dialog.Owner = owner;
         }
-        var body = new FlowLayoutPanel
+        var body = new BufferedFlowLayoutPanel
         {
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -1340,7 +1349,7 @@ internal sealed class ControlRenderer
 
     private FlowLayoutPanel NewControlPanel()
     {
-        var panel = new FlowLayoutPanel
+        var panel = new BufferedFlowLayoutPanel
         {
             AutoSize = true,
             Width = width,

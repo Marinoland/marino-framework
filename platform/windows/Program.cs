@@ -84,7 +84,7 @@ internal static class Program
                 };
                 centeredLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
                 centeredLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-                var centeredControls = new FlowLayoutPanel
+                var centeredControls = new BufferedFlowLayoutPanel
                 {
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -96,7 +96,14 @@ internal static class Program
                 {
                     centeredControls.Controls.Add(controlRenderer.Render(controlId.GetString()!));
                 }
-                dom.AttachMount(centeredControls, controlRenderer.Render);
+                dom.AttachMount(
+                    centeredControls,
+                    controlRenderer.Render,
+                    added => controlRenderer.ApplyWidth(
+                        added,
+                        Math.Max(1, centeredLayout.ClientSize.Width),
+                        form.ClientSize.Width,
+                        Math.Max(1, centeredLayout.ClientSize.Height)));
                 centeredLayout.Controls.Add(centeredControls, 0, 0);
                 bool layingOutCentered = false;
                 void RelayoutCentered()
@@ -118,7 +125,6 @@ internal static class Program
                 }
                 centeredLayout.SizeChanged += (_, _) => RelayoutCentered();
                 RelayoutCentered();
-                centeredControls.ControlAdded += (_, _) => RelayoutCentered();
                 if (fullscreenCenter)
                 {
                     form.Controls.Add(centeredLayout);
@@ -145,7 +151,7 @@ internal static class Program
                     }
                     if (hasMenus)
                     {
-                        var header = new FlowLayoutPanel
+                        var header = new BufferedFlowLayoutPanel
                         {
                             AutoSize = true,
                             Dock = DockStyle.Fill,
@@ -167,14 +173,14 @@ internal static class Program
             }
             else
             {
-                var controlList = new FlowLayoutPanel
+                var controlList = new BufferedFlowLayoutPanel
                 {
                     Dock = DockStyle.Fill,
                     AutoScroll = true,
                     FlowDirection = FlowDirection.TopDown,
                     WrapContents = false
                 };
-                var body = new FlowLayoutPanel
+                var body = new BufferedFlowLayoutPanel
                 {
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -188,7 +194,14 @@ internal static class Program
                 }
                 controlRenderer.RegisterGroup(body, layout);
                 controlList.Controls.Add(body);
-                dom.AttachMount(controlList, controlRenderer.Render);
+                dom.AttachMount(
+                    controlList,
+                    controlRenderer.Render,
+                    added => controlRenderer.ApplyWidth(
+                        added,
+                        Math.Max(1, controlList.ClientSize.Width),
+                        form.ClientSize.Width,
+                        Math.Max(1, controlList.ClientSize.Height)));
                 form.Controls.Add(controlList);
                 if (statusStrip != null)
                 {
@@ -228,7 +241,6 @@ internal static class Program
                         {
                             WatchVisibility(added);
                         }
-                        Relayout();
                     };
                     foreach (Control child in control.Controls)
                     {

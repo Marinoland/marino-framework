@@ -27,6 +27,7 @@ public sealed class UiDom
     private readonly Dictionary<string, List<MenuEntry>> contextMenus =
         new(StringComparer.Ordinal);
     private Control? mountParent;
+    private Action<Control>? prepareMount;
     private readonly Dictionary<string, List<ToolStripMenuItem>> menuGroups =
         new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> menuChoices = new(StringComparer.Ordinal);
@@ -103,10 +104,14 @@ public sealed class UiDom
         }
     }
 
-    internal void AttachMount(Control parent, Func<string, Control> render)
+    internal void AttachMount(
+        Control parent,
+        Func<string, Control> render,
+        Action<Control> prepare)
     {
         mountParent = parent;
         renderControl = render;
+        prepareMount = prepare;
     }
 
     public string GetText(string id)
@@ -880,11 +885,21 @@ public sealed class UiDom
         {
             throw new InvalidDataException($"Panel '{id}' is already shown.");
         }
-        if (mountParent is null || renderControl is null)
+        if (mountParent is null || renderControl is null || prepareMount is null)
         {
             throw new InvalidDataException("The window is not ready to add a panel.");
         }
-        mountParent.Controls.Add(renderControl(id));
+        Control panel = renderControl(id);
+        prepareMount(panel);
+        mountParent.SuspendLayout();
+        try
+        {
+            mountParent.Controls.Add(panel);
+        }
+        finally
+        {
+            mountParent.ResumeLayout(true);
+        }
     }
 
     public void RemovePanel(string id) => removePanel(id);

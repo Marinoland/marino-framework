@@ -979,15 +979,70 @@ internal static class JavaScriptHighlight
 internal sealed class CodeTextBox : RichTextBox
 {
     private const int WM_PAINT = 0x000F;
+    private const int WM_PRINTCLIENT = 0x0318;
+    private const int PRF_CLIENT = 0x0004;
+    private const int PRF_ERASEBKGND = 0x0008;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PaintStruct
+    {
+        public IntPtr Hdc;
+        [MarshalAs(UnmanagedType.Bool)] public bool Erase;
+        public NativeRect Paint;
+        [MarshalAs(UnmanagedType.Bool)] public bool Restore;
+        [MarshalAs(UnmanagedType.Bool)] public bool IncUpdate;
+        public long Reserved0;
+        public long Reserved1;
+        public long Reserved2;
+        public long Reserved3;
+    }
+
+    [DllImport("user32.dll", EntryPoint = "BeginPaint")]
+    private static extern IntPtr BeginPaint(IntPtr hwnd, out PaintStruct paint);
+
+    [DllImport("user32.dll", EntryPoint = "EndPaint")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EndPaint(IntPtr hwnd, ref PaintStruct paint);
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern IntPtr SendPrintClient(IntPtr hwnd, int message, IntPtr hdc, IntPtr flags);
 
     protected override void WndProc(ref Message m)
     {
-        base.WndProc(ref m);
-        if (m.Msg != WM_PAINT || IsDisposed || !IsHandleCreated) return;
-        PaintWhitespace();
+        if (m.Msg != WM_PAINT || IsDisposed || !IsHandleCreated)
+        {
+            base.WndProc(ref m);
+            return;
+        }
+
+        IntPtr hdc = BeginPaint(Handle, out PaintStruct paint);
+        try
+        {
+            if (hdc == IntPtr.Zero) return;
+            SendPrintClient(
+                Handle,
+                WM_PRINTCLIENT,
+                hdc,
+                new IntPtr(PRF_CLIENT | PRF_ERASEBKGND));
+            using Graphics graphics = Graphics.FromHdc(hdc);
+            PaintWhitespace(graphics);
+        }
+        finally
+        {
+            EndPaint(Handle, ref paint);
+        }
     }
 
-    private void PaintWhitespace()
+    private void PaintWhitespace(Graphics graphics)
     {
         string text = Text ?? "";
         if (text.Length == 0 || ClientSize.Height <= 0) return;
@@ -1002,7 +1057,6 @@ internal sealed class CodeTextBox : RichTextBox
         int end = text.IndexOf('\n', last);
         if (end < 0) end = text.Length;
         Color ink = Color.FromArgb(120, ForeColor);
-        using Graphics graphics = CreateGraphics();
         using var brush = new SolidBrush(ink);
         using var pen = new Pen(ink, 1f);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;

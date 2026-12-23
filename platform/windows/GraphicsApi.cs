@@ -718,10 +718,10 @@ internal sealed class GraphicsControl : Control
 
     internal void InvalidateScene()
     {
-        if (!animating) Draw();
+        if (!animating) Invalidate();
     }
 
-    internal void PresentScene() => Draw();
+    internal void PresentScene() => Invalidate();
 
     internal void Report(string message)
     {
@@ -756,7 +756,7 @@ internal sealed class GraphicsControl : Control
             device = null;
         }
         if (device == null) Fail("Graphics is unavailable.");
-        else Draw();
+        else Invalidate();
     }
 
     protected override void OnResize(EventArgs e)
@@ -777,6 +777,8 @@ internal sealed class GraphicsControl : Control
 
     protected override void OnPaint(PaintEventArgs e)
     {
+        base.OnPaint(e);
+        Draw();
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
@@ -844,7 +846,7 @@ internal sealed class GraphicsControl : Control
             {
                 Stage.DeliverFrame(now, ClientSize.Width, ClientSize.Height);
             }
-            if (!failed) Draw();
+            if (!failed) Invalidate();
             if (!failed) Stage.RefreshAnimation();
         }
         finally
@@ -861,7 +863,7 @@ internal sealed class GraphicsControl : Control
             Fail("Graphics is unavailable.");
             return;
         }
-        Draw();
+        Invalidate();
     }
 
     void Draw()
