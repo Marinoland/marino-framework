@@ -26,12 +26,7 @@ async function startApplication() {
   if (!showStatus) statusElement.remove();
   const status = showStatus ? statusElement : null;
   const dom = new UiDom(ui.controls, status);
-  const actionRuntime = new ActionRuntime(
-    ui.controls,
-    dom,
-    resources,
-    application.scripts ?? [],
-  );
+  const actionRuntime = new ActionRuntime(ui.controls, dom, resources);
   actionRuntime.useAds(application.ads);
   await actionRuntime.prepare(ui.menus);
   const theme = ui.theme ?? {};

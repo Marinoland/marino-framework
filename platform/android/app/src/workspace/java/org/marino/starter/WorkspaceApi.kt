@@ -728,9 +728,6 @@ class WorkspaceApi(private val activity: MainActivity) {
 
     private fun starterUi(name: String): String = """
         {
-          "scripts": [
-            "$name.js"
-          ],
           "ui": {
             "window": {
               "title": "$name",

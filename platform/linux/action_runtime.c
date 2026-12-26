@@ -3903,6 +3903,31 @@ new_menu_event(ActionRuntime *runtime)
 }
 
 static gboolean
+is_excluded_script(const char *path)
+{
+    if (path == NULL) return TRUE;
+    char **parts = g_strsplit(path, "/", -1);
+    gboolean excluded = FALSE;
+    guint count = g_strv_length(parts);
+    for (guint index = 0; count > 0 && index < count - 1; index++) {
+        if (g_ascii_strcasecmp(parts[index], "build") == 0 ||
+            g_ascii_strcasecmp(parts[index], "tests") == 0 ||
+            g_ascii_strcasecmp(parts[index], "test") == 0) {
+            excluded = TRUE;
+            break;
+        }
+    }
+    if (!excluded && count > 0) {
+        char *lower = g_ascii_strdown(parts[count - 1], -1);
+        excluded = g_str_has_suffix(lower, ".test.js") ||
+                   g_str_has_suffix(lower, ".spec.js");
+        g_free(lower);
+    }
+    g_strfreev(parts);
+    return excluded;
+}
+
+static gboolean
 evaluate_script(ActionRuntime *runtime,
                 const char *file,
                 gboolean action,
@@ -4040,7 +4065,6 @@ load_menu_actions(ActionRuntime *runtime, JsonArray *items, GError **error)
 
 ActionRuntime *
 action_runtime_new(JsonObject *controls,
-                   JsonArray *scripts,
                    JsonArray *menus,
                    GtkWidget *status,
                    GError **error)
@@ -4183,18 +4207,17 @@ action_runtime_new(JsonObject *controls,
     graphics_api_install(runtime->context, api);
 #endif
 
-    if (scripts != NULL) {
-        for (guint index = 0; index < json_array_get_length(scripts); index++) {
-            const char *file = json_array_get_string_element(scripts, index);
-            if (file == NULL || *file == '\0' ||
-                !evaluate_script(runtime, file, FALSE, error)) {
-                if (error != NULL && *error == NULL) {
-                    g_set_error(error, G_MARKUP_ERROR, G_MARKUP_ERROR_INVALID_CONTENT,
-                                "scripts must contain non-empty paths");
-                }
-                action_runtime_free(runtime);
-                return NULL;
-            }
+    for (const MarinoEmbeddedResource *resource = marino_embedded_resources;
+         resource->path != NULL;
+         resource++) {
+        const char *extension = strrchr(resource->path, '.');
+        if (extension == NULL || g_ascii_strcasecmp(extension, ".js") != 0 ||
+            is_excluded_script(resource->path)) {
+            continue;
+        }
+        if (!evaluate_script(runtime, resource->path, FALSE, error)) {
+            action_runtime_free(runtime);
+            return NULL;
         }
     }
 

@@ -9,7 +9,6 @@ typedef struct _JsonArray JsonArray;
 typedef struct _ActionRuntime ActionRuntime;
 
 ActionRuntime *action_runtime_new(JsonObject *controls,
-                                 JsonArray *scripts,
                                  JsonArray *menus,
                                  GtkWidget *status,
                                  GError **error);

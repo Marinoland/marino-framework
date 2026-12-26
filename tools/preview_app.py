@@ -2,7 +2,8 @@
 """Build a disposable preview of one UI file and delete it when it closes.
 
 The preview project contains that file as the whole application. Included UI
-and scripts are merged in. The preview runs on the platform named by the caller,
+is merged in, and every project JavaScript file is copied in. The preview runs
+on the platform named by the caller,
 which is the platform Studio itself is running on. Closing the preview removes
 the temporary project.
 """
@@ -198,22 +199,6 @@ def prepare_document(project: Path, relative: str) -> dict:
     if not isinstance(stripped, dict) or not isinstance(stripped.get("ui"), dict):
         fail("This file has no interface.")
     document = {"ui": stripped["ui"]}
-    scripts = []
-    try:
-        entry_name = f"{project.name}.mfproj"
-        entry = load_merged(project, entry_name, set())
-        if isinstance(entry.get("scripts"), list):
-            for script in entry["scripts"]:
-                if isinstance(script, str) and script not in scripts:
-                    scripts.append(script)
-    except SystemExit:
-        pass
-    if isinstance(stripped.get("scripts"), list):
-        for script in stripped["scripts"]:
-            if isinstance(script, str) and script not in scripts:
-                scripts.append(script)
-    if scripts:
-        document["scripts"] = scripts
     ensure_window(document)
     return document
 
@@ -236,29 +221,39 @@ def copy_scenes(source: Path, project: Path, value: object) -> None:
             copy_scenes(source, project, item)
 
 
+def copy_scripts(source: Path, project: Path) -> None:
+    tools = Path(__file__).resolve().parent
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    from embed_resources import EXCLUDED_DIRS, is_excluded_script
+
+    root = source.resolve()
+    for directory, directories, filenames in os.walk(root):
+        directories[:] = [
+            name for name in directories
+            if name.lower() not in EXCLUDED_DIRS
+        ]
+        for filename in filenames:
+            path = Path(directory) / filename
+            if path.is_symlink() or path.suffix.lower() != ".js":
+                continue
+            relative = path.relative_to(root).as_posix()
+            if is_excluded_script(relative):
+                continue
+            resolved = path.resolve()
+            if resolved != root and root not in resolved.parents:
+                continue
+            dest = project.joinpath(*relative.split("/"))
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(resolved, dest)
+
+
 def write_project(project: Path, document: dict, platform: str, source: Path) -> None:
     ui_dir = project / "ui"
     ui_dir.mkdir(parents=True, exist_ok=True)
     page = {"ui": document["ui"]}
-    if isinstance(document.get("scripts"), list):
-        page["scripts"] = [
-            os.path.relpath((project / script).as_posix(), (ui_dir / "page.ui").parent.as_posix())
-            .replace("\\", "/")
-            for script in document["scripts"]
-            if isinstance(script, str)
-        ]
     (ui_dir / "page.ui").write_text(json.dumps(page, indent=2) + "\n", encoding="utf-8")
-    for script in document.get("scripts", []):
-        if not isinstance(script, str):
-            continue
-        relative = normalize_relative(script, "Script file")
-        src = (source / relative).resolve()
-        root = source.resolve()
-        if not src.is_file() or not (src == root or root in src.parents):
-            continue
-        dest = project / relative
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(src, dest)
+    copy_scripts(source, project)
     entry = {
         "application": {
             "name": "Preview",
@@ -624,10 +619,20 @@ def self_test() -> None:
             }) + "\n",
             encoding="utf-8",
         )
+        (ui_dir / "extra.test.js").write_text("throw new Error('test');\n", encoding="utf-8")
+        (project / "tests").mkdir()
+        (project / "tests" / "hidden.js").write_text("throw new Error('hidden');\n", encoding="utf-8")
         document = prepare_document(project, "ui/page/page.ui")
+        if "scripts" in document:
+            fail("Script includes remained in the preview.")
+        copied = root / "copied"
+        copy_scripts(project, copied)
+        copied_names = sorted(
+            path.relative_to(copied).as_posix() for path in copied.rglob("*.js")
+        )
+        if copied_names != ["ui/page/extra.js", "ui/page/page.js"]:
+            fail(f"Preview did not copy every application script: {copied_names}")
         text = json.dumps(document)
-        if "page.js" not in text or "extra.js" not in text:
-            fail("Merged scripts were removed from the preview.")
         if "splash" in text:
             fail("Splash remained in the preview.")
         window = document["ui"]["window"]

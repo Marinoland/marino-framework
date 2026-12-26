@@ -109,7 +109,6 @@ function starterProject(name) {
 
 function starterUi(name) {
   return `${JSON.stringify({
-    scripts: [`${name}.js`],
     ui: {
       window: {
         title: name,

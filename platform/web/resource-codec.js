@@ -88,4 +88,8 @@ export class ResourceStore {
   readText(relativePath) {
     return new TextDecoder().decode(this.readBytes(relativePath));
   }
+
+  listPaths() {
+    return Object.keys(this.files ?? {}).sort();
+  }
 }

@@ -16,8 +16,7 @@ its own directory under `ui/`, and the JavaScript for that interface lives in
 the same directory. Images and sounds belong in `assets`.
 Included objects are merged in order, including nested
 objects such as `ui.controls`. When both files set the same property, the
-including file wins. Arrays are replaced rather than concatenated, except
-`scripts`, which is concatenated. UI configuration lives under the top-level `ui` object. A parent
+including file wins. Arrays are replaced rather than concatenated. UI configuration lives under the top-level `ui` object. A parent
 lists the controls it contains in `children`, and each of those controls is an
 object nested there with its own `id`. The window's `layout.children` is that
 list for the controls shown at startup. An entry in that list may instead be
@@ -79,7 +78,7 @@ optional positive integer in milliseconds and defaults to 2000.
 `splash.backgroundColor` is an optional `#RRGGBB` color behind the image. When
 it is omitted, the splash uses `window.backgroundColor`.
 `resources` is an optional array on the entry file. Each item is a JPEG, PNG,
-GIF, or WAV path inside the project. Those files are embedded with the scripts.
+GIF, or WAV path inside the project. Those files are embedded with the project.
 A file that is not listed there, and is not `splash.image`, is left out.
 Controls can also use a `media` array with the same width bounds and a
 `visible` boolean to show or hide them responsively. The last matching rule
@@ -203,18 +202,15 @@ the application entry file's directory (the project directory here):
 
 The `function` value is a JavaScript statement. The host runs that statement when the event fires. `mainWindow.back()` calls that method. `mainWindow.back` only reads the method and does not call it. The statement can use the global `dom` object and an `event` argument with `type`, `targetId`, `text`, `value`, and `checked`.
 A button click shows `clickedText` in the status line when that line is shown. After the action returns, the button label becomes `clickedText` only when that action did not call `dom.setText` on the button. A button with an `icon` keeps its icon.
-Every platform evaluates action scripts in one shared JavaScript global.
-JavaScript that no action names goes in the optional top-level `scripts` array.
-Those files are evaluated in that same global before action scripts, and they
-do not need to define a handler. A script can define an object whose methods
-later files call. Each path is relative to the `.mfproj` or `.ui` file that lists it.
-Included files may list `scripts` as well. Those lists are joined in include
-order, the including file's scripts follow, and a repeated path is evaluated
-once.
-
-```json
-"scripts": ["mainWindow.js"]
-```
+Every platform evaluates project JavaScript in one shared global scope.
+All embedded `.js` files in the project are loaded automatically in sorted
+project-relative path order before `.ui` actions run, so `.mfproj` and `.ui`
+files do not need to list them. Directories named `build`, `tests`, or `test`
+and files ending in `.test.js` or `.spec.js` are skipped automatically.
+Because files are evaluated independently, keep top-level code to definitions
+(constructors and functions). Instantiate objects and wire them inside one
+`api.onReady(...)` callback. A `scripts` array in a `.ui` or `.mfproj` file is
+ignored.
 
 The application entry file decides which native components are built.
 `components` is an array of names: `accelerometer`, `ads`, `crypto`, `file`,

@@ -54,54 +54,18 @@ internal class UiConfiguration(
         }
         val config = JSONObject(EmbeddedResources.readText(normalized))
         val merged = JSONObject()
-        val scripts = JSONArray()
-        collectDeclaredScripts(scripts, config, normalized)
         if (config.has("includes")) {
             val includes = config.getJSONArray("includes")
             for (index in 0 until includes.length()) {
                 val include = requiredNonEmptyString(includes.get(index), "includes")
                 val includePath = EmbeddedResources.resolve(normalized, include)
                 val included = loadConfiguration(includePath, includeStack)
-                collectMergedScripts(scripts, included)
                 mergeInto(merged, included)
             }
         }
         mergeInto(merged, config)
-        merged.put("scripts", scripts)
         includeStack.remove(normalized)
         return merged
-    }
-
-    private fun collectMergedScripts(target: JSONArray, included: JSONObject) {
-        val declared = included.optJSONArray("scripts") ?: return
-        for (index in 0 until declared.length()) {
-            appendScript(target, declared.getString(index))
-        }
-    }
-
-    private fun collectDeclaredScripts(target: JSONArray, source: JSONObject, basePath: String) {
-        if (!source.has("scripts")) return
-        val declared = source.get("scripts") as? JSONArray
-            ?: throw IllegalArgumentException("scripts must be an array.")
-        for (index in 0 until declared.length()) {
-            val item = declared.get(index)
-            if (item !is String || item.isBlank()) {
-                throw IllegalArgumentException("scripts must contain non-empty paths.")
-            }
-            val resolved = EmbeddedResources.resolve(basePath, item)
-            if (!resolved.endsWith(".js", ignoreCase = true)) {
-                throw IllegalArgumentException(
-                    "Script files must be relative .js paths without parent segments.")
-            }
-            appendScript(target, resolved)
-        }
-    }
-
-    private fun appendScript(target: JSONArray, path: String) {
-        for (index in 0 until target.length()) {
-            if (target.getString(index) == path) return
-        }
-        target.put(path)
     }
 
     private fun mergeInto(target: JSONObject, source: JSONObject) {

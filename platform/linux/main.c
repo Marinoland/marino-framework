@@ -222,12 +222,7 @@ on_activate(GtkApplication *application, gpointer user_data)
         gtk_widget_set_halign(status, GTK_ALIGN_START);
         gtk_label_set_ellipsize(GTK_LABEL(status), PANGO_ELLIPSIZE_END);
     }
-    JsonArray *scripts = NULL;
-    if (json_object_has_member(root, "scripts") &&
-        JSON_NODE_HOLDS_ARRAY(json_object_get_member(root, "scripts"))) {
-        scripts = json_node_get_array(json_object_get_member(root, "scripts"));
-    }
-    ActionRuntime *runtime = action_runtime_new(controls, scripts, menus, status, &error);
+    ActionRuntime *runtime = action_runtime_new(controls, menus, status, &error);
     if (runtime == NULL) {
         g_printerr("Could not load JavaScript actions: %s\n", error->message);
         g_clear_error(&error);

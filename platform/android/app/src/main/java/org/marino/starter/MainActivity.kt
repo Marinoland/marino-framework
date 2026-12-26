@@ -231,11 +231,10 @@ class MainActivity : Activity() {
             }
             val dom = UiDom(this, controls, status)
             this.editorDom = dom
-            val scripts = application.optJSONArray("scripts") ?: JSONArray()
             this.adsConfiguration = application.optJSONObject("ads")
             this.contentColumn = root
             this.statusView = status
-            val actionRuntime = JavaScriptActionRuntime(this, controls, dom, scripts, menus)
+            val actionRuntime = JavaScriptActionRuntime(this, controls, dom, menus)
             this.actionRuntime = actionRuntime
             if (!fullscreenCenter && menus.length() > 0) {
                 val menuBar = LinearLayout(this).apply {

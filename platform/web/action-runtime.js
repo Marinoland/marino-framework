@@ -48,13 +48,22 @@ function compileAction(source) {
   }
 }
 
+function isExcludedScriptPath(file) {
+  const parts = String(file).replaceAll("\\", "/").replace(/^\/+/, "").split("/");
+  for (let index = 0; index < parts.length - 1; index += 1) {
+    const segment = parts[index].toLowerCase();
+    if (segment === "build" || segment === "tests" || segment === "test") return true;
+  }
+  const name = parts[parts.length - 1].toLowerCase();
+  return name.endsWith(".test.js") || name.endsWith(".spec.js");
+}
+
 export class ActionRuntime {
-  constructor(controls, dom, resources, scripts = []) {
+  constructor(controls, dom, resources) {
     this.controls = controls;
     this.dom = dom;
     this.api = new NativeApi(resources);
     this.resources = resources;
-    this.scripts = scripts;
     this.loadedFiles = new Set();
     this.compiledActions = new Map();
     publishHostObject("dom", this.dom);
@@ -66,8 +75,12 @@ export class ActionRuntime {
   }
 
   async prepare(menus = []) {
-    for (const file of this.scripts) {
-      this.loadFile(file, false);
+    if (typeof this.resources?.listPaths === "function") {
+      for (const file of this.resources.listPaths()) {
+        if (file.toLowerCase().endsWith(".js") && !isExcludedScriptPath(file)) {
+          this.loadFile(file, false);
+        }
+      }
     }
     for (const action of actionReferences(this.controls)) {
       this.actionHandler(action);

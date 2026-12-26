@@ -64,10 +64,7 @@ internal static class Program
             }
             var dom = new UiDom(controls, status);
             dom.DialogOwner = form;
-            JsonElement? scripts = document.RootElement.TryGetProperty("scripts", out JsonElement scriptsElement)
-                ? scriptsElement
-                : null;
-            var actionRuntime = new JavaScriptActionRuntime(controls, dom, scripts);
+            var actionRuntime = new JavaScriptActionRuntime(controls, dom);
             actionRuntime.AttachWindow(form);
             actionRuntime.Prepare(menus);
 

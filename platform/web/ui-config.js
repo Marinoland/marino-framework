@@ -647,8 +647,6 @@ export function loadConfiguration(store, resourcePath, includeStack = new Set())
   }
 
   let merged = {};
-  const scripts = [];
-  appendScripts(scripts, readScripts(config.scripts, normalizedPath));
   if (config.includes !== undefined) {
     if (!Array.isArray(config.includes)) {
       throw new Error("includes must be an array.");
@@ -660,36 +658,11 @@ export function loadConfiguration(store, resourcePath, includeStack = new Set())
         resolveResourcePath(normalizedPath, include),
         nextStack,
       );
-      appendScripts(scripts, included.scripts);
       merged = mergeObjects(merged, included);
     }
   }
   merged = mergeObjects(merged, config);
-  merged.scripts = scripts;
   return merged;
-}
-
-function readScripts(value, basePath) {
-  if (value === undefined) return [];
-  if (!Array.isArray(value)) {
-    throw new Error("scripts must be an array.");
-  }
-  return value.map((item) => {
-    if (typeof item !== "string" || item.trim() === "") {
-      throw new Error("scripts must contain non-empty paths.");
-    }
-    const resolved = resolveResourcePath(basePath, item);
-    if (!resolved.endsWith(".js")) {
-      throw new Error("Script files must be relative .js paths without parent segments.");
-    }
-    return resolved;
-  });
-}
-
-function appendScripts(target, more) {
-  for (const path of more ?? []) {
-    if (!target.includes(path)) target.push(path);
-  }
 }
 
 function isMergeObject(value) {

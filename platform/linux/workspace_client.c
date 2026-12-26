@@ -496,9 +496,6 @@ starter_ui(const char *name)
 {
     return g_strdup_printf(
         "{\n"
-        "  \"scripts\": [\n"
-        "    \"%s.js\"\n"
-        "  ],\n"
         "  \"ui\": {\n"
         "    \"window\": {\n"
         "      \"title\": \"%s\",\n"
@@ -519,7 +516,7 @@ starter_ui(const char *name)
         "    \"menus\": []\n"
         "  }\n"
         "}\n",
-        name, name, name);
+        name, name);
 }
 
 static char *

@@ -12,7 +12,6 @@ internal class JavaScriptActionRuntime(
     private val activity: MainActivity,
     private val controls: JSONObject,
     private val dom: UiDom,
-    private val scripts: JSONArray = JSONArray(),
     private val menus: JSONArray = JSONArray()
 ) {
     private val api = EnabledNativeApi(activity)
@@ -30,12 +29,10 @@ internal class JavaScriptActionRuntime(
             val apiObject = Context.javaToJS(api, scope)
             ScriptableObject.putProperty(scope, "dom", Context.javaToJS(dom, scope))
             ScriptableObject.putProperty(scope, "api", apiObject)
-            for (index in 0 until scripts.length()) {
-                val file = scripts.get(index)
-                if (file !is String || file.isBlank()) {
-                    throw IllegalArgumentException("scripts must contain non-empty paths.")
+            for (file in EmbeddedResourceData.files.keys.sorted()) {
+                if (file.endsWith(".js", ignoreCase = true) && !isExcludedScript(file)) {
+                    evaluate(context, file)
                 }
-                evaluate(context, file)
             }
             val ids = controls.keys()
             while (ids.hasNext()) {
@@ -229,6 +226,16 @@ internal class JavaScriptActionRuntime(
             "Action script is not valid JavaScript."
         )
         actions[source] = function
+    }
+
+    private fun isExcludedScript(file: String): Boolean {
+        val parts = file.replace('\\', '/').trimStart('/').split('/')
+        for (index in 0 until parts.size - 1) {
+            val segment = parts[index].lowercase()
+            if (segment == "build" || segment == "tests" || segment == "test") return true
+        }
+        val name = parts.last().lowercase()
+        return name.endsWith(".test.js") || name.endsWith(".spec.js")
     }
 
     private fun evaluate(context: Context, file: String) {

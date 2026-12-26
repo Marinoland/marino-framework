@@ -968,9 +968,6 @@ public sealed class WorkspaceApi
     private static string StarterUi(string name)
     {
         return "{\n" +
-               "  \"scripts\": [\n" +
-               "    \"" + name + ".js\"\n" +
-               "  ],\n" +
                "  \"ui\": {\n" +
                "    \"window\": {\n" +
                "      \"title\": \"" + name + "\",\n" +

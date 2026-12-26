@@ -1029,84 +1029,6 @@ merge_json_object(JsonObject *target, JsonObject *source)
     g_list_free(members);
 }
 
-static gboolean
-script_listed(JsonArray *scripts, const char *path)
-{
-    for (guint index = 0; index < json_array_get_length(scripts); index++) {
-        const char *existing = json_array_get_string_element(scripts, index);
-        if (existing != NULL && g_str_equal(existing, path)) {
-            return TRUE;
-        }
-    }
-    return FALSE;
-}
-
-static gboolean
-collect_merged_scripts(JsonArray *scripts, JsonObject *included)
-{
-    if (!json_object_has_member(included, "scripts")) {
-        return TRUE;
-    }
-    JsonNode *node = json_object_get_member(included, "scripts");
-    if (!JSON_NODE_HOLDS_ARRAY(node)) {
-        return TRUE;
-    }
-    JsonArray *declared = json_node_get_array(node);
-    for (guint index = 0; index < json_array_get_length(declared); index++) {
-        const char *path = json_array_get_string_element(declared, index);
-        if (path != NULL && !script_listed(scripts, path)) {
-            json_array_add_string_element(scripts, path);
-        }
-    }
-    return TRUE;
-}
-
-static gboolean
-collect_declared_scripts(JsonArray *scripts,
-                         JsonObject *source,
-                         const char *base_path,
-                         GError **error)
-{
-    if (!json_object_has_member(source, "scripts")) {
-        return TRUE;
-    }
-    JsonNode *node = json_object_get_member(source, "scripts");
-    if (!JSON_NODE_HOLDS_ARRAY(node)) {
-        g_set_error(error, G_MARKUP_ERROR, G_MARKUP_ERROR_INVALID_CONTENT,
-                    "scripts must be an array");
-        return FALSE;
-    }
-    JsonArray *declared = json_node_get_array(node);
-    for (guint index = 0; index < json_array_get_length(declared); index++) {
-        JsonNode *item = json_array_get_element(declared, index);
-        if (!JSON_NODE_HOLDS_VALUE(item) ||
-            json_node_get_value_type(item) != G_TYPE_STRING ||
-            json_node_get_string(item) == NULL ||
-            *json_node_get_string(item) == '\0') {
-            g_set_error(error, G_MARKUP_ERROR, G_MARKUP_ERROR_INVALID_CONTENT,
-                        "scripts must contain non-empty paths");
-            return FALSE;
-        }
-        char *resolved = marino_resource_resolve(
-            base_path, json_node_get_string(item), error);
-        if (resolved == NULL) {
-            return FALSE;
-        }
-        const char *extension = strrchr(resolved, '.');
-        if (extension == NULL || g_ascii_strcasecmp(extension, ".js") != 0) {
-            g_set_error(error, G_MARKUP_ERROR, G_MARKUP_ERROR_INVALID_CONTENT,
-                        "Script files must be relative .js paths without parent segments.");
-            g_free(resolved);
-            return FALSE;
-        }
-        if (!script_listed(scripts, resolved)) {
-            json_array_add_string_element(scripts, resolved);
-        }
-        g_free(resolved);
-    }
-    return TRUE;
-}
-
 static JsonObject *
 load_configuration_file(const char *path, GHashTable *include_stack, GError **error)
 {
@@ -1126,7 +1048,6 @@ load_configuration_file(const char *path, GHashTable *include_stack, GError **er
     gsize length = 0;
     JsonParser *parser = NULL;
     JsonObject *merged = NULL;
-    JsonArray *scripts = NULL;
     text = marino_resource_read(full_path, &length, error);
     if (text == NULL) {
         goto fail;
@@ -1146,10 +1067,6 @@ load_configuration_file(const char *path, GHashTable *include_stack, GError **er
 
     JsonObject *source = json_node_get_object(root_node);
     merged = json_object_new();
-    scripts = json_array_new();
-    if (!collect_declared_scripts(scripts, source, full_path, error)) {
-        goto fail;
-    }
     if (json_object_has_member(source, "includes")) {
         JsonNode *includes_node = json_object_get_member(source, "includes");
         if (!JSON_NODE_HOLDS_ARRAY(includes_node)) {
@@ -1178,15 +1095,12 @@ load_configuration_file(const char *path, GHashTable *include_stack, GError **er
             if (included == NULL) {
                 goto fail;
             }
-            collect_merged_scripts(scripts, included);
             merge_json_object(merged, included);
             json_object_unref(included);
         }
     }
 
     merge_json_object(merged, source);
-    json_object_set_array_member(merged, "scripts", scripts);
-    scripts = NULL;
     g_hash_table_remove(include_stack, full_path);
     g_free(full_path);
     g_object_unref(parser);
@@ -1198,10 +1112,6 @@ fail:
     g_free(text);
     if (parser != NULL) {
         g_object_unref(parser);
-    }
-    if (scripts != NULL) {
-        g_object_ref_sink(scripts);
-        json_array_unref(scripts);
     }
     if (merged != NULL) {
         json_object_unref(merged);

@@ -25,7 +25,18 @@ KEY = bytes((
 EXTENSIONS = {".mfproj", ".ui", ".json", ".js", ".scene", ".component"}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif"}
 RESOURCE_EXTENSIONS = IMAGE_EXTENSIONS | {".wav"}
+EXCLUDED_DIRS = {"build", "tests", "test"}
 COLOR_PATTERN = re.compile(r"#[0-9A-Fa-f]{6}")
+
+
+def is_excluded_script(relative_path: str) -> bool:
+    normalized = relative_path.replace("\\", "/").strip("/")
+    parts = normalized.split("/")
+    for part in parts[:-1]:
+        if part.lower() in EXCLUDED_DIRS:
+            return True
+    name = parts[-1].lower()
+    return name.endswith(".test.js") or name.endswith(".spec.js")
 
 
 def obfuscate(data: bytes) -> bytes:
@@ -42,15 +53,21 @@ def collect(project_dir: Path) -> list[tuple[str, bytes]]:
         raise SystemExit(f"Project directory does not exist: {project_dir}")
     found = []
     for directory, directories, filenames in os.walk(root):
-        directories[:] = [name for name in directories if name != "build"]
+        directories[:] = [
+            name for name in directories
+            if name.lower() not in EXCLUDED_DIRS
+        ]
         for filename in filenames:
             path = Path(directory) / filename
             if path.is_symlink() or path.suffix.lower() not in EXTENSIONS:
                 continue
+            relative = path.relative_to(root).as_posix()
+            if path.suffix.lower() == ".js" and is_excluded_script(relative):
+                continue
             resolved = path.resolve()
             if root != resolved and root not in resolved.parents:
                 continue
-            found.append((path.relative_to(root).as_posix(), resolved.read_bytes()))
+            found.append((relative, resolved.read_bytes()))
     entry_name = f"{root.name}.mfproj"
     if not any(name == entry_name for name, _contents in found):
         raise SystemExit(f"Missing entry file {entry_name} in {project_dir}")
@@ -60,15 +77,7 @@ def collect(project_dir: Path) -> list[tuple[str, bytes]]:
 
 def deep_merge(target: dict, source: dict) -> None:
     for key, value in source.items():
-        if key == "includes":
-            continue
-        if key == "scripts" and isinstance(value, list):
-            target_scripts = target.setdefault("scripts", [])
-            if not isinstance(target_scripts, list):
-                continue
-            for script in value:
-                if script not in target_scripts:
-                    target_scripts.append(script)
+        if key == "includes" or key == "scripts":
             continue
         if isinstance(value, dict) and isinstance(target.get(key), dict):
             deep_merge(target[key], value)
@@ -108,42 +117,6 @@ def load_merged(root: Path, relative: str, stack: set[str]) -> dict:
                 parts.append(segment)
         included = load_merged(root, "/".join(parts), stack | {normalized})
         deep_merge(merged, included)
-    scripts = config.get("scripts", [])
-    if scripts is not None and not isinstance(scripts, list):
-        raise SystemExit(f"scripts must be an array in {normalized}")
-    declared = []
-    for script in scripts or []:
-        if not isinstance(script, str) or not script.strip():
-            raise SystemExit(f"scripts must contain non-empty paths in {normalized}")
-        parent = normalized.rpartition("/")[0]
-        script_path = f"{parent}/{script}" if parent else script
-        parts = []
-        for segment in script_path.replace("\\", "/").split("/"):
-            if segment in ("", "."):
-                continue
-            if segment == "..":
-                if not parts:
-                    raise SystemExit(f"Script path escapes the project: {script_path}")
-                parts.pop()
-            else:
-                parts.append(segment)
-        resolved = "/".join(parts)
-        if not resolved.lower().endswith(".js"):
-            raise SystemExit(f"Script files must be relative .js paths in {normalized}")
-        if resolved not in declared:
-            declared.append(resolved)
-        if not (root / resolved).is_file():
-            raise SystemExit(f"Missing script file: {resolved}")
-    if declared:
-        existing = merged.setdefault("scripts", [])
-        merged_scripts = []
-        for script in declared:
-            if script not in merged_scripts:
-                merged_scripts.append(script)
-        for script in existing:
-            if script not in merged_scripts:
-                merged_scripts.append(script)
-        merged["scripts"] = merged_scripts
     deep_merge(merged, {key: value for key, value in config.items() if key not in ("includes", "scripts")})
     return merged
 
@@ -495,6 +468,16 @@ def self_test() -> None:
                 raise
         else:
             raise SystemExit("resource path escape was accepted")
+        (root / "app.js").write_text("function app() {}\n", encoding="utf-8")
+        (root / "app.test.js").write_text("throw new Error('test');\n", encoding="utf-8")
+        (root / "app.spec.js").write_text("throw new Error('spec');\n", encoding="utf-8")
+        (root / "tests").mkdir()
+        (root / "tests" / "helper.js").write_text("throw new Error('tests');\n", encoding="utf-8")
+        (root / "test").mkdir()
+        (root / "test" / "unit.js").write_text("throw new Error('test dir');\n", encoding="utf-8")
+        js_names = [name for name, _data in collect(root) if name.endswith(".js")]
+        if js_names != ["app.js"]:
+            raise SystemExit(f"test scripts were not excluded: {js_names}")
     print("embed_resources self-test passed")
 
 

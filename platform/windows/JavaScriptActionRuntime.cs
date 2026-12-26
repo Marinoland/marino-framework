@@ -32,15 +32,13 @@ internal sealed class JavaScriptActionRuntime
     private readonly UiDom dom;
     private readonly Engine engine;
     private readonly NativeApi api;
-    private readonly JsonElement? scripts;
     private readonly HashSet<string> loadedFiles = new(StringComparer.Ordinal);
     private bool invoking;
 
-    internal JavaScriptActionRuntime(JsonElement controls, UiDom dom, JsonElement? scripts = null)
+    internal JavaScriptActionRuntime(JsonElement controls, UiDom dom)
     {
         this.controls = controls;
         this.dom = dom;
-        this.scripts = scripts;
         engine = new Engine();
         api = new NativeApi(engine);
         api.ReportFailure = ReportScriptFailure;
@@ -63,21 +61,19 @@ internal sealed class JavaScriptActionRuntime
 
     internal void Prepare(JsonElement? menus = null)
     {
-        if (scripts is JsonElement files)
+        var embeddedScripts = new List<string>();
+        foreach (string path in EmbeddedResourceData.Files.Keys)
         {
-            if (files.ValueKind != JsonValueKind.Array)
+            if (path.EndsWith(".js", StringComparison.OrdinalIgnoreCase) &&
+                !IsExcludedScript(path))
             {
-                throw new InvalidDataException("scripts must be an array.");
+                embeddedScripts.Add(path);
             }
-            foreach (JsonElement file in files.EnumerateArray())
-            {
-                if (file.ValueKind != JsonValueKind.String ||
-                    string.IsNullOrWhiteSpace(file.GetString()))
-                {
-                    throw new InvalidDataException("scripts must contain non-empty paths.");
-                }
-                LoadScript(file.GetString()!, action: false);
-            }
+        }
+        embeddedScripts.Sort(StringComparer.Ordinal);
+        foreach (string path in embeddedScripts)
+        {
+            LoadScript(path, action: false);
         }
         foreach (JsonProperty control in controls.EnumerateObject())
         {
@@ -283,6 +279,24 @@ internal sealed class JavaScriptActionRuntime
                 $"Action script is not valid JavaScript: {exception.Message}",
                 exception);
         }
+    }
+
+    private static bool IsExcludedScript(string path)
+    {
+        string[] parts = path.Replace('\\', '/').TrimStart('/').Split('/');
+        for (int index = 0; index < parts.Length - 1; index++)
+        {
+            string segment = parts[index];
+            if (segment.Equals("build", StringComparison.OrdinalIgnoreCase) ||
+                segment.Equals("tests", StringComparison.OrdinalIgnoreCase) ||
+                segment.Equals("test", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        string name = parts[^1];
+        return name.EndsWith(".test.js", StringComparison.OrdinalIgnoreCase) ||
+               name.EndsWith(".spec.js", StringComparison.OrdinalIgnoreCase);
     }
 
     private void LoadScript(string file, bool action)
