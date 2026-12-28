@@ -1909,6 +1909,7 @@ internal class ControlRenderer(
         foreground: Int?,
         replace: Boolean = false
     ) {
+        if (view is GraphicsPointerTarget) return
         if (view.tag === controlViewMarker && view !in basePaint) {
             basePaint[view] = BasePaint(background, foreground)
         }

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Jint;
 using Jint.Native;
@@ -9,15 +8,12 @@ namespace Marino.Windows;
 public sealed class SoundApi
 {
     private const int Rate = 22050;
-    private const uint AsyncMemory = 1 | 4 | 2;
-    private static byte[]? current;
-    private static bool warned;
+    internal static readonly SoundMixer Mixer = new();
+    private static readonly SoundOutput Output = new(Mixer);
+    private static GCHandle fallbackBuffer;
 
-    [DllImport("winmm.dll", EntryPoint = "PlaySound")]
-    private static extern bool PlaySound(byte[] sound, IntPtr module, uint flags);
-
-    [DllImport("winmm.dll", EntryPoint = "PlaySound", CharSet = CharSet.Unicode)]
-    private static extern bool PlaySoundStop(string? sound, IntPtr module, uint flags);
+    [DllImport("winmm.dll", EntryPoint = "PlaySoundW", CharSet = CharSet.Unicode)]
+    private static extern bool PlaySoundMemory(IntPtr sound, IntPtr module, uint flags);
 
     public void play(JsValue name)
     {
@@ -28,57 +24,66 @@ public sealed class SoundApi
         string sound = name.AsString();
         if (sound.EndsWith(".wav", StringComparison.OrdinalIgnoreCase))
         {
-            try
+            byte[] data;
+            try { data = EmbeddedResources.ReadBytes(sound); }
+            catch (Exception error) when (error is FileNotFoundException or InvalidDataException)
             {
-                current = EmbeddedResources.ReadBytes(sound);
-                if (!PlaySound(current, IntPtr.Zero, AsyncMemory) && !warned)
-                {
-                    Debug.WriteLine("Sounds will be silent.");
-                    warned = true;
-                }
+                throw new JavaScriptException(new JsString(error.Message));
             }
-            catch (System.IO.FileNotFoundException missing)
+            SoundClip clip;
+            try { clip = SoundClip.FromWav(data); }
+            catch (InvalidDataException)
             {
-                throw new JavaScriptException(new JsString(missing.Message));
+                StopFallback();
+                Mixer.StopLegacy();
+                fallbackBuffer = GCHandle.Alloc(data, GCHandleType.Pinned);
+                if (!PlaySoundMemory(fallbackBuffer.AddrOfPinnedObject(), IntPtr.Zero, 1 | 2 | 4)) StopFallback();
+                return;
             }
-            catch (Exception exception)
-            {
-                if (!warned)
-                {
-                    Debug.WriteLine("Sounds will be silent: " + exception.Message);
-                    warned = true;
-                }
-            }
+            StopFallback();
+            Mixer.PlayLegacy(clip);
+            Output.Start();
             return;
         }
-        (double Frequency, int Milliseconds)[]? notes = Notes(sound);
-        if (notes == null)
-        {
-            throw new JavaScriptException(new JsString($"Unknown sound '{sound}'."));
-        }
+        SoundClip synthesized = Load(sound);
+        StopFallback();
+        Mixer.PlayLegacy(synthesized);
+        Output.Start();
+    }
+
+    internal static SoundClip Load(string sound)
+    {
         try
         {
-            current = Render(notes);
-            if (!PlaySound(current, IntPtr.Zero, AsyncMemory) && !warned)
-            {
-                Debug.WriteLine("Sounds will be silent.");
-                warned = true;
-            }
+            if (sound.EndsWith(".wav", StringComparison.OrdinalIgnoreCase))
+                return SoundClip.FromWav(EmbeddedResources.ReadBytes(sound));
+            var notes = Notes(sound);
+            if (notes == null) throw new JavaScriptException(new JsString($"Unknown sound '{sound}'."));
+            return SoundClip.FromWav(Render(notes));
         }
-        catch (Exception exception)
+        catch (Exception error) when (error is FileNotFoundException or InvalidDataException)
         {
-            if (!warned)
-            {
-                Debug.WriteLine("Sounds will be silent: " + exception.Message);
-                warned = true;
-            }
+            throw new JavaScriptException(new JsString(error.Message));
         }
+    }
+
+    internal static void Play(object owner, string id, string clip, VoiceSettings settings)
+    {
+        Mixer.Play(owner, id, Load(clip), settings);
+        Output.Start();
+    }
+
+    static void StopFallback()
+    {
+        if (!fallbackBuffer.IsAllocated) return;
+        PlaySoundMemory(IntPtr.Zero, IntPtr.Zero, 0x40);
+        fallbackBuffer.Free();
     }
 
     public void stop()
     {
-        PlaySoundStop(null, IntPtr.Zero, 0x40);
-        current = null;
+        StopFallback();
+        Mixer.StopLegacy();
     }
 
     private static (double Frequency, int Milliseconds)[]? Notes(string name) => name switch

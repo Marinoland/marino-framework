@@ -1,0 +1,11 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        { "id": "instance", "components": [], "removed": ["child", 3] }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "expect": { "error": "removed must be an array of ids." }
+}

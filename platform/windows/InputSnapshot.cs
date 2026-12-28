@@ -6,6 +6,8 @@ using Jint.Runtime;
 
 namespace Marino.Windows;
 
+internal readonly record struct ControlActionReading(bool Button, bool Active, double X, double Y, double Value);
+
 /* Frame snapshot of keys, pointers, the wheel, and named actions.
  * Events queue until BeginFrame, which runs only after PrepareFrame. */
 public sealed class InputSnapshot
@@ -14,6 +16,7 @@ public sealed class InputSnapshot
     const string Axis2 = "axis2";
 
     readonly Engine engine;
+    internal Func<string, ControlActionReading?>? ControlReading { get; set; }
     readonly List<InputEvent> pending = new();
     readonly HashSet<string> visibleDown = new();
     readonly HashSet<string> rawDown = new();
@@ -23,6 +26,7 @@ public sealed class InputSnapshot
     readonly Dictionary<string, bool> actionWas = new();
     readonly HashSet<string> actionPressed = new();
     readonly HashSet<string> actionReleased = new();
+    readonly HashSet<string> pendingControlPress = new();
     List<InputMap> maps = new();
     int active;
     double wheelX;
@@ -47,6 +51,11 @@ public sealed class InputSnapshot
     internal void PrepareFrame()
     {
         opened = false;
+    }
+
+    internal void NoteControlPress(string name)
+    {
+        if (!string.IsNullOrEmpty(name)) pendingControlPress.Add(name);
     }
 
     internal void BeginFrame()
@@ -219,14 +228,30 @@ public sealed class InputSnapshot
 
     public JsValue action(JsValue name)
     {
-        InputAction found = FindAction(CodeOf(name));
-        if (found.Kind == Button)
+        string text = CodeOf(name);
+        ControlActionReading? virtualAction = ControlReading?.Invoke(text);
+        InputAction? found = active >= 0 && active < maps.Count
+            ? maps[active].Actions.FirstOrDefault(item => item.Name == text) : null;
+        if (virtualAction is { Active: true } driven)
         {
             var result = new JsObject(engine);
-            result.Set("value", (double)ButtonValue(found));
+            if (driven.Button) result.Set("value", driven.Value != 0 ? 1.0 : 0.0);
+            else
+            {
+                result.Set("x", Math.Clamp(driven.X, -1, 1));
+                result.Set("y", Math.Clamp(driven.Y, -1, 1));
+            }
             return result;
         }
-        (double x, double y) = AxisValue(found);
+        if (found == null && virtualAction == null)
+            throw new JavaScriptException(new JsString($"Unknown action '{text}'."));
+        if (found?.Kind == Button || (found == null && virtualAction!.Value.Button))
+        {
+            var result = new JsObject(engine);
+            result.Set("value", found == null ? 0.0 : (double)ButtonValue(found));
+            return result;
+        }
+        (double x, double y) = found == null ? (0.0, 0.0) : AxisValue(found);
         var axis = new JsObject(engine);
         axis.Set("x", x);
         axis.Set("y", y);
@@ -253,17 +278,6 @@ public sealed class InputSnapshot
     {
         if (active < 0 || active >= maps.Count) return false;
         return maps[active].Actions.Any(item => item.Name == name);
-    }
-
-    InputAction FindAction(string name)
-    {
-        if (active < 0 || active >= maps.Count)
-        {
-            throw new JavaScriptException(new JsString($"Unknown action '{name}'."));
-        }
-        InputAction? found = maps[active].Actions.FirstOrDefault(item => item.Name == name);
-        if (found == null) throw new JavaScriptException(new JsString($"Unknown action '{name}'."));
-        return found;
     }
 
     bool Held(string code, bool global)
@@ -399,16 +413,28 @@ public sealed class InputSnapshot
     {
         actionPressed.Clear();
         actionReleased.Clear();
-        if (active < 0 || active >= maps.Count) return;
+        if (active < 0 || active >= maps.Count)
+        {
+            pendingControlPress.Clear();
+            return;
+        }
         foreach (InputAction action in maps[active].Actions)
         {
             if (action.Kind != Button) continue;
-            bool now = ButtonValue(action) == 1;
+            ControlActionReading? virtualAction = ControlReading?.Invoke(action.Name);
+            bool now = virtualAction is { Active: true, Button: true } driven
+                ? driven.Value != 0 : ButtonValue(action) == 1;
             bool was = actionWas.TryGetValue(action.Name, out bool previous) && previous;
             if (now && !was) actionPressed.Add(action.Name);
             if (!now && was) actionReleased.Add(action.Name);
+            if (!now && !was && pendingControlPress.Contains(action.Name))
+            {
+                actionPressed.Add(action.Name);
+                actionReleased.Add(action.Name);
+            }
             actionWas[action.Name] = now;
         }
+        pendingControlPress.Clear();
     }
 
     JsObject PointObject(double x, double y, bool isDown)

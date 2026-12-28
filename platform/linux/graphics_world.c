@@ -690,10 +690,8 @@ static const char *inverse_rotate2(double x, double y, double degrees, double *o
     double angle = degrees * G_PI / 180.0;
     double c = cos(angle);
     double s = sin(angle);
-    double det = c * c - s * s;
-    if (det < 1e-12 && det > -1e-12) return "keepWorld cannot undo that parent rotation.";
-    *out_x = (c * x - s * y) / det;
-    *out_y = (-s * x + c * y) / det;
+    *out_x = c * x + s * y;
+    *out_y = -s * x + c * y;
     return NULL;
 }
 
@@ -783,7 +781,7 @@ static void rotate2(double x, double y, double degrees, double *out_x, double *o
     double angle = degrees * G_PI / 180.0;
     double c = cos(angle);
     double s = sin(angle);
-    *out_x = x * c + y * s;
+    *out_x = x * c - y * s;
     *out_y = x * s + y * c;
 }
 

@@ -104,11 +104,110 @@ function frame(world, dt, calls) {
   world.drain(note);
   world.queuePhase("lateUpdate");
   world.drain(note);
+  if (!world.isPaused()) world.finishFrame();
   world.stepTimers(note);
 }
 
 function applyStep(world, files, scenePath, step, calls) {
   const op = step.op;
+  if (op === "capture") {
+    calls.push(`capture:${world.capture()}`);
+    return;
+  }
+  if (op === "apply") {
+    world.apply(step.value);
+    return;
+  }
+  if (op === "tryApply") {
+    try { world.apply(step.value); } catch (error) { calls.push(`applyError:${error.message}`); }
+    return;
+  }
+  if (op === "tile") {
+    calls.push(`tile:${step.id}:${world.tile(step.id, step.column, step.row)}`);
+    return;
+  }
+  if (op === "setTile") {
+    world.setTile(step.id, step.column, step.row, step.tile);
+    return;
+  }
+  if (op === "path") {
+    calls.push(`path:${step.id}:${JSON.stringify(world.path(step.id, step.fromColumn, step.fromRow, step.toColumn, step.toRow))}`);
+    return;
+  }
+  if (op === "tileDraw") {
+    for (const cell of world.drawList().filter((item) => item.tile !== undefined && item.id.startsWith(`${step.id}#`)))
+      calls.push(`tileDraw:${cell.id}:${cell.x}:${cell.y}:${cell.width}:${cell.height}`);
+    return;
+  }
+  if (op === "timeline") {
+    world.timeline(step.id, step.action);
+    return;
+  }
+  if (op === "animator") {
+    calls.push(`animator:${step.id}:${world.animator(step.id).state}`);
+    return;
+  }
+  if (op === "emit") {
+    world.emit(step.id, step.count);
+    return;
+  }
+  if (op === "particles") {
+    const visuals = world.visuals().filter((visual) => visual.id === step.id && visual.kind === "sprite");
+    for (const visual of visuals) calls.push(`particle:${step.id}:${visual.x}:${visual.y}:${visual.width}`);
+    return;
+  }
+  if (op === "pool") {
+    if (!world.templates.has(step.path)) {
+      const loaded = loadScene({ objects: [{ id: "pool-template", component: step.path }] },
+        "app.scene", (resourcePath) => textFor(files, resourcePath));
+      world.defineTemplate(step.path, loaded.placements[0]);
+    }
+    const id = world.pool(step.path, step.count);
+    world.drain(invoke(calls));
+    calls.push(`pool:${id}`);
+    return;
+  }
+  if (op === "acquire") {
+    const id = world.acquire(step.pool, step.x, step.y, step.z);
+    world.drain(invoke(calls));
+    calls.push(`acquire:${id}`);
+    return;
+  }
+  if (op === "release") {
+    world.release(step.id);
+    world.drain(invoke(calls));
+    return;
+  }
+  if (op === "setGravity") {
+    world.setGravity({ x: step.x, y: step.y });
+    return;
+  }
+  if (op === "setVelocity") {
+    world.setVelocity(step.id, step.vx, step.vy);
+    return;
+  }
+  if (op === "setPhysicsMatrix") {
+    world.setPhysicsMatrix(step.matrix);
+    return;
+  }
+  if (op === "bodyState") {
+    calls.push(`bodyState:${step.id}:${JSON.stringify(world.bodyState(step.id))}`);
+    return;
+  }
+  if (op === "move3d") {
+    const result = world.move3d(step.id, step.dx, step.dy, step.dz);
+    calls.push(`move3d:${step.id}:${result.grounded}`);
+    return;
+  }
+  if (op === "raycast3d") {
+    calls.push(`raycast3d:${JSON.stringify(world.raycast3d(step.origin, step.direction, step.mask))}`);
+    return;
+  }
+  if (op === "move2d") {
+    const result = world.move2d(step.id, step.dx, step.dy);
+    calls.push(`move2d:${step.id}:${result.x}:${result.y}:${result.grounded}`);
+    return;
+  }
   if (op === "frame") {
     frame(world, step.dt, calls);
     return;
@@ -243,11 +342,16 @@ export function runFixture(document) {
   const world = createWorld("fixture");
   if (fixture.sprites !== undefined) world.defineSprites(fixture.sprites);
   for (const key of Object.keys(files)) {
-    if (!key.endsWith(".clip.json")) continue;
+    if (!key.endsWith(".clip.json") && !key.endsWith(".timeline.json") && !key.endsWith(".tileset.json")) continue;
     const value = files[key];
-    world.defineClip(key, typeof value === "string" ? JSON.parse(value) : value);
+    const document = typeof value === "string" ? JSON.parse(value) : value;
+    if (key.endsWith(".clip.json")) world.defineClip(key, document);
+    else if (key.endsWith(".timeline.json")) world.defineTimeline(key, document);
+    else world.defineTileset(key, document);
   }
   const calls = [];
+  if (fixture.timelineAudio !== false) world.playSound = (path) => calls.push(`timelineAudio:${path}`);
+  world.loadTimelineScene = (path) => calls.push(`timelineLoad:${path}`);
   const before = knownIds(world);
   try {
     for (const placement of loaded.placements) world.place(placement);

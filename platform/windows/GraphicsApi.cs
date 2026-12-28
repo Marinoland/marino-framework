@@ -14,6 +14,15 @@ internal sealed class GraphicsNode
 {
     internal string Id = "";
     internal bool Mesh;
+    internal bool HasEndDown;
+    internal double EndDownX, EndDownY, EndDownZ;
+    internal bool Plane;
+    internal double RightX, RightY, RightZ, DownX, DownY, DownZ;
+    internal string Shape = "box";
+    internal string MeshPath = "";
+    internal float[]? MeshVertices;
+    internal float[]? MeshUvs;
+    internal GraphicsMaterial? Material;
     internal double X;
     internal double Y;
     internal double Z;
@@ -29,6 +38,8 @@ internal sealed class GraphicsNode
     internal bool Circle;
     internal float[] Color = { 1, 1, 1, 1 };
     internal string Image = "";
+    internal string Space = "screen";
+    internal bool Tile;
     internal float U0;
     internal float V0;
     internal float U1 = 1;
@@ -82,6 +93,23 @@ internal static class SpriteImages
     internal static bool TryGet(string path, out SpriteImage? image)
     {
         return Cache.TryGetValue(FilePath(path), out image);
+    }
+
+    internal static double AlphaAt(string path, double u, double v)
+    {
+        if (path.Length == 0 || !TryGet(path, out SpriteImage? image) || image == null) return 1;
+        bool repeat = image.Address == 1;
+        u = repeat ? u - Math.Floor(u) : Math.Clamp(u, 0, 1);
+        v = repeat ? v - Math.Floor(v) : Math.Clamp(v, 0, 1);
+        int Index(int value, int size) => repeat ? (value % size + size) % size : Math.Clamp(value, 0, size - 1);
+        double Pixel(int x, int y) => image.Rgba[(Index(y, image.Height) * image.Width + Index(x, image.Width)) * 4 + 3] / 255.0;
+        double x = u * image.Width, y = v * image.Height;
+        if (image.Filter == 0) return Pixel((int)Math.Floor(x), (int)Math.Floor(y));
+        x -= 0.5; y -= 0.5;
+        int x0 = (int)Math.Floor(x), y0 = (int)Math.Floor(y);
+        double fx = x - x0, fy = y - y0;
+        return (Pixel(x0, y0) * (1 - fx) + Pixel(x0 + 1, y0) * fx) * (1 - fy) +
+            (Pixel(x0, y0 + 1) * (1 - fx) + Pixel(x0 + 1, y0 + 1) * fx) * fy;
     }
 
     internal static void Sampling(string path, out int filter, out int address)
@@ -277,6 +305,10 @@ internal sealed class GraphicsSceneState
     internal double TargetY;
     internal double TargetZ;
     internal double Fov = 45;
+    internal string Projection = "perspective";
+    internal double CameraSize = 5;
+    internal double Near = 0.1;
+    internal double Far = 100;
     internal float ClearR = 16f / 255f;
     internal float ClearG = 20f / 255f;
     internal float ClearB = 24f / 255f;
@@ -292,11 +324,27 @@ public sealed class GraphicsApi
     {
         this.engine = engine;
         this.input = input;
+        input.ControlReading = ControlReading;
     }
 
     internal Engine Engine => engine;
 
     internal InputSnapshot Input => input;
+
+    ControlActionReading? ControlReading(string name)
+    {
+        ControlActionReading? idle = null;
+        foreach (GraphicsControl control in controls.Values)
+        {
+            if (control.IsDisposed || control.Failed) continue;
+            if (!control.Stage.World.TryActionReading(name, out bool button, out bool active,
+                    out double x, out double y, out double value)) continue;
+            var reading = new ControlActionReading(button, active, x, y, value);
+            if (active) return reading;
+            idle ??= reading;
+        }
+        return idle;
+    }
 
     internal bool TryGraphicsPoint(Point screen, out double x, out double y)
     {
@@ -367,6 +415,16 @@ public sealed class GraphicsStage
         this.control = control;
         this.scenePath = scenePath;
         world = new GraphicsWorld(viewId);
+        world.TimelineLog = Console.WriteLine;
+        world.TimelineScene = path => ReplaceScene(new JsString(path), true);
+#if MARINO_CAP_SOUND
+        var timelineSound = new SoundApi();
+        world.TimelineAudio = path => timelineSound.play(new JsString(path));
+        world.AudioPlay = SoundApi.Play;
+        world.AudioStop = SoundApi.Mixer.Stop;
+        world.AudioUpdate = SoundApi.Mixer.Update;
+        world.AudioMix = SoundApi.Mixer.Mix;
+#endif
     }
 
     internal GraphicsSceneState Scene => scene;
@@ -409,7 +467,7 @@ public sealed class GraphicsStage
         Guard();
         JsObject source = RequireObject(description, "camera");
         Dictionary<string, double> fields = world.ReadCameraFields(source);
-        CameraState next = world.PeekCamera(fields);
+        CameraState next = world.PeekCamera(fields, projection: world.ReadCameraProjection(source));
         string? error = GraphicsMath.CameraError(
             next.X, next.Y, next.Z, next.TargetX, next.TargetY, next.TargetZ, next.Fov);
         if (error != null) throw new JavaScriptException(new JsString(error));
@@ -448,6 +506,8 @@ public sealed class GraphicsStage
         if (visual.Mesh)
         {
             result.Set("shape", visual.Shape);
+            result.Set("mesh", visual.MeshPath);
+            result.Set("material", visual.MaterialPath);
             result.Set("depth", visual.Depth);
             result.Set("rotationX", visual.RotationX);
             result.Set("rotationY", visual.RotationY);
@@ -526,6 +586,302 @@ public sealed class GraphicsStage
             FinishWorldEdit();
             throw;
         }
+    }
+
+    public string pool(JsValue path, JsValue count)
+    {
+        Guard();
+        if (!count.IsNumber() || !double.IsFinite(count.AsNumber()) ||
+            count.AsNumber() != Math.Floor(count.AsNumber()) || count.AsNumber() < 1 || count.AsNumber() > 200)
+            throw new JavaScriptException(new JsString("count must be from 1 through 200."));
+        if (!path.IsString() || path.AsString().Length == 0)
+            throw new JavaScriptException(new JsString("pool requires a component path."));
+        string id = world.Pool(path.AsString(), (int)count.AsNumber());
+        world.Drain(InvokeCall);
+        FinishWorldEdit();
+        return id;
+    }
+
+    public string acquire(JsValue poolId, JsValue x, JsValue y, JsValue z)
+    {
+        Guard();
+        if (!poolId.IsString()) throw new JavaScriptException(new JsString("acquire requires a pool id."));
+        string id = world.Acquire(poolId.AsString(),
+            x.IsNumber() ? x.AsNumber() : double.NaN,
+            y.IsNumber() ? y.AsNumber() : double.NaN,
+            z.IsNumber() ? z.AsNumber() : double.NaN);
+        world.Drain(InvokeCall);
+        FinishWorldEdit();
+        return id;
+    }
+
+    public void release(JsValue id)
+    {
+        Guard();
+        if (id.IsString()) world.Release(id.AsString());
+        world.Drain(InvokeCall);
+        FinishWorldEdit();
+    }
+
+    public void emit(JsValue id, JsValue count)
+    {
+        Guard();
+        if (!id.IsString() || id.AsString().Length == 0)
+            throw new JavaScriptException(new JsString("emit requires a graphics object id."));
+        world.Emit(id.AsString(), count.IsNumber() ? count.AsNumber() : double.NaN);
+        FinishWorldEdit();
+    }
+
+    static double TileNumber(JsValue value) => value.IsNumber() ? value.AsNumber() : double.NaN;
+
+    public double tile(JsValue id, JsValue column, JsValue row)
+    {
+        Guard();
+        return world.Tile(MotionId(id, "tile"), TileNumber(column), TileNumber(row));
+    }
+
+    public void setTile(JsValue id, JsValue column, JsValue row, JsValue value)
+    {
+        Guard();
+        world.SetTile(MotionId(id, "setTile"), TileNumber(column), TileNumber(row), TileNumber(value));
+        FinishWorldEdit();
+    }
+
+    public JsValue path(JsValue id, JsValue fromColumn, JsValue fromRow, JsValue toColumn, JsValue toRow)
+    {
+        Guard();
+        List<GraphicsWorld.TilePoint>? points = world.Path(MotionId(id, "path"), TileNumber(fromColumn),
+            TileNumber(fromRow), TileNumber(toColumn), TileNumber(toRow));
+        if (points == null) return JsValue.Null;
+        return new JsArray(api.Engine, points.Select(point =>
+        {
+            var value = new JsObject(api.Engine);
+            value.Set("column", point.Column);
+            value.Set("row", point.Row);
+            return (JsValue)value;
+        }).ToArray());
+    }
+
+    public string capture()
+    {
+        Guard();
+        return world.Capture();
+    }
+
+    public void audio(JsValue id, JsValue action)
+    {
+        Guard();
+        world.Audio(MotionId(id, "audio"), action.IsString() ? action.AsString() : action.ToString());
+    }
+
+    public void mix(JsValue group, JsValue volume)
+    {
+        Guard();
+        world.Mix(group.IsString() ? group.AsString() : group.ToString(), QueryNumber(volume, "volume"));
+    }
+
+    static GraphicsWorld.NavPoint NavPoint(JsValue value, string name)
+    {
+        if (!value.IsObject() || value.IsArray()) throw new JavaScriptException(new JsString($"{name} must be an object."));
+        var point = value.AsObject();
+        return new GraphicsWorld.NavPoint(QueryNumber(point.Get("x"), $"{name}.x"),
+            QueryNumber(point.Get("y"), $"{name}.y"), QueryNumber(point.Get("z"), $"{name}.z"));
+    }
+
+    public JsValue navPath(JsValue path, JsValue from, JsValue to)
+    {
+        Guard();
+        List<GraphicsWorld.NavPoint>? points = world.NavPath(MotionId(path, "navPath"),
+            NavPoint(from, "from"), NavPoint(to, "to"));
+        if (points == null) return JsValue.Null;
+        return new JsArray(api.Engine, points.Select(point =>
+        {
+            var value = new JsObject(api.Engine);
+            value.Set("x", point.X); value.Set("y", point.Y); value.Set("z", point.Z);
+            return (JsValue)value;
+        }).ToArray());
+    }
+
+    public void navBlock(JsValue path, JsValue x, JsValue z, JsValue radius)
+    {
+        Guard();
+        world.NavBlock(MotionId(path, "navBlock"), QueryNumber(x, "x"), QueryNumber(z, "z"),
+            QueryNumber(radius, "radius"));
+    }
+
+    public void navClear(JsValue path)
+    {
+        Guard();
+        world.NavClear(MotionId(path, "navClear"));
+    }
+
+    public void apply(JsValue snapshot)
+    {
+        Guard();
+        world.ApplyCaptureJs(snapshot);
+        FinishWorldEdit();
+    }
+
+    static double QueryNumber(JsValue value, string name)
+    {
+        if (!value.IsNumber() || !double.IsFinite(value.AsNumber()))
+            throw new JavaScriptException(new JsString($"{name} must be a finite number."));
+        return value.AsNumber();
+    }
+
+    static uint QueryMask(JsValue mask) =>
+        mask.IsUndefined() || mask.IsNull() ? uint.MaxValue : Jint.Runtime.TypeConverter.ToUint32(mask);
+
+    public JsValue raycast2d(JsValue x, JsValue y, JsValue dx, JsValue dy) =>
+        raycast2d(x, y, dx, dy, JsValue.Undefined);
+
+    public JsValue raycast2d(JsValue x, JsValue y, JsValue dx, JsValue dy, JsValue mask)
+    {
+        Guard();
+        GraphicsWorld.RayHit2d? hit = world.Raycast2d(QueryNumber(x, "x"), QueryNumber(y, "y"),
+            QueryNumber(dx, "dx"), QueryNumber(dy, "dy"), QueryMask(mask));
+        if (hit == null) return JsValue.Null;
+        var result = new JsObject(api.Engine);
+        result.Set("id", hit.Value.Id);
+        result.Set("x", hit.Value.X);
+        result.Set("y", hit.Value.Y);
+        result.Set("nx", hit.Value.Nx);
+        result.Set("ny", hit.Value.Ny);
+        result.Set("distance", hit.Value.Distance);
+        return result;
+    }
+
+    public JsArray overlap2d(JsValue x, JsValue y, JsValue radius) =>
+        overlap2d(x, y, radius, JsValue.Undefined);
+
+    public JsArray overlap2d(JsValue x, JsValue y, JsValue radius, JsValue mask)
+    {
+        Guard();
+        List<string> ids = world.Overlap2d(QueryNumber(x, "x"), QueryNumber(y, "y"),
+            QueryNumber(radius, "radius"), QueryMask(mask));
+        return new JsArray(api.Engine, ids.Select(item => (JsValue)item).ToArray());
+    }
+
+    public JsObject safeArea()
+    {
+        Guard();
+        var result = new JsObject(api.Engine);
+        result.Set("left", 0);
+        result.Set("top", 0);
+        result.Set("right", 0);
+        result.Set("bottom", 0);
+        return result;
+    }
+
+    public void setGravity(JsValue value)
+    {
+        Guard();
+        if (!value.IsObject() || value.IsArray()) throw new JavaScriptException(new JsString("gravity must be an object."));
+        var gravity = value.AsObject();
+        world.SetGravity2d(QueryNumber(gravity.Get("x"), "gravity.x"), QueryNumber(gravity.Get("y"), "gravity.y"));
+    }
+
+    public void setPhysicsMatrix(JsValue matrix)
+    {
+        Guard();
+        world.SetPhysicsMatrixFromJs(matrix);
+    }
+
+    public void setVelocity(JsValue id, JsValue vx, JsValue vy)
+    {
+        Guard();
+        if (!id.IsString() || id.AsString().Length == 0)
+            throw new JavaScriptException(new JsString("velocity requires a graphics object id."));
+        world.SetVelocity2d(id.AsString(), QueryNumber(vx, "vx"), QueryNumber(vy, "vy"));
+        RefreshAnimation();
+    }
+
+    public JsObject bodyState(JsValue id)
+    {
+        Guard();
+        if (!id.IsString() || id.AsString().Length == 0)
+            throw new JavaScriptException(new JsString("body requires a graphics object id."));
+        var state = world.BodyState2d(id.AsString());
+        var result = new JsObject(api.Engine);
+        result.Set("x", state.X);
+        result.Set("y", state.Y);
+        result.Set("vx", state.Vx);
+        result.Set("vy", state.Vy);
+        result.Set("rotation", state.Rotation);
+        return result;
+    }
+
+    public JsObject move2d(JsValue id, JsValue dx, JsValue dy)
+    {
+        Guard();
+        if (!id.IsString() || id.AsString().Length == 0)
+            throw new JavaScriptException(new JsString("move2d requires a graphics object id."));
+        if (!dx.IsNumber() || !double.IsFinite(dx.AsNumber()))
+            throw new JavaScriptException(new JsString("dx must be a finite number."));
+        if (!dy.IsNumber() || !double.IsFinite(dy.AsNumber()))
+            throw new JavaScriptException(new JsString("dy must be a finite number."));
+        GraphicsWorld.CharacterMove2d moved = world.Move2d(id.AsString(), dx.AsNumber(), dy.AsNumber());
+        FinishWorldEdit();
+        var result = new JsObject(api.Engine);
+        result.Set("x", moved.X);
+        result.Set("y", moved.Y);
+        result.Set("grounded", moved.Grounded);
+        return result;
+    }
+
+    public JsObject move3d(JsValue id, JsValue dx, JsValue dy, JsValue dz)
+    {
+        Guard();
+        if (!id.IsString() || id.AsString().Length == 0)
+            throw new JavaScriptException(new JsString("move3d requires a graphics object id."));
+        GraphicsWorld.MoveResult3d moved = world.Move3d(id.AsString(), QueryNumber(dx, "dx"),
+            QueryNumber(dy, "dy"), QueryNumber(dz, "dz"));
+        FinishWorldEdit();
+        var result = new JsObject(api.Engine);
+        result.Set("grounded", moved.Grounded);
+        return result;
+    }
+
+    public JsValue raycast3d(JsValue origin, JsValue direction) => raycast3d(origin, direction, JsValue.Undefined);
+
+    public JsValue raycast3d(JsValue origin, JsValue direction, JsValue mask)
+    {
+        Guard();
+        if (!origin.IsObject() || origin.IsArray()) throw new JavaScriptException(new JsString("origin must be an object."));
+        if (!direction.IsObject() || direction.IsArray()) throw new JavaScriptException(new JsString("direction must be an object."));
+        var start = origin.AsObject();
+        var delta = direction.AsObject();
+        GraphicsWorld.RayHit3d? hit = world.Raycast3d(
+            QueryNumber(start.Get("x"), "origin.x"), QueryNumber(start.Get("y"), "origin.y"), QueryNumber(start.Get("z"), "origin.z"),
+            QueryNumber(delta.Get("x"), "direction.x"), QueryNumber(delta.Get("y"), "direction.y"), QueryNumber(delta.Get("z"), "direction.z"), QueryMask(mask));
+        if (hit == null) return JsValue.Null;
+        var result = new JsObject(api.Engine);
+        result.Set("id", hit.Value.Id);
+        result.Set("x", hit.Value.X); result.Set("y", hit.Value.Y); result.Set("z", hit.Value.Z);
+        result.Set("nx", hit.Value.Nx); result.Set("ny", hit.Value.Ny); result.Set("nz", hit.Value.Nz);
+        result.Set("distance", hit.Value.Distance);
+        return result;
+    }
+
+    public void setVelocity3d(JsValue id, JsValue vx, JsValue vy, JsValue vz)
+    {
+        Guard();
+        if (!id.IsString() || id.AsString().Length == 0)
+            throw new JavaScriptException(new JsString("velocity3d requires a graphics object id."));
+        world.SetVelocity3d(id.AsString(), QueryNumber(vx, "vx"), QueryNumber(vy, "vy"), QueryNumber(vz, "vz"));
+        RefreshAnimation();
+    }
+
+    public JsObject bodyState3d(JsValue id)
+    {
+        Guard();
+        if (!id.IsString() || id.AsString().Length == 0)
+            throw new JavaScriptException(new JsString("body3d requires a graphics object id."));
+        var state = world.BodyState3d(id.AsString());
+        var result = new JsObject(api.Engine);
+        result.Set("x", state.X); result.Set("y", state.Y); result.Set("z", state.Z);
+        result.Set("vx", state.Vx); result.Set("vy", state.Vy); result.Set("vz", state.Vz);
+        return result;
     }
 
     public void setComponentEnabled(JsValue id, JsValue index, JsValue enabled)
@@ -660,6 +1016,13 @@ public sealed class GraphicsStage
             return result;
         }
         throw new JavaScriptException(new JsString($"Graphics object '{objectId}' has no animator."));
+    }
+
+    public void timeline(JsValue id, JsValue action)
+    {
+        Guard();
+        world.Timeline(MotionId(id, "timeline"), action.IsString() ? action.AsString() : action.ToString());
+        RefreshAnimation();
     }
 
     static string MotionId(JsValue id, string label)
@@ -909,16 +1272,30 @@ public sealed class GraphicsStage
         }
     }
 
-    internal void DeliverPointer(string type, double x, double y)
+    internal void DeliverPointer(string type, double x, double y) => DeliverPointerWithId(type, x, y, 0);
+
+    internal void DeliverPointerWithId(string type, double x, double y, int pointerId)
     {
-        if (!hasPointer || control.Failed) return;
+        if (control.Failed) return;
+        bool consumed;
+        try
+        {
+            consumed = world.OfferPointer(type, x, y, pointerId);
+            if (consumed && type == "down" && world.PointerButtonAction(pointerId) is string action)
+                api.Input.NoteControlPress(action);
+            world.Drain(InvokeCall);
+            FinishWorldEdit();
+        }
+        catch (Exception exception) { control.Report(exception.Message); return; }
+        if (consumed) return;
+        if (!hasPointer) return;
         try
         {
             var pointer = new JsObject(api.Engine);
             pointer.Set("type", type);
             pointer.Set("x", x);
             pointer.Set("y", y);
-            pointer.Set("pointerId", 0);
+            pointer.Set("pointerId", pointerId);
             api.Engine.Invoke(pointerHandler, pointer);
         }
         catch (Exception exception)
@@ -985,6 +1362,7 @@ public sealed class GraphicsStage
             world.Drain(InvokeCall);
             world.QueuePhase("lateUpdate");
             world.Drain(InvokeCall);
+            world.FinishFrame();
             world.StepTimers(InvokeCall);
         }
         catch (Exception exception)
@@ -1003,6 +1381,7 @@ public sealed class GraphicsStage
 
     internal void FinishWorldEdit()
     {
+        world.UpdateAudio();
         SyncFromWorld();
         RefreshAnimation();
         control.PresentScene();
@@ -1016,35 +1395,122 @@ public sealed class GraphicsStage
 
     internal void SyncFromWorld()
     {
+        world.SetViewport(control.ClientSize.Width, control.ClientSize.Height);
         var next = new List<GraphicsNode>();
         foreach (VisualSnapshot visual in world.Visuals())
         {
             string image = visual.Image ?? "";
-            SpriteImages.UvWindow(image, out float u0, out float v0, out float u1, out float v1);
-            next.Add(new GraphicsNode
+            string frameImage = visual.Frame.Length == 0 ? image : SpriteImages.FilePath(image) + "#" + visual.Frame;
+            SpriteImages.UvWindow(frameImage, out float u0, out float v0, out float u1, out float v1);
+            if (visual.HasUv) { u0 = visual.U0; v0 = visual.V0; u1 = visual.U1; v1 = visual.V1; }
+            SpriteImages.TryGet(image, out SpriteImage? texture);
+            void Add(string id, double x, double y, double width, double height, double anchorX, double anchorY,
+                float left, float top, float right, float bottom, bool tile,
+                double planeX = 0, double planeY = 0, double planeWidth = 1, double planeHeight = 1)
             {
-                Id = visual.Id,
-                Mesh = visual.Mesh,
-                X = visual.X,
-                Y = visual.Y,
-                Z = visual.Z,
-                Width = visual.Width,
-                Height = visual.Height,
-                Depth = visual.Depth,
-                Rotation = visual.Rotation,
-                RotationX = visual.RotationX,
-                RotationY = visual.RotationY,
-                RotationZ = visual.RotationZ,
-                AnchorX = visual.AnchorX,
-                AnchorY = visual.AnchorY,
-                Circle = visual.Circle,
-                Color = GraphicsWorld.ToColor(visual.Color),
-                Image = image,
-                U0 = u0,
-                V0 = v0,
-                U1 = u1,
-                V1 = v1,
-            });
+                if (visual.FlipX) (left, right) = (right, left);
+                if (visual.FlipY) (top, bottom) = (bottom, top);
+                next.Add(new GraphicsNode
+                {
+                    Id = id,
+                    Mesh = visual.Mesh,
+                    Shape = visual.Shape,
+                    MeshPath = visual.MeshPath,
+                    MeshVertices = visual.MeshVertices,
+                    MeshUvs = visual.MeshUvs,
+                    Material = visual.Material,
+                    X = visual.Plane ? visual.X + planeX * visual.RightX + planeY * visual.DownX : x,
+                    Y = visual.Plane ? visual.Y + planeX * visual.RightY + planeY * visual.DownY : y,
+                    Z = visual.Plane ? visual.Z + planeX * visual.RightZ + planeY * visual.DownZ : visual.Z,
+                    Plane = visual.Plane,
+                    RightX = visual.RightX * planeWidth,
+                    RightY = visual.RightY * planeWidth,
+                    RightZ = visual.RightZ * planeWidth,
+                    DownX = visual.DownX * planeHeight,
+                    DownY = visual.DownY * planeHeight,
+                    DownZ = visual.DownZ * planeHeight,
+                    HasEndDown = visual.HasEndDown,
+                    EndDownX = visual.EndDownX * planeHeight,
+                    EndDownY = visual.EndDownY * planeHeight,
+                    EndDownZ = visual.EndDownZ * planeHeight,
+                    Width = width,
+                    Height = height,
+                    Depth = visual.Depth,
+                    Rotation = visual.Rotation,
+                    RotationX = visual.RotationX,
+                    RotationY = visual.RotationY,
+                    RotationZ = visual.RotationZ,
+                    AnchorX = anchorX,
+                    AnchorY = anchorY,
+                    Circle = visual.Circle,
+                    Color = GraphicsWorld.ToColor(visual.Color),
+                    Image = image,
+                    Space = visual.Space,
+                    Tile = tile,
+                    U0 = left,
+                    V0 = top,
+                    U1 = right,
+                    V1 = bottom,
+                });
+            }
+            if (visual.HasSlice)
+            {
+                if (texture == null || texture.Width <= 0 || texture.Height <= 0)
+                    throw new JavaScriptException(new JsString("sprite slice needs a texture size."));
+                double left = visual.SliceLeft, right = visual.SliceRight, top = visual.SliceTop, bottom = visual.SliceBottom;
+                if (left + right > visual.Width && left + right > 0)
+                {
+                    double fit = visual.Width / (left + right);
+                    left *= fit; right *= fit;
+                }
+                if (top + bottom > visual.Height && top + bottom > 0)
+                {
+                    double fit = visual.Height / (top + bottom);
+                    top *= fit; bottom *= fit;
+                }
+                double midWidth = Math.Max(0, visual.Width - left - right);
+                double midHeight = Math.Max(0, visual.Height - top - bottom);
+                double[] widths = { left, midWidth, right }, heights = { top, midHeight, bottom };
+                double[] columns = { left / 2, left + midWidth / 2, left + midWidth + right / 2 };
+                double[] rows = { top / 2, top + midHeight / 2, top + midHeight + bottom / 2 };
+                float[] us = { u0, u0 + (float)(visual.SliceLeft / texture.Width) * (u1 - u0),
+                    u1 - (float)(visual.SliceRight / texture.Width) * (u1 - u0), u1 };
+                float[] vs = { v0, v0 + (float)(visual.SliceTop / texture.Height) * (v1 - v0),
+                    v1 - (float)(visual.SliceBottom / texture.Height) * (v1 - v0), v1 };
+                double radians = visual.Rotation * Math.PI / 180;
+                double cos = Math.Cos(radians), sin = Math.Sin(radians);
+                for (int row = 0; row < 3; row++)
+                for (int column = 0; column < 3; column++)
+                {
+                    double localX = -visual.AnchorX * visual.Width + columns[column];
+                    double localY = visual.Space == "world"
+                        ? visual.AnchorY * visual.Height - rows[row]
+                        : -visual.AnchorY * visual.Height + rows[row];
+                    Add($"{visual.Id}#slice{row * 3 + column}", visual.X + localX * cos - localY * sin,
+                        visual.Y + localX * sin + localY * cos, widths[column], heights[row], 0.5, 0.5,
+                        us[column], vs[row], us[column + 1], vs[row + 1], false,
+                        visual.Width == 0 ? 0 : (columns[column] - widths[column] / 2) / visual.Width,
+                        visual.Height == 0 ? 0 : (rows[row] - heights[row] / 2) / visual.Height,
+                        visual.Width == 0 ? 0 : widths[column] / visual.Width,
+                        visual.Height == 0 ? 0 : heights[row] / visual.Height);
+                }
+            }
+            else
+            {
+                if (visual.Tile && texture != null && texture.Width > 0 && texture.Height > 0)
+                {
+                    float spanU = Math.Abs(u1 - u0), spanV = Math.Abs(v1 - v0);
+                    double frameWidth = spanU * texture.Width, frameHeight = spanV * texture.Height;
+                    if (frameWidth > 0 && frameHeight > 0)
+                    {
+                        u0 = Math.Min(u0, u1); v0 = Math.Min(v0, v1);
+                        u1 = u0 + spanU * (float)(visual.Width / frameWidth);
+                        v1 = v0 + spanV * (float)(visual.Height / frameHeight);
+                    }
+                }
+                Add(visual.Id, visual.X, visual.Y, visual.Width, visual.Height, visual.AnchorX, visual.AnchorY,
+                    u0, v0, u1, v1, visual.Tile);
+            }
         }
         scene.Nodes.Clear();
         scene.Order.Clear();
@@ -1053,10 +1519,8 @@ public sealed class GraphicsStage
             scene.Nodes[node.Id] = node;
             scene.Order.Add(node);
         }
-        List<CameraState> cameras = world.Cameras();
-        if (cameras.Count > 0)
         {
-            CameraState camera = cameras[0];
+            CameraState camera = world.Cameras().FirstOrDefault() ?? new CameraState();
             scene.CameraX = camera.X;
             scene.CameraY = camera.Y;
             scene.CameraZ = camera.Z;
@@ -1064,6 +1528,10 @@ public sealed class GraphicsStage
             scene.TargetY = camera.TargetY;
             scene.TargetZ = camera.TargetZ;
             scene.Fov = camera.Fov;
+            scene.Projection = camera.Projection;
+            scene.CameraSize = camera.Size;
+            scene.Near = camera.Near;
+            scene.Far = camera.Far;
         }
     }
 
@@ -1084,16 +1552,258 @@ public sealed class GraphicsStage
                 break;
             case "mesh":
                 result.Set("shape", component.Shape);
+                result.Set("mesh", component.MeshPath);
+                result.Set("material", component.MaterialPath);
                 result.Set("width", component.Width);
                 result.Set("height", component.Height);
                 result.Set("depth", component.Depth);
                 result.Set("color", component.Color);
+                break;
+            case "line":
+                result.Set("points", new JsArray(api.Engine, component.RibbonPoints.Select(point =>
+                {
+                    var value = new JsObject(api.Engine);
+                    value.Set("x", point.X); value.Set("y", point.Y); value.Set("z", point.Z);
+                    return (JsValue)value;
+                }).ToArray()));
+                result.Set("width", component.RibbonWidth); result.Set("color", component.Color);
+                break;
+            case "trail":
+                result.Set("length", component.RibbonLength); result.Set("width", component.RibbonWidth);
+                result.Set("color", component.Color); result.Set("time", component.RibbonTime);
                 break;
             case "camera":
                 result.Set("targetX", component.TargetX);
                 result.Set("targetY", component.TargetY);
                 result.Set("targetZ", component.TargetZ);
                 result.Set("fov", component.Fov);
+                result.Set("projection", component.Projection);
+                result.Set("size", component.CameraSize);
+                result.Set("near", component.CameraNear);
+                result.Set("far", component.CameraFar);
+                result.Set("mask", component.CameraMask);
+                break;
+            case "body2d":
+            case "body3d":
+                result.Set("motion", component.PhysicsMotion);
+                result.Set("mass", component.PhysicsMass);
+                result.Set("gravityScale", component.PhysicsGravityScale);
+                result.Set("freezeRotation", component.PhysicsFreezeRotation);
+                break;
+            case "box2d":
+                if (!double.IsNaN(component.PhysicsWidth)) result.Set("width", component.PhysicsWidth);
+                if (!double.IsNaN(component.PhysicsHeight)) result.Set("height", component.PhysicsHeight);
+                result.Set("trigger", component.PhysicsTrigger);
+                break;
+            case "circle2d":
+                if (!double.IsNaN(component.PhysicsRadius)) result.Set("radius", component.PhysicsRadius);
+                result.Set("trigger", component.PhysicsTrigger);
+                break;
+            case "material2d":
+            case "material3d":
+                result.Set("friction", component.PhysicsFriction);
+                result.Set("bounce", component.PhysicsBounce);
+                break;
+            case "box3d":
+                result.Set("width", component.PhysicsWidth); result.Set("height", component.PhysicsHeight);
+                result.Set("depth", component.PhysicsDepth); result.Set("trigger", component.PhysicsTrigger);
+                break;
+            case "sphere3d":
+                result.Set("radius", component.PhysicsRadius); result.Set("trigger", component.PhysicsTrigger);
+                break;
+            case "capsule3d":
+                result.Set("radius", component.PhysicsRadius); result.Set("height", component.PhysicsHeight);
+                result.Set("trigger", component.PhysicsTrigger);
+                break;
+            case "character3d":
+                result.Set("radius", component.PhysicsRadius); result.Set("height", component.PhysicsHeight);
+                result.Set("step", component.PhysicsStep); result.Set("slope", component.PhysicsSlope);
+                result.Set("gravity", component.PhysicsGravity);
+                break;
+            case "distance2d":
+                result.Set("other", component.JointOther);
+                result.Set("min", component.JointMin);
+                result.Set("max", component.JointMax);
+                break;
+            case "hinge2d":
+                result.Set("other", component.JointOther);
+                result.Set("anchorX", component.JointAnchorX);
+                result.Set("anchorY", component.JointAnchorY);
+                if (!double.IsNaN(component.JointLower)) result.Set("lower", component.JointLower);
+                if (!double.IsNaN(component.JointUpper)) result.Set("upper", component.JointUpper);
+                break;
+            case "follow":
+                result.Set("target", component.FollowTarget);
+                result.Set("smooth", component.FollowSmooth);
+                result.Set("deadX", component.FollowDeadX);
+                result.Set("deadY", component.FollowDeadY);
+                result.Set("deadZ", component.FollowDeadZ);
+                break;
+            case "ik2":
+                result.Set("upper", component.IkUpper);
+                result.Set("lower", component.IkLower);
+                result.Set("end", component.IkEnd);
+                if (component.IkTargetIsPoint)
+                {
+                    var target = new JsObject(api.Engine);
+                    target.Set("x", component.IkTargetX);
+                    target.Set("y", component.IkTargetY);
+                    target.Set("z", component.IkTargetZ);
+                    result.Set("target", target);
+                }
+                else result.Set("target", component.IkTarget);
+                break;
+            case "animator":
+                var clips = new JsObject(api.Engine);
+                foreach (var clip in component.AnimClips) clips.Set(clip.Key, clip.Value);
+                result.Set("clips", clips);
+                result.Set("default", component.AnimDefault);
+                result.Set("state", component.AnimStateName);
+                result.Set("time", component.AnimTime);
+                result.Set("states", new JsArray(api.Engine, component.AnimStates.Select(state =>
+                {
+                    var item = new JsObject(api.Engine);
+                    item.Set("name", state.Name); item.Set("clip", state.Clip);
+                    item.Set("speed", state.Speed); item.Set("loop", state.Loop);
+                    if (state.Blend == null) item.Set("blend", JsValue.Null);
+                    else
+                    {
+                        var blend = new JsObject(api.Engine);
+                        blend.Set("parameter", state.Blend.Parameter);
+                        blend.Set("clips", new JsArray(api.Engine, state.Blend.Clips.Select(clip =>
+                        {
+                            var entry = new JsObject(api.Engine);
+                            entry.Set("clip", clip.Clip); entry.Set("at", clip.At);
+                            return (JsValue)entry;
+                        }).ToArray()));
+                        item.Set("blend", blend);
+                    }
+                    return (JsValue)item;
+                }).ToArray()));
+                var parameters = new JsObject(api.Engine);
+                foreach (var pair in component.AnimParameters)
+                {
+                    var parameter = new JsObject(api.Engine);
+                    parameter.Set("kind", pair.Value.Kind == 0 ? "number" : pair.Value.Kind == 1 ? "boolean" : "trigger");
+                    if (pair.Value.Kind == 0) parameter.Set("value", pair.Value.Number);
+                    else parameter.Set("value", pair.Value.Flag);
+                    parameters.Set(pair.Key, parameter);
+                }
+                result.Set("parameters", parameters);
+                result.Set("transitions", new JsArray(api.Engine, component.AnimTransitions.Select(transition =>
+                {
+                    var item = new JsObject(api.Engine);
+                    item.Set("from", transition.From); item.Set("to", transition.To);
+                    item.Set("parameter", transition.Parameter); item.Set("op", transition.Op);
+                    if (transition.Numeric) item.Set("value", transition.Number);
+                    else item.Set("value", transition.Flag);
+                    item.Set("duration", transition.Duration);
+                    return (JsValue)item;
+                }).ToArray()));
+                break;
+            case "parallax":
+                result.Set("factorX", component.ParallaxFactorX);
+                result.Set("factorY", component.ParallaxFactorY);
+                result.Set("factorZ", component.ParallaxFactorZ);
+                break;
+            case "timeline":
+                result.Set("source", component.TimelineSource);
+                result.Set("playOnAwake", component.TimelinePlayOnAwake);
+                break;
+            case "audio":
+                result.Set("clip", component.AudioClip);
+                result.Set("loop", component.AudioLoop);
+                result.Set("volume", component.AudioVolume);
+                result.Set("pitch", component.AudioPitch);
+                result.Set("playOnAwake", component.AudioPlayOnAwake);
+                result.Set("group", component.AudioGroup);
+                result.Set("spatial", component.AudioSpatial);
+                result.Set("reference", component.AudioReference);
+                break;
+            case "canvas":
+                result.Set("mode", component.CanvasMode);
+                result.Set("camera", component.CanvasCamera);
+                result.Set("safe", component.CanvasSafe);
+                if (component.CanvasHasSize)
+                {
+                    var size = new JsObject(api.Engine);
+                    size.Set("width", component.CanvasWidth); size.Set("height", component.CanvasHeight);
+                    result.Set("size", size);
+                }
+                break;
+            case "rect":
+                JsObject Point(double x, double y)
+                {
+                    var point = new JsObject(api.Engine);
+                    point.Set("x", x); point.Set("y", y);
+                    return point;
+                }
+                result.Set("anchorMin", Point(component.RectMinX, component.RectMinY));
+                result.Set("anchorMax", Point(component.RectMaxX, component.RectMaxY));
+                result.Set("pivot", Point(component.RectPivotX, component.RectPivotY));
+                result.Set("left", component.RectLeft); result.Set("right", component.RectRight);
+                result.Set("top", component.RectTop); result.Set("bottom", component.RectBottom);
+                result.Set("width", component.RectWidth); result.Set("height", component.RectHeight);
+                break;
+            case "button":
+                result.Set("text", component.WidgetText); result.Set("font", component.WidgetFont);
+                result.Set("color", component.Color); result.Set("background", component.WidgetBackground);
+                if (component.WidgetAction != null) result.Set("click", component.WidgetAction);
+                result.Set("blocks", component.WidgetBlocks);
+                break;
+            case "slider":
+                result.Set("min", component.WidgetMin); result.Set("max", component.WidgetMax);
+                result.Set("value", component.WidgetValue);
+                if (component.WidgetAction != null) result.Set("change", component.WidgetAction);
+                result.Set("blocks", component.WidgetBlocks);
+                break;
+            case "toggle":
+                result.Set("checked", component.WidgetChecked);
+                if (component.WidgetAction != null) result.Set("change", component.WidgetAction);
+                result.Set("blocks", component.WidgetBlocks);
+                break;
+            case "text":
+                result.Set("font", component.TextFont); result.Set("text", component.TextValue);
+                if (!double.IsNaN(component.TextSize)) result.Set("size", component.TextSize);
+                result.Set("color", component.Color); result.Set("align", component.TextAlign);
+                result.Set("space", component.Space); result.Set("sortingLayer", component.SortingLayer);
+                result.Set("order", component.Order);
+                if (!double.IsNaN(component.TextAnchorX)) result.Set("anchorX", component.TextAnchorX);
+                if (!double.IsNaN(component.TextAnchorY)) result.Set("anchorY", component.TextAnchorY);
+                break;
+            case "tilemap":
+                result.Set("tileset", component.TileSet);
+                result.Set("cell", component.TileCell);
+                result.Set("columns", component.TileColumns);
+                result.Set("rows", component.TileRows);
+                result.Set("data", new JsArray(api.Engine, component.TileData.Select(value => (JsValue)value).ToArray()));
+                result.Set("dataFile", component.TileDataFile);
+                result.Set("collision", component.TileCollision);
+                result.Set("sortingLayer", component.SortingLayer);
+                result.Set("order", component.Order);
+                break;
+            case "character2d":
+                result.Set("radius", component.PhysicsRadius);
+                result.Set("height", component.PhysicsHeight);
+                result.Set("step", component.PhysicsStep);
+                result.Set("slope", component.PhysicsSlope);
+                break;
+            case "particles":
+                result.Set("image", component.Image);
+                result.Set("frame", component.Frame);
+                result.Set("rate", component.ParticleRate);
+                result.Set("life", component.ParticleLife);
+                result.Set("speed", component.ParticleSpeed);
+                result.Set("angle", component.ParticleAngle);
+                result.Set("spread", component.ParticleSpread);
+                result.Set("size", component.ParticleSize);
+                result.Set("sizeEnd", component.ParticleSizeEnd);
+                result.Set("color", component.Color);
+                result.Set("colorEnd", component.ParticleColorEnd);
+                result.Set("max", component.ParticleMax);
+                result.Set("space", component.Space);
+                result.Set("sortingLayer", component.SortingLayer);
+                result.Set("order", component.Order);
                 break;
             case "script":
                 if (component.Awake != null) result.Set("awake", component.Awake);
@@ -1174,7 +1884,7 @@ static class GraphicsSceneFile
             stage.World.Drain(stage.InvokeCall);
             if (loaded.Camera != null)
             {
-                CameraState next = stage.World.PeekCamera(loaded.Camera);
+                CameraState next = stage.World.PeekCamera(loaded.Camera, projection: loaded.CameraProjection);
                 string? error = GraphicsMath.CameraError(
                     next.X, next.Y, next.Z, next.TargetX, next.TargetY, next.TargetZ, next.Fov);
                 if (error != null) throw new JavaScriptException(new JsString(error));
@@ -1193,6 +1903,17 @@ static class GraphicsSceneFile
 
 internal sealed class GraphicsControl : Control
 {
+    const int PointerUpdate = 0x0245;
+    const int PointerDown = 0x0246;
+    const int PointerUp = 0x0247;
+    const int PointerCaptureChanged = 0x024c;
+    const uint PointerCanceled = 0x8000;
+    readonly HashSet<int> activePointers = new();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetPointerType(uint pointerId, out uint pointerType);
+
     readonly GraphicsApi api;
     readonly string? scenePath;
     readonly System.Windows.Forms.Timer timer;
@@ -1304,10 +2025,24 @@ internal sealed class GraphicsControl : Control
         else Invalidate();
     }
 
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        int[] pointers = activePointers.ToArray();
+        activePointers.Clear();
+        foreach (int id in pointers) Stage.DeliverPointerWithId("cancel", 0, 0, id);
+        base.OnHandleDestroyed(e);
+    }
+
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);
         ResizeDevice();
+        if (sceneLoaded && Stage != null)
+        {
+            try { Stage.SyncFromWorld(); }
+            catch (Exception exception) { Report(exception.Message); }
+            Invalidate();
+        }
     }
 
     protected override void OnDpiChangedAfterParent(EventArgs e)
@@ -1324,6 +2059,39 @@ internal sealed class GraphicsControl : Control
     {
         base.OnPaint(e);
         Draw();
+    }
+
+    protected override void WndProc(ref Message message)
+    {
+        int kind = message.Msg;
+        if (kind is PointerUpdate or PointerDown or PointerUp or PointerCaptureChanged)
+        {
+            long wParam = message.WParam.ToInt64();
+            int id = (int)(wParam & 0xffff);
+            bool tracked = activePointers.Contains(id);
+            bool touchOrPen = GetPointerType((uint)id, out uint pointerType) && pointerType is 2 or 3;
+            if (tracked || touchOrPen)
+            {
+                if (kind == PointerCaptureChanged)
+                {
+                    if (activePointers.Remove(id)) Stage.DeliverPointerWithId("cancel", 0, 0, id);
+                }
+                else
+                {
+                    long lParam = message.LParam.ToInt64();
+                    var screen = new Point(unchecked((short)(lParam & 0xffff)), unchecked((short)((lParam >> 16) & 0xffff)));
+                    Point position = PointToClient(screen);
+                    bool canceled = ((uint)(wParam >> 16) & PointerCanceled) != 0;
+                    string type = canceled ? "cancel" : kind == PointerDown ? "down" : kind == PointerUp ? "up" : "move";
+                    if (type == "down") activePointers.Add(id);
+                    if (type is "up" or "cancel") activePointers.Remove(id);
+                    Stage.DeliverPointerWithId(type, position.X, position.Y, id);
+                }
+                message.Result = IntPtr.Zero;
+                return;
+            }
+        }
+        base.WndProc(ref message);
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
@@ -1354,6 +2122,7 @@ internal sealed class GraphicsControl : Control
         if (disposing)
         {
             timer.Stop();
+            Stage.World.StopAudio();
             timer.Dispose();
             device?.Dispose();
             device = null;

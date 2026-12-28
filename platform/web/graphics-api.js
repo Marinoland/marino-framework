@@ -924,22 +924,48 @@ class GraphicsStage {
 
   pool(path, count) {
     this.guard();
-    return this.world.pool(path, count);
+    if (!Number.isInteger(count) || count < 1 || count > 200) {
+      throw new Error("count must be from 1 through 200.");
+    }
+    if (!this.world.templates.has(path)) {
+      const loaded = loadScene({ objects: [{ id: "pool-template", component: path }] },
+        "app.scene", (resourcePath) => this.readResource(resourcePath));
+      this.world.defineTemplate(path, loaded.placements[0]);
+    }
+    const poolId = this.world.pool(path, count);
+    this.world.drain((call) => this.invokeCall(call));
+    this.syncWorld();
+    return poolId;
   }
 
   acquire(poolId, x, y, z) {
     this.guard();
-    return this.world.acquire(poolId, x, y, z);
+    const id = this.world.acquire(poolId, x, y, z);
+    this.world.drain((call) => this.invokeCall(call));
+    this.syncWorld();
+    return id;
   }
 
   release(nodeId) {
     this.guard();
     this.world.release(nodeId);
+    this.world.drain((call) => this.invokeCall(call));
+    this.syncWorld();
   }
 
   move2d(id, dx, dy) {
     this.guard();
     return this.world.move2d(id, dx, dy);
+  }
+
+  raycast2d(x, y, dx, dy, mask) {
+    this.guard();
+    return this.world.raycast2d(x, y, dx, dy, mask);
+  }
+
+  overlap2d(x, y, radius, mask) {
+    this.guard();
+    return this.world.overlap2d(x, y, radius, mask);
   }
 
   move3d(id, dx, dy, dz) {

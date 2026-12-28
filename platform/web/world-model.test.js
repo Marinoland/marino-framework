@@ -66,6 +66,27 @@ test("a legacy scene places a sprite and a child keeps the parent frame", () => 
   assert.equal(hat.parent, "player");
 });
 
+test("a rotated nine-slice follows the sprite's clockwise rotation", () => {
+  const loaded = loadScene({
+    objects: [{
+      id: "panel", x: 10, y: 20, rotation: 90,
+      components: [{
+        type: "sprite", image: "panel.png", width: 30, height: 30, anchorX: 0, anchorY: 0,
+        slice: { left: 4, right: 4, top: 4, bottom: 4 },
+      }],
+    }],
+  }, "ui/play.scene", reader({}));
+  const world = createWorld("board");
+  world.defineSprites({ "panel.png": { u0: 0, v0: 0, u1: 1, v1: 1, texWidth: 32, texHeight: 32 } });
+  world.place(loaded.placements[0]);
+  const parts = world.drawList();
+  assert.equal(parts.length, 9);
+  near(parts[0].x, 8);
+  near(parts[0].y, 22);
+  near(parts[8].x, -18);
+  near(parts[8].y, 48);
+});
+
 test("a prefab runs lifecycle in parent order and pause freezes time", () => {
   const script = (name) => ({
     type: "script",

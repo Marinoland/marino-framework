@@ -988,7 +988,7 @@ function rotate2(x, y, degrees) {
   const angle = radians(degrees);
   const c = Math.cos(angle);
   const s = Math.sin(angle);
-  return { x: x * c + y * s, y: x * s + y * c };
+  return { x: x * c - y * s, y: x * s + y * c };
 }
 
 function rotateEuler(point, rx, ry, rz) {
@@ -1688,11 +1688,7 @@ export function createWorld(viewId) {
     const angle = radians(degrees);
     const c = Math.cos(angle);
     const s = Math.sin(angle);
-    const det = c * c - s * s;
-    if (Math.abs(det) < 1e-12) {
-      throw new Error("keepWorld cannot undo that parent rotation.");
-    }
-    return { x: (c * x - s * y) / det, y: (-s * x + c * y) / det };
+    return { x: c * x + s * y, y: -s * x + c * y };
   }
 
   function inverseEuler(x, y, z, rx, ry, rz) {
@@ -4213,15 +4209,20 @@ export function createWorld(viewId) {
   };
 
   function spawnPooled(template) {
-    const id = world.uniqueId();
-    world.place({
-      id,
-      enabled: false,
-      pose: template.pose || {},
-      components: (template.components || []).map((item) => ({ ...item })),
-      children: [],
-    });
-    return id;
+    function copyPlacement(source, root) {
+      return {
+        id: world.uniqueId(),
+        enabled: root ? false : source.enabled !== false,
+        tag: source.tag,
+        layer: source.layer,
+        pose: source.pose || {},
+        components: (source.components || []).map((item) => ({ ...item })),
+        children: (source.children || []).map((child) => copyPlacement(child, false)),
+      };
+    }
+    const placement = copyPlacement(template, true);
+    world.place(placement);
+    return placement.id;
   }
 
   world.pool = (path, count) => {
@@ -4241,6 +4242,7 @@ export function createWorld(viewId) {
   world.acquire = (poolId, x, y, z) => {
     const pool = world.pools.get(poolId);
     if (pool === undefined) throw new Error(`Pool '${poolId}' is exhausted.`);
+    const pose = { x: finite(x, "x"), y: finite(y, "y"), z: finite(z, "z") };
     let id = pool.members.find((member) => {
       const node = world.nodes.get(member);
       return node !== undefined && node.enabled === false && !node.removing;
@@ -4251,7 +4253,6 @@ export function createWorld(viewId) {
       id = spawnPooled(template);
       pool.members.push(id);
     }
-    const pose = { x: finite(x, "x"), y: finite(y, "y"), z: finite(z, "z") };
     world.set(id, { x: pose.x, y: pose.y, z: pose.z, enabled: true });
     if (world.replication.replicated.has(pool.path)) {
       world.replication.spawn(id, pool.path, pose, "host");

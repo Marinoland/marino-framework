@@ -178,29 +178,30 @@ internal fun GraphicsWorld.sampleAnimation() {
     }
 }
 
-internal fun GraphicsWorld.offerPointer(type: String, x: Double, y: Double, pointerId: Int) {
+internal fun GraphicsWorld.offerPointer(type: String, x: Double, y: Double, pointerId: Int): Boolean {
     if (type == "down") {
-        val hit = hitControl(x, y) ?: return
+        val hit = hitControl(x, y) ?: return false
         pointerGrabs[pointerId] = hit.node.id to hit.index
         driveControl(hit.part, hit.pose, x, y)
-        return
+        return true
     }
-    val grab = pointerGrabs[pointerId] ?: return
+    val grab = pointerGrabs[pointerId] ?: return false
     val node = nodes[grab.first]
     val component = if (node == null || node.removing || grab.second !in node.components.indices) null
         else node.components[grab.second]
     if (node == null || component == null) {
         pointerGrabs.remove(pointerId)
-        return
+        return true
     }
     if (type == "up" || type == "cancel") {
         component.hasDrive = false
         component.driveX = 0.0
         component.driveY = 0.0
         pointerGrabs.remove(pointerId)
-        return
+        return true
     }
     if (type == "move") driveControl(component, worldPose(node), x, y)
+    return true
 }
 
 internal fun GraphicsWorld.actionNames(): List<String> {
@@ -217,7 +218,13 @@ internal fun GraphicsWorld.actionNames(): List<String> {
     return names
 }
 
-internal data class ActionReading(val button: Boolean, val x: Double, val y: Double, val value: Double)
+internal fun GraphicsWorld.pointerButtonAction(pointerId: Int): String? {
+    val grab = pointerGrabs[pointerId] ?: return null
+    val component = nodes[grab.first]?.components?.getOrNull(grab.second) ?: return null
+    return if (component.type == "touchButton") component.actionName else null
+}
+
+internal data class ActionReading(val button: Boolean, val active: Boolean, val x: Double, val y: Double, val value: Double)
 
 internal fun GraphicsWorld.actionReading(name: String): ActionReading? {
     var idle: WorldComponent? = null
@@ -234,9 +241,9 @@ internal fun GraphicsWorld.actionReading(name: String): ActionReading? {
     }
     val chosen = driven ?: idle ?: return null
     return if (chosen.type == "touchButton") {
-        ActionReading(true, 0.0, 0.0, if (driven != null) chosen.driveX else 0.0)
+        ActionReading(true, driven != null, 0.0, 0.0, if (driven != null) chosen.driveX else 0.0)
     } else {
-        ActionReading(false, if (driven != null) chosen.driveX else 0.0, if (driven != null) chosen.driveY else 0.0, 0.0)
+        ActionReading(false, driven != null, if (driven != null) chosen.driveX else 0.0, if (driven != null) chosen.driveY else 0.0, 0.0)
     }
 }
 
@@ -548,7 +555,11 @@ private fun transitionMatches(animator: WorldComponent, transition: AnimTransiti
 private fun GraphicsWorld.playClip(node: WorldNode, animator: WorldComponent, state: AnimState, dt: Double) {
     val path = animator.animClips[state.clip]
     if (path.isNullOrEmpty()) throw IllegalArgumentException("Unknown clip '${state.clip}'.")
-    val clip = clipAssets[path] ?: throw IllegalArgumentException("Clip '$path' was not found.")
+    val clip = clipAssets[path] ?: run {
+        val read = clipResource ?: throw IllegalArgumentException("Clip '$path' was not found.")
+        defineClip(path, parseGraphicsDocument(read(path), "Clip", path))
+        clipAssets.getValue(path)
+    }
     val loop = state.loop
     var time = animator.animTime
     var left = dt * state.speed

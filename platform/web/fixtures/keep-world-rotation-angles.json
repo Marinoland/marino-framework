@@ -1,0 +1,42 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        { "id": "p45", "x": 5, "y": 6, "rotation": 45, "scaleX": 2, "scaleY": 3, "components": [{ "type": "sprite" }] },
+        { "id": "p135", "x": 5, "y": 6, "rotation": 135, "scaleX": 2, "scaleY": 3, "components": [{ "type": "sprite" }] },
+        { "id": "p225", "x": 5, "y": 6, "rotation": 225, "scaleX": 2, "scaleY": 3, "components": [{ "type": "sprite" }] },
+        { "id": "p315", "x": 5, "y": 6, "rotation": 315, "scaleX": 2, "scaleY": 3, "components": [{ "type": "sprite" }] },
+        { "id": "pn45", "x": 5, "y": 6, "rotation": -45, "scaleX": 2, "scaleY": 3, "components": [{ "type": "sprite" }] },
+        { "id": "b45", "x": 13, "y": 17, "components": [{ "type": "sprite" }] },
+        { "id": "b135", "x": 13, "y": 17, "components": [{ "type": "sprite" }] },
+        { "id": "b225", "x": 13, "y": 17, "components": [{ "type": "sprite" }] },
+        { "id": "b315", "x": 13, "y": 17, "components": [{ "type": "sprite" }] },
+        { "id": "bn45", "x": 13, "y": 17, "components": [{ "type": "sprite" }] }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "steps": [
+    { "op": "set", "id": "b45", "fields": { "parent": "p45", "keepWorld": true } },
+    { "op": "set", "id": "b135", "fields": { "parent": "p135", "keepWorld": true } },
+    { "op": "set", "id": "b225", "fields": { "parent": "p225", "keepWorld": true } },
+    { "op": "set", "id": "b315", "fields": { "parent": "p315", "keepWorld": true } },
+    { "op": "set", "id": "bn45", "fields": { "parent": "pn45", "keepWorld": true } },
+    { "op": "set", "id": "b45", "fields": { "parent": "", "keepWorld": true } },
+    { "op": "set", "id": "b135", "fields": { "parent": "p225", "keepWorld": true } }
+  ],
+  "expect": {
+    "nodes": [
+      { "id": "p45", "x": 5, "y": 6, "parent": "" },
+      { "id": "p135", "x": 5, "y": 6, "parent": "" },
+      { "id": "p225", "x": 5, "y": 6, "parent": "" },
+      { "id": "b225", "x": 13, "y": 17, "parent": "p225" },
+      { "id": "b135", "x": 13, "y": 17, "parent": "p225" },
+      { "id": "p315", "x": 5, "y": 6, "parent": "" },
+      { "id": "b315", "x": 13, "y": 17, "parent": "p315" },
+      { "id": "pn45", "x": 5, "y": 6, "parent": "" },
+      { "id": "bn45", "x": 13, "y": 17, "parent": "pn45" },
+      { "id": "b45", "x": 13, "y": 17, "parent": "" }
+    ]
+  }
+}

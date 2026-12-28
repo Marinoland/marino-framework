@@ -17,6 +17,23 @@
   <ItemGroup>
     <Compile Include="..\GraphicsWorld.cs" />
     <Compile Include="..\GraphicsMotion.cs" />
+    <Compile Include="..\GraphicsPhysics2d.cs" />
+    <Compile Include="..\GraphicsDynamics2d.cs" />
+    <Compile Include="..\GraphicsPhysics3d.cs" />
+    <Compile Include="..\GraphicsPool.cs" />
+    <Compile Include="..\GraphicsParticles.cs" />
+    <Compile Include="..\GraphicsRibbons.cs" />
+    <Compile Include="..\GraphicsTilemap.cs" />
+    <Compile Include="..\GraphicsNavigation.cs" />
+    <Compile Include="..\GraphicsAudio.cs" />
+    <Compile Include="..\GraphicsCanvas.cs" />
+    <Compile Include="..\GraphicsText.cs" />
+    <Compile Include="..\SoundMixer.cs" />
+    <Compile Include="..\GraphicsSnapshot.cs" />
+    <Compile Include="..\GraphicsProjection.cs" />
+    <Compile Include="..\GraphicsPrimitives.cs" />
+    <Compile Include="..\GraphicsMeshAssets.cs" />
+    <Compile Include="..\GraphicsMaterials.cs" />
     <Compile Include="..\EmbeddedResources.cs" />
   </ItemGroup>
   <Target Name="CopyFixtureHost" AfterTargets="Build">

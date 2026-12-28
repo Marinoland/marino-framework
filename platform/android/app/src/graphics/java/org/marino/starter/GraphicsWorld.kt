@@ -118,6 +118,27 @@ internal data class WorldComponent(
     var animPlaying: Boolean = false,
     var projection: String = "perspective",
     var cameraSize: Double = 5.0,
+    var physicsMotion: String = "dynamic",
+    var physicsMass: Double = 1.0,
+    var physicsGravityScale: Double = 1.0,
+    var physicsFreezeRotation: Boolean = false,
+    var physicsWidth: Double = Double.NaN,
+    var physicsHeight: Double = Double.NaN,
+    var physicsRadius: Double = Double.NaN,
+    var physicsTrigger: Boolean = false,
+    var physicsStep: Double = 0.4,
+    var physicsSlope: Double = 50.0,
+    var particleRate: Double = 0.0,
+    var particleLife: Double = 1.0,
+    var particleSpeed: Double = 0.0,
+    var particleAngle: Double = 0.0,
+    var particleSpread: Double = 0.0,
+    var particleSize: Double = 8.0,
+    var particleSizeEnd: Double = 8.0,
+    var particleColorEnd: String = "#ffffff",
+    var particleMax: Int = 128,
+    var particleCredit: Double = 0.0,
+    var particles: MutableList<Particle2d> = ArrayList(),
 )
 
 internal data class IndexedComponent(
@@ -147,6 +168,8 @@ internal data class CameraView(
     val targetY: Double,
     val targetZ: Double,
     val fov: Double,
+    val projection: String = "perspective",
+    val size: Double = 5.0,
 )
 
 internal data class SpriteDraw(
@@ -175,6 +198,7 @@ internal data class Visual(
     val color: String,
     val image: String,
     val shape: String,
+    val space: String = "screen",
 )
 
 internal data class NodeView(
@@ -226,6 +250,7 @@ private data class PlacementDraft(
     val tag: String = "",
     val layer: Int = 0,
     val persist: Boolean = false,
+    val removed: Set<String> = emptySet(),
 )
 
 private data class DefinedComponent(
@@ -316,7 +341,11 @@ internal class GraphicsWorld(private val viewId: String) {
     private var timerSerial = 0
     internal val spriteRects = HashMap<String, SpriteSample>()
     internal val clipAssets = HashMap<String, ClipAsset>()
+    internal var clipResource: ((String) -> String)? = null
     internal val pointerGrabs = HashMap<Int, Pair<String, Int>>()
+    internal val pools = HashMap<String, PoolState>()
+    internal val poolTemplates = HashMap<String, Placement>()
+    internal var poolSerial = 0
 
     fun orderSnapshot(): List<String> = order.toList()
 
@@ -357,6 +386,7 @@ internal class GraphicsWorld(private val viewId: String) {
         val chosen = if (parentId.isNotEmpty()) parentId else spec.parent
         try {
             link(node.id, chosen)
+            fillPhysicsShapes(node)
         } catch (error: RuntimeException) {
             nodes.remove(node.id)
             throw error
@@ -460,6 +490,12 @@ internal class GraphicsWorld(private val viewId: String) {
         val node = nodeOrThrow(id, "addComponent")
         val component = normalizeComponent(source).detached(started = false)
         node.components.add(component)
+        try {
+            fillPhysicsShapes(node)
+        } catch (error: RuntimeException) {
+            node.components.removeAt(node.components.lastIndex)
+            throw error
+        }
         val awake = scriptAction(component, "awake")
         if (awake != null) calls.add(eventCall(awake, false, "awake", node.id, component.fields))
         if (active(node)) {
@@ -486,7 +522,9 @@ internal class GraphicsWorld(private val viewId: String) {
     fun components(id: String, type: String): List<IndexedComponent> {
         val node = nodeOrThrow(id, "components")
         if (type != "sprite" && type != "mesh" && type != "camera" && type != "script" &&
-            type != "stick" && type != "touchButton" && type != "animator"
+            type != "stick" && type != "touchButton" && type != "animator" &&
+            type != "body2d" && type != "box2d" && type != "circle2d" && type != "character2d" &&
+            type != "particles"
         ) {
             throw IllegalArgumentException("Unknown component type '$type'.")
         }
@@ -526,6 +564,7 @@ internal class GraphicsWorld(private val viewId: String) {
     fun visuals(): List<Visual> {
         val meshes = ArrayList<Visual>()
         val sprites = ArrayList<SpriteDraw>()
+        val controls = ArrayList<Visual>()
         var scene = 0
         for (id in order) {
             val node = nodes[id] ?: continue
@@ -542,9 +581,37 @@ internal class GraphicsWorld(private val viewId: String) {
                 }
                 scene += 1
             }
+            val emitter = node.components.firstOrNull { it.type == "particles" && it.enabled }
+            if (emitter != null) {
+                emitter.particles.forEachIndexed { index, particle ->
+                    val visual = Visual(
+                        "$id#particle$index", "sprite", particle.x, particle.y, particle.z,
+                        particle.size, particle.size, 0.0, 0.0, 0.0, 0.0, 0.0,
+                        0.5, 0.5, false, emitter.color, emitter.image, "box", emitter.spaceName,
+                    )
+                    sprites.add(SpriteDraw(visual, emitter.sortingLayer, emitter.order, scene++))
+                }
+            }
+            val pose = worldPose(node)
+            node.components.forEachIndexed { index, component ->
+                if (!component.enabled || (component.type != "stick" && component.type != "touchButton")) {
+                    return@forEachIndexed
+                }
+                val radius = component.radius
+                val rotation = if (component.spaceName == "world") pose.rotationZ else pose.rotation
+                fun controlVisual(suffix: String, x: Double, y: Double, size: Double, color: String) = Visual(
+                    "$id#control$index-$suffix", "sprite", x, y, pose.z, size, size, 0.0,
+                    rotation, 0.0, 0.0, 0.0, 0.5, 0.5, true, color, "", "box", component.spaceName,
+                )
+                controls.add(controlVisual("base", pose.x, pose.y, radius * 2, component.baseColor))
+                val driven = component.type == "stick" && component.hasDrive
+                controls.add(controlVisual("knob",
+                    pose.x + if (driven) component.driveX * radius else 0.0,
+                    pose.y - if (driven) component.driveY * radius else 0.0, radius, component.knobColor))
+            }
         }
         sprites.sortWith(compareBy({ it.layer }, { it.order }, { it.scene }))
-        return meshes + sprites.map { it.visual }
+        return meshes + sprites.map { it.visual } + controls
     }
 
     fun cameras(): List<CameraView> {
@@ -555,7 +622,8 @@ internal class GraphicsWorld(private val viewId: String) {
             val camera = node.components.firstOrNull { it.type == "camera" && it.enabled } ?: continue
             val pose = worldPose(node)
             return listOf(
-                CameraView(pose.x, pose.y, pose.z, camera.targetX, camera.targetY, camera.targetZ, camera.fov)
+                CameraView(pose.x, pose.y, pose.z, camera.targetX, camera.targetY, camera.targetZ,
+                    camera.fov, camera.projection, camera.cameraSize)
             )
         }
         return emptyList()
@@ -570,6 +638,8 @@ internal class GraphicsWorld(private val viewId: String) {
         var targetY = base?.targetY ?: 0.0
         var targetZ = base?.targetZ ?: 0.0
         var fov = base?.fov ?: 45.0
+        var projection = base?.projection ?: "perspective"
+        var size = base?.size ?: 5.0
         if (fields.containsKey("x")) x = finite(fields["x"], "x")
         if (fields.containsKey("y")) y = finite(fields["y"], "y")
         if (fields.containsKey("z")) z = finite(fields["z"], "z")
@@ -577,10 +647,15 @@ internal class GraphicsWorld(private val viewId: String) {
         if (fields.containsKey("targetY")) targetY = finite(fields["targetY"], "targetY")
         if (fields.containsKey("targetZ")) targetZ = finite(fields["targetZ"], "targetZ")
         if (fields.containsKey("fov")) fov = finite(fields["fov"], "fov")
+        if (fields.containsKey("projection")) projection = readLookValue("projection", fields["projection"]) as String
+        if (fields.containsKey("size")) {
+            size = finite(fields["size"], "size")
+            positive(size, "size")
+        }
         if (!(fov > 0.0 && fov < 180.0)) {
             throw IllegalArgumentException("fov must be between 0 and 180 degrees.")
         }
-        cameraOverride = CameraView(x, y, z, targetX, targetY, targetZ, fov)
+        cameraOverride = CameraView(x, y, z, targetX, targetY, targetZ, fov, projection, size)
     }
 
     fun setPause(value: Boolean) {
@@ -621,6 +696,7 @@ internal class GraphicsWorld(private val viewId: String) {
             time = base + count * slice
             queuePhase("fixedUpdate")
             drain(invoke)
+            stepParticles(slice)
         }
         time = savedTime
         frameDt = savedDt
@@ -689,6 +765,8 @@ internal class GraphicsWorld(private val viewId: String) {
             if (node.removing) return@any false
             node.components.any { component ->
                 component.type == "animator" && component.enabled ||
+                    component.type == "particles" && component.enabled && active(node) &&
+                    (component.particleRate > 0 || component.particles.isNotEmpty()) ||
                     component.type == "script" && (
                     !component.started || component.update != null || component.lateUpdate != null
                         || component.fixedUpdate != null
@@ -807,6 +885,7 @@ internal class GraphicsWorld(private val viewId: String) {
         }
         drain(invoke)
         cancelTimers()
+        pools.clear()
         placeLoaded(loaded, path, true)
         drain(invoke)
     }
@@ -910,7 +989,7 @@ internal class GraphicsWorld(private val viewId: String) {
                 component.width * pose.scaleX, component.height * pose.scaleY, 0.0,
                 pose.rotation, pose.rotationX, pose.rotationY, pose.rotationZ,
                 component.anchorX, component.anchorY, component.circle,
-                component.color, component.image, "box",
+                component.color, component.image, "box", component.spaceName,
             )
         } else {
             Visual(
@@ -1181,8 +1260,12 @@ private fun defineScene(document: Any?): SceneDraft {
         if (fov != null && !(fov > 0.0 && fov < 180.0)) {
             throw IllegalArgumentException("fov must be between 0 and 180 degrees.")
         }
-        if (fields.containsKey("size")) positive(finite(fields["size"], "size"), "size")
-        if (fields.containsKey("projection")) readLookValue("projection", fields["projection"])
+        if (fields.containsKey("size")) {
+            val size = finite(fields["size"], "size")
+            positive(size, "size")
+            stored["size"] = size
+        }
+        if (fields.containsKey("projection")) stored["projection"] = readLookValue("projection", fields["projection"])
         camera = stored
     }
     val objects = if (!source.containsKey("objects")) {
@@ -1259,7 +1342,8 @@ private fun realize(
     val components = defined.components.map { it.detached() }.toMutableList()
     applyLook(components, placement.look, true)
     val nestedStack = if (placement.inline != null) stack else stack + childBase
-    val children = defined.children.map { realize(it, childBase, readText, nestedStack, seen, scenePath) } +
+    val children = defined.children.filterNot { it.id in placement.removed }
+        .map { realize(it, childBase, readText, nestedStack, seen, scenePath) } +
         placement.children.map { realize(it, basePath, readText, stack, seen, scenePath) }
     return Placement(
         placement.id,
@@ -1313,9 +1397,15 @@ private fun placementFrom(value: Any?, nested: Boolean): PlacementDraft {
         if (flag !is Boolean) throw IllegalArgumentException("persist must be a boolean.")
         persist = flag
     }
+    val removed = if (source.containsKey("removed")) {
+        val values = source["removed"] as? List<*>
+            ?: throw IllegalArgumentException("removed must be an array of ids.")
+        if (values.any { it !is String }) throw IllegalArgumentException("removed must be an array of ids.")
+        values.filterIsInstance<String>().toSet()
+    } else emptySet()
     return PlacementDraft(
         id, component, inline, parent, copyPose(source), copyLook(source), readChildren(source),
-        enabled, tag, layer, persist,
+        enabled, tag, layer, persist, removed,
     )
 }
 
@@ -1337,6 +1427,8 @@ private fun normalizeComponent(source: Map<String, Any?>): WorldComponent {
         "stick" -> normalizeControl(source, false)
         "touchButton" -> normalizeControl(source, true)
         "animator" -> normalizeAnimator(source)
+        "body2d", "box2d", "circle2d", "character2d" -> normalizePhysics2d(source, type)
+        "particles" -> normalizeParticles(source)
         else -> throw IllegalArgumentException("Unknown component type '$type'.")
     }
 }
@@ -1808,6 +1900,7 @@ private fun WorldComponent.detached(started: Boolean = this.started): WorldCompo
         animStates = ArrayList(animStates.map { it.copy() }),
         animTransitions = ArrayList(animTransitions.map { it.copy() }),
         animParameters = LinkedHashMap(animParameters.mapValues { it.value.copy() }),
+        particles = particles.mapTo(ArrayList()) { it.copy() },
     )
 }
 
@@ -1964,11 +2057,7 @@ private fun inverseRotate2(x: Double, y: Double, degrees: Double): Pair<Double, 
     val angle = Math.toRadians(degrees)
     val cosine = cos(angle)
     val sine = sin(angle)
-    val det = cosine * cosine - sine * sine
-    if (abs(det) < 1e-12) {
-        throw IllegalArgumentException("keepWorld cannot undo that parent rotation.")
-    }
-    return Pair((cosine * x - sine * y) / det, (-sine * x + cosine * y) / det)
+    return Pair(cosine * x + sine * y, -sine * x + cosine * y)
 }
 
 private fun inverseEuler(
@@ -2016,7 +2105,7 @@ private fun rotate2(x: Double, y: Double, degrees: Double): Pair<Double, Double>
     val angle = Math.toRadians(degrees)
     val cosine = cos(angle)
     val sine = sin(angle)
-    return Pair(x * cosine + y * sine, x * sine + y * cosine)
+    return Pair(x * cosine - y * sine, x * sine + y * cosine)
 }
 
 private fun rotateEuler(

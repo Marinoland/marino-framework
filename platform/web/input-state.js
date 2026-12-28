@@ -261,7 +261,9 @@ export function createInput() {
     if (map === undefined) return;
     for (const action of map.actions) {
       if (action.kind !== BUTTON) continue;
-      const now = buttonValue(action) === 1;
+      const virtual = typeof provider === "function" ? provider(action.name) : null;
+      const now = virtual && virtual.active && virtual.kind === BUTTON
+        ? !!virtual.value : buttonValue(action) === 1;
       const was = actionWas.get(action.name) === true;
       if (now && !was) actionPressed.add(action.name);
       if (!now && was) actionReleased.add(action.name);

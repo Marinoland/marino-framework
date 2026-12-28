@@ -1,0 +1,27 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        {
+          "id": "parent",
+          "x": 10,
+          "y": 20,
+          "rotation": 90,
+          "scaleX": 2,
+          "scaleY": 3,
+          "components": [{ "type": "sprite" }],
+          "children": [
+            { "id": "child", "x": 1, "y": 2, "components": [{ "type": "sprite" }] }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "expect": {
+    "nodes": [
+      { "id": "parent", "x": 10, "y": 20, "parent": "" },
+      { "id": "child", "x": 4, "y": 22, "parent": "parent" }
+    ]
+  }
+}

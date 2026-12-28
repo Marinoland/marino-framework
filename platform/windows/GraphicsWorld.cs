@@ -78,10 +78,14 @@ sealed class GfxComponent
     internal string Color = "#ffffff";
     internal string Image = "";
     internal string Shape = "box";
+    internal string MeshPath = "";
+    internal string MaterialPath = "";
     internal double TargetX;
     internal double TargetY;
     internal double TargetZ;
     internal double Fov = 45;
+    internal double CameraNear = 0.1, CameraFar = 100;
+    internal double CameraMask = uint.MaxValue;
     internal string? Awake;
     internal string? Start;
     internal string? Update;
@@ -95,6 +99,20 @@ sealed class GfxComponent
     internal int SortingLayer;
     internal bool Enabled = true;
     internal bool Started;
+    internal string AudioClip = "", AudioGroup = "sfx";
+    internal bool AudioLoop, AudioPlayOnAwake, AudioAwakeProcessed;
+    internal double AudioVolume = 1, AudioPitch = 1, AudioSpatial, AudioReference = 5;
+    internal string CanvasMode = "overlay", CanvasCamera = "";
+    internal bool CanvasSafe, CanvasHasSize;
+    internal double CanvasWidth, CanvasHeight;
+    internal double RectMinX, RectMinY, RectMaxX, RectMaxY, RectPivotX = 0.5, RectPivotY = 0.5;
+    internal double RectLeft, RectRight, RectTop, RectBottom, RectWidth = 100, RectHeight = 100;
+    internal string WidgetText = "", WidgetFont = "", WidgetBackground = "#3d4856";
+    internal string? WidgetAction;
+    internal bool WidgetBlocks = true, WidgetChecked;
+    internal double WidgetMin, WidgetMax = 1, WidgetValue;
+    internal string TextFont = "", TextValue = "", TextAlign = "left";
+    internal double TextSize = double.NaN, TextAnchorX = double.NaN, TextAnchorY = double.NaN;
     internal Dictionary<string, object>? Fields;
     internal string Frame = "";
     internal string Space = "screen";
@@ -123,6 +141,65 @@ sealed class GfxComponent
     internal bool AnimPlaying;
     internal string Projection = "perspective";
     internal double CameraSize = 5;
+    internal string PhysicsMotion = "dynamic";
+    internal double PhysicsMass = 1;
+    internal double PhysicsGravityScale = 1;
+    internal bool PhysicsFreezeRotation;
+    internal double PhysicsVx;
+    internal double PhysicsVy;
+    internal double PhysicsVz;
+    internal double PhysicsAngularVelocity;
+    internal double PhysicsFriction = 0.2;
+    internal double PhysicsBounce;
+    internal string JointOther = "";
+    internal double JointMin;
+    internal double JointMax = 1;
+    internal double JointAnchorX;
+    internal double JointAnchorY;
+    internal double JointLower = double.NaN;
+    internal double JointUpper = double.NaN;
+    internal string FollowTarget = "";
+    internal double FollowSmooth = 0.15;
+    internal double FollowDeadX, FollowDeadY, FollowDeadZ;
+    internal double FollowVx, FollowVy, FollowVz;
+    internal string IkUpper = "", IkLower = "", IkEnd = "", IkTarget = "";
+    internal bool IkTargetIsPoint;
+    internal double IkTargetX, IkTargetY, IkTargetZ;
+    internal double ParallaxFactorX = 1, ParallaxFactorY = 1, ParallaxFactorZ = 1;
+    internal double ParallaxPreviousX, ParallaxPreviousY, ParallaxPreviousZ;
+    internal bool ParallaxHasPrevious;
+    internal string TimelineSource = "";
+    internal bool TimelinePlayOnAwake = true;
+    internal bool? TimelinePlaying;
+    internal double TimelineClock;
+    internal string TileSet = "", TileDataFile = "";
+    internal double TileCell = 32;
+    internal int TileColumns = 1, TileRows = 1;
+    internal bool TileCollision;
+    internal List<double> TileData = new();
+    internal double PhysicsWidth = double.NaN;
+    internal double PhysicsHeight = double.NaN;
+    internal double PhysicsDepth = double.NaN;
+    internal double PhysicsRadius = double.NaN;
+    internal bool PhysicsTrigger;
+    internal double PhysicsStep = 0.4;
+    internal double PhysicsSlope = 50;
+    internal bool PhysicsGravity;
+    internal double PhysicsFall;
+    internal double ParticleRate;
+    internal double ParticleLife = 1;
+    internal double ParticleSpeed;
+    internal double ParticleAngle;
+    internal double ParticleSpread;
+    internal double ParticleSize = 8;
+    internal double ParticleSizeEnd = 8;
+    internal string ParticleColorEnd = "#ffffff";
+    internal int ParticleMax = 128;
+    internal double ParticleCredit;
+    internal List<Particle2d> Particles = new();
+    internal int RibbonLength = 16;
+    internal double RibbonWidth, RibbonTime = 0.5;
+    internal List<RibbonPoint> RibbonPoints = new(), RibbonSamples = new();
 
     internal GfxComponent Clone()
     {
@@ -133,6 +210,10 @@ sealed class GfxComponent
         copy.AnimStates = AnimStates.Select(item => item.Clone()).ToList();
         copy.AnimTransitions = AnimTransitions.Select(item => item.Clone()).ToList();
         copy.AnimParameters = AnimParameters.ToDictionary(pair => pair.Key, pair => pair.Value.Clone());
+        copy.Particles = Particles.Select(particle => particle.Clone()).ToList();
+        copy.RibbonPoints = new List<RibbonPoint>(RibbonPoints);
+        copy.RibbonSamples = new List<RibbonPoint>(RibbonSamples);
+        copy.TileData = new List<double>(TileData);
         return copy;
     }
 
@@ -180,6 +261,7 @@ sealed class Placement
     internal string Tag = "";
     internal int Layer;
     internal bool Persist;
+    internal HashSet<string> Removed = new();
     internal Dictionary<string, double> Pose = new();
     internal Dictionary<string, object> Look = new();
     internal List<Placement> Children = new();
@@ -259,6 +341,13 @@ sealed class CameraState
     internal double TargetY;
     internal double TargetZ;
     internal double Fov = 45;
+    internal double Near = 0.1, Far = 100;
+    internal double Mask = uint.MaxValue;
+    internal string Projection = "perspective";
+    internal double Size = 5;
+    internal WorldNode? Owner;
+    internal GfxComponent? Component;
+    internal Pose? LocalPose;
 
     internal CameraState Clone() => (CameraState)MemberwiseClone();
 }
@@ -266,6 +355,7 @@ sealed class CameraState
 sealed class LoadedScene
 {
     internal Dictionary<string, double>? Camera;
+    internal string? CameraProjection;
     internal List<Realized> Placements = new();
 }
 
@@ -304,6 +394,10 @@ sealed class VisualSnapshot
 {
     internal string Id = "";
     internal bool Mesh;
+    internal bool Plane;
+    internal double RightX, RightY, RightZ, DownX, DownY, DownZ;
+    internal bool HasEndDown;
+    internal double EndDownX, EndDownY, EndDownZ;
     internal double X;
     internal double Y;
     internal double Z;
@@ -319,7 +413,24 @@ sealed class VisualSnapshot
     internal bool Circle;
     internal string Color = "#ffffff";
     internal string Image = "";
+    internal string Frame = "";
+    internal bool HasUv;
+    internal float U0, V0, U1 = 1, V1 = 1;
+    internal bool FlipX;
+    internal bool FlipY;
+    internal bool Tile;
+    internal bool HasSlice;
+    internal double SliceLeft;
+    internal double SliceRight;
+    internal double SliceTop;
+    internal double SliceBottom;
     internal string Shape = "box";
+    internal string MeshPath = "";
+    internal float[]? MeshVertices;
+    internal float[]? MeshUvs;
+    internal string MaterialPath = "";
+    internal GraphicsMaterial? Material;
+    internal string Space = "screen";
 }
 
 sealed partial class GraphicsWorld
@@ -335,7 +446,7 @@ sealed partial class GraphicsWorld
     static readonly string[] ScaleKeys = { "scaleX", "scaleY", "scaleZ" };
     static readonly string[] LookKeys =
     {
-        "width", "height", "depth", "anchorX", "anchorY", "color", "circle", "image", "shape",
+        "width", "height", "depth", "anchorX", "anchorY", "color", "circle", "image", "shape", "mesh", "material",
         "sortingLayer", "order", "frame", "space", "flipX", "flipY", "tile", "slice",
     };
     // Field names and defaults match framework/graphics-components.json.
@@ -344,10 +455,10 @@ sealed partial class GraphicsWorld
         "width", "height", "anchorX", "anchorY", "circle", "color", "image",
         "sortingLayer", "order", "enabled", "frame", "space", "flipX", "flipY", "tile", "slice",
     };
-    static readonly string[] MeshKeys = { "shape", "width", "height", "depth", "color", "enabled" };
-    static readonly string[] CameraKeys = { "x", "y", "z", "targetX", "targetY", "targetZ", "fov", "size" };
+    static readonly string[] MeshKeys = { "shape", "width", "height", "depth", "color", "mesh", "material", "enabled" };
+    static readonly string[] CameraKeys = { "x", "y", "z", "targetX", "targetY", "targetZ", "fov", "size", "near", "far", "mask" };
     static readonly string[] CameraComponentKeys = {
-        "targetX", "targetY", "targetZ", "fov", "enabled", "projection", "size",
+        "targetX", "targetY", "targetZ", "fov", "enabled", "projection", "size", "near", "far", "mask",
     };
     static readonly string[] LifecycleNames = {
         "awake", "start", "update", "fixedUpdate", "lateUpdate", "onEnable", "onDisable", "onDestroy",
@@ -443,6 +554,7 @@ sealed partial class GraphicsWorld
             if (!Present(source, name)) continue;
             look[name] = ReadLookObject(name, FromJs(source.Get(name)));
         }
+        ValidateMaterialChange(node, look);
         if (Present(source, "enabled"))
         {
             JsValue enabledValue = source.Get("enabled");
@@ -484,6 +596,13 @@ sealed partial class GraphicsWorld
         {
             if (pose.TryGetValue(name, out double value)) AssignPose(node.Pose, name, value);
         }
+        GfxComponent? text = node.Components.FirstOrDefault(part => part.Type == "text");
+        if (text != null && Present(source, "text"))
+        {
+            JsValue value = source.Get("text");
+            if (!value.IsString()) throw Fail("text must be a string.");
+            text.TextValue = value.AsString();
+        }
         if (look.Count > 0) ApplyLook(node.Components, look, strict: false);
     }
 
@@ -508,6 +627,7 @@ sealed partial class GraphicsWorld
             pose[name] = ReadPoseValue(name, Finite(source.Get(name), name));
         }
         Dictionary<string, object> look = ReadLookMap(source);
+        ValidateMaterialChange(node, look);
         if (source.Has("enabled")) ApplyEnabled(node, ReadBool(source.Get("enabled"), "enabled"));
         if (source.Has("tag")) node.Tag = ReadTag(source.Get("tag"));
         if (source.Has("layer")) node.Layer = ReadLayer(source.Get("layer"));
@@ -529,6 +649,8 @@ sealed partial class GraphicsWorld
         {
             if (pose.TryGetValue(name, out double value)) AssignPose(node.Pose, name, value);
         }
+        GfxComponent? text = node.Components.FirstOrDefault(part => part.Type == "text");
+        if (text != null && source.Has("text")) text.TextValue = ReadTextValue(source.Get("text"), "text");
         if (look.Count > 0) ApplyLook(node.Components, look, strict: false);
     }
 
@@ -566,8 +688,11 @@ sealed partial class GraphicsWorld
     internal int AddStored(string id, GfxComponent component)
     {
         WorldNode node = NodeOrThrow(id, "addComponent");
+        if (component.Type == "mesh" && component.MaterialPath.Length > 0) MaterialAsset(component.MaterialPath);
         component.Started = false;
         node.Components.Add(component);
+        try { FillPhysicsShapes(node); }
+        catch { node.Components.RemoveAt(node.Components.Count - 1); throw; }
         if (component.Type == "script" && component.Enabled && component.Awake != null)
         {
             calls.Add(MakeCall(component.Awake, "awake", node.Id, false, component.Fields));
@@ -598,7 +723,11 @@ sealed partial class GraphicsWorld
     internal List<(GfxComponent Component, int Index)> ComponentsOf(string id, string type)
     {
         WorldNode node = NodeOrThrow(id, "components");
-        if (type is not ("sprite" or "mesh" or "camera" or "script" or "stick" or "touchButton" or "animator"))
+        if (type is not ("sprite" or "mesh" or "camera" or "script" or "stick" or "touchButton" or "animator"
+            or "follow" or "ik2" or "parallax" or "timeline" or "particles" or "tilemap" or "audio" or "listener" or "canvas" or "rect"
+            or "button" or "slider" or "toggle" or "text" or "line" or "trail"
+            or "body2d" or "box2d" or "circle2d" or "character2d" or "material2d" or "distance2d" or "hinge2d"
+            or "body3d" or "box3d" or "sphere3d" or "capsule3d" or "character3d" or "material3d"))
         {
             throw Fail($"Unknown component type '{type}'.");
         }
@@ -623,22 +752,64 @@ sealed partial class GraphicsWorld
         {
             if (!Present(source, name)) continue;
             fields[name] = FiniteJs(source.Get(name), name);
+            if (name == "size") Positive(fields[name], name);
         }
         return fields;
     }
 
-    internal CameraState PeekCamera(Dictionary<string, double> fields, bool replace = false)
+    internal string? ReadCameraProjection(JsObject source)
     {
-        CameraState next = replace || cameraOverride == null ? new CameraState() : cameraOverride.Clone();
-        foreach (var pair in fields) AssignCamera(next, pair.Key, pair.Value);
+        if (!Present(source, "projection")) return null;
+        JsValue value = source.Get("projection");
+        if (!value.IsString() || value.AsString() is not ("perspective" or "orthographic"))
+            throw Fail("projection must be perspective or orthographic.");
+        return value.AsString();
+    }
+
+    internal CameraState PeekCamera(Dictionary<string, double> fields, bool replace = false, string? projection = null)
+    {
+        var first = FirstCamera();
+        CameraState next;
+        if (first is { } camera)
+        {
+            next = CameraFor(camera.Node, camera.Component);
+            Pose local = camera.Node.Pose.Clone();
+            foreach (string axis in new[] { "x", "y", "z" })
+                if (fields.TryGetValue(axis, out double value)) AssignPose(local, axis, value);
+            Pose world = WorldPose(camera.Node, local);
+            next.X = world.X; next.Y = world.Y; next.Z = world.Z;
+            next.Owner = camera.Node;
+            next.Component = camera.Component;
+            next.LocalPose = local;
+        }
+        else next = replace || cameraOverride == null ? new CameraState() : cameraOverride.Clone();
+        foreach (var pair in fields)
+        {
+            if (first != null && pair.Key is ("x" or "y" or "z")) continue;
+            AssignCamera(next, pair.Key, pair.Value);
+        }
+        if (projection != null) next.Projection = projection;
         if (!(next.Fov > 0 && next.Fov < 180))
         {
             throw Fail("fov must be between 0 and 180 degrees.");
         }
+        ValidateCameraClip(next.Near, next.Far);
+        ValidateCameraMask(next.Mask);
         return next;
     }
 
-    internal void CommitCamera(CameraState next) => cameraOverride = next;
+    internal void CommitCamera(CameraState next)
+    {
+        if (next.Owner is WorldNode node && next.Component is GfxComponent camera && next.LocalPose is Pose local)
+        {
+            node.Pose.X = local.X; node.Pose.Y = local.Y; node.Pose.Z = local.Z;
+            camera.TargetX = next.TargetX; camera.TargetY = next.TargetY; camera.TargetZ = next.TargetZ;
+            camera.Fov = next.Fov; camera.Projection = next.Projection; camera.CameraSize = next.Size;
+            camera.CameraNear = next.Near; camera.CameraFar = next.Far; camera.CameraMask = next.Mask;
+            cameraOverride = null;
+        }
+        else cameraOverride = next;
+    }
 
     internal Realized Instantiate(JsObject source, string basePath)
     {
@@ -665,6 +836,7 @@ sealed partial class GraphicsWorld
 
     internal string Place(Realized spec, string parentId = "")
     {
+        if (parentId.Length == 0) ValidateMaterials(spec);
         if (string.IsNullOrEmpty(spec.Id)) throw Fail("A graphics object requires a non-empty id.");
         if (nodes.ContainsKey(spec.Id))
         {
@@ -686,6 +858,7 @@ sealed partial class GraphicsWorld
         try
         {
             Link(node, parentId.Length > 0 ? parentId : spec.Parent);
+            FillPhysicsShapes(node);
         }
         catch
         {
@@ -795,6 +968,7 @@ sealed partial class GraphicsWorld
         GfxComponent? component = node.Components.FirstOrDefault(item => item.Type is "sprite" or "mesh");
         if (component == null) throw Fail($"Graphics object '{id}' has no sprite or mesh.");
         VisualSnapshot visual = MakeVisual(component, WorldPose(node));
+        if (component.Type == "mesh") AttachMeshAssets(visual, component);
         visual.Id = id;
         return visual;
     }
@@ -803,17 +977,42 @@ sealed partial class GraphicsWorld
     {
         var meshes = new List<VisualSnapshot>();
         var sprites = new List<(VisualSnapshot Visual, int Layer, double Order, int Scene)>();
+        var controls = new List<VisualSnapshot>();
+        CameraState activeCamera = Cameras().FirstOrDefault() ?? new CameraState();
+        double cameraMask = activeCamera.Mask;
         int scene = 0;
         foreach (string id in order)
         {
             WorldNode node = nodes[id];
             if (node.Removing || !Active(node)) continue;
             Pose pose = WorldPose(node);
+            var canvasLayout = CanvasLayout(node);
+            bool worldCanvas = canvasLayout != null && canvasLayout.Value.Canvas.CanvasMode == "world";
+            bool layerVisible = CameraLayerVisible(cameraMask, node.Layer);
+            CanvasFrame? canvasFrame = worldCanvas
+                ? WorldCanvasFrame(node, canvasLayout!.Value.Owner, canvasLayout.Value.Canvas) : null;
+            Pose uiPose = worldCanvas ? new Pose() : pose;
+            CanvasRect? uiRect = canvasLayout == null ? null : worldCanvas
+                ? ScreenRect(canvasLayout.Value.Rect) : canvasLayout.Value.Rect;
             var pictures = node.Components.Where(item => item.Type is "sprite" or "mesh").ToList();
             for (int index = 0; index < pictures.Count; index++)
             {
                 if (!pictures[index].Enabled) continue;
-                VisualSnapshot visual = MakeVisual(pictures[index], pose);
+                if (!layerVisible && (pictures[index].Type == "mesh" ||
+                    worldCanvas || pictures[index].Space == "world")) continue;
+                VisualSnapshot visual = MakeVisual(pictures[index], worldCanvas && pictures[index].Type == "sprite" ? uiPose : pose);
+                if (pictures[index].Type == "mesh") AttachMeshAssets(visual, pictures[index]);
+                if (pictures[index].Type == "sprite" && uiRect is CanvasRect rect)
+                {
+                    visual.X = rect.X; visual.Y = rect.Y;
+                    visual.Width = rect.Width * uiPose.ScaleX; visual.Height = rect.Height * uiPose.ScaleY;
+                    visual.AnchorX = 0; visual.AnchorY = 0;
+                    if (canvasFrame is CanvasFrame spriteFrame)
+                    {
+                        visual.Rotation = uiPose.Rotation;
+                        ProjectCanvasVisual(visual, spriteFrame);
+                    }
+                }
                 visual.Id = pictures.Count == 1 ? id : $"{id}#{index}";
                 if (pictures[index].Type == "sprite")
                 {
@@ -821,6 +1020,97 @@ sealed partial class GraphicsWorld
                 }
                 else meshes.Add(visual);
                 scene += 1;
+            }
+            GfxComponent? widget = node.Components.FirstOrDefault(part =>
+                part.Enabled && part.Type is "button" or "slider" or "toggle");
+            if (widget != null && uiRect is CanvasRect bounds && (!worldCanvas || layerVisible))
+                foreach (VisualSnapshot visual in WidgetVisuals(node, widget, uiPose, bounds))
+                {
+                    if (canvasFrame is CanvasFrame widgetFrame) ProjectCanvasVisual(visual, widgetFrame);
+                    sprites.Add((visual, 0, 0, scene++));
+                }
+            GfxComponent? text = node.Components.FirstOrDefault(part => part.Type == "text" && part.Enabled);
+            if (text != null && (layerVisible || !worldCanvas && text.Space != "world"))
+            {
+                GfxComponent renderText = text;
+                if (worldCanvas)
+                {
+                    renderText = text.Clone();
+                    renderText.Space = "screen";
+                }
+                foreach (VisualSnapshot glyph in TextVisuals(node, renderText, uiPose, uiRect))
+                {
+                    if (canvasFrame is CanvasFrame textFrame) ProjectCanvasVisual(glyph, textFrame);
+                    sprites.Add((glyph, text.SortingLayer, text.Order, scene++));
+                }
+            }
+            GfxComponent? tilemap = node.Components.FirstOrDefault(item => item.Type == "tilemap" && item.Enabled);
+            if (tilemap != null && layerVisible)
+            {
+                TilesetAsset set = Tileset(tilemap.TileSet);
+                string image = set.Atlas.Length == 0 ? "" : ReadImage(new RawString { Value = set.Atlas });
+                for (int row = 0; row < tilemap.TileRows; row++)
+                for (int column = 0; column < tilemap.TileColumns; column++)
+                {
+                    double tile = TileAt(tilemap, column, row);
+                    if (tile == 0) continue;
+                    set.Frames.TryGetValue(tile, out string? frame);
+                    sprites.Add((new VisualSnapshot
+                    {
+                        Id = $"{id}#{column},{row}",
+                        X = pose.X + column * tilemap.TileCell, Y = pose.Y + row * tilemap.TileCell, Z = pose.Z,
+                        Width = tilemap.TileCell, Height = tilemap.TileCell, AnchorX = 0, AnchorY = 0,
+                        Color = "#ffffff", Image = image, Frame = image.Length == 0 ? "" : frame ?? "", Space = "world",
+                    }, tilemap.SortingLayer, tilemap.Order, scene++));
+                }
+            }
+            GfxComponent? emitter = node.Components.FirstOrDefault(item => item.Type == "particles" && item.Enabled);
+            if (emitter != null && (layerVisible || emitter.Space != "world"))
+            {
+                for (int index = 0; index < emitter.Particles.Count; index++)
+                {
+                    Particle2d particle = emitter.Particles[index];
+                    double progress = Math.Clamp(particle.Age / particle.Life, 0, 1);
+                    double size = particle.Size + (emitter.ParticleSizeEnd - particle.Size) * progress;
+                    sprites.Add((new VisualSnapshot
+                    {
+                        Id = $"{id}#particle{index}",
+                        X = particle.X, Y = particle.Y, Z = particle.Z,
+                        Width = size, Height = size,
+                        AnchorX = 0.5, AnchorY = 0.5,
+                        Color = ParticleColor(emitter.Color, emitter.ParticleColorEnd, progress),
+                        Image = emitter.Image, Frame = emitter.Frame,
+                        Space = emitter.Space,
+                    }, emitter.SortingLayer, emitter.Order, scene++));
+                }
+            }
+            if (layerVisible)
+            {
+                foreach (string kind in new[] { "line", "trail" })
+                {
+                    GfxComponent? ribbon = node.Components.FirstOrDefault(item => item.Type == kind && item.Enabled);
+                    if (ribbon == null) continue;
+                    foreach (VisualSnapshot visual in RibbonVisuals(id, ribbon, pose, activeCamera))
+                        sprites.Add((visual, 0, 0, scene++));
+                }
+            }
+            for (int index = 0; index < node.Components.Count; index++)
+            {
+                GfxComponent component = node.Components[index];
+                if (!component.Enabled || component.Type is not ("stick" or "touchButton")) continue;
+                if (!layerVisible && component.Space == "world") continue;
+                double radius = component.Radius;
+                bool driven = component.Type == "stick" && component.HasDrive;
+                VisualSnapshot Control(string suffix, double x, double y, double size, string color) => new()
+                {
+                    Id = $"{id}#control{index}-{suffix}", X = x, Y = y, Z = pose.Z,
+                    Width = size, Height = size, AnchorX = 0.5, AnchorY = 0.5, Circle = true,
+                    Color = color, Space = component.Space,
+                    Rotation = component.Space == "world" ? pose.RotationZ : pose.Rotation,
+                };
+                controls.Add(Control("base", pose.X, pose.Y, radius * 2, component.BaseColor));
+                controls.Add(Control("knob", pose.X + (driven ? component.DriveX * radius : 0),
+                    pose.Y - (driven ? component.DriveY * radius : 0), radius, component.KnobColor));
             }
         }
         sprites.Sort((left, right) =>
@@ -833,33 +1123,40 @@ sealed partial class GraphicsWorld
         });
         var list = new List<VisualSnapshot>(meshes);
         foreach (var sprite in sprites) list.Add(sprite.Visual);
+        list.AddRange(controls);
         return list;
     }
 
-    internal List<CameraState> Cameras()
+    (WorldNode Node, GfxComponent Component)? FirstCamera()
     {
-        if (cameraOverride != null) return new List<CameraState> { cameraOverride.Clone() };
         foreach (string id in order)
         {
             WorldNode node = nodes[id];
             if (node.Removing || !Active(node)) continue;
             GfxComponent? camera = node.Components.FirstOrDefault(item => item.Type == "camera" && item.Enabled);
             if (camera == null) continue;
-            Pose pose = WorldPose(node);
-            return new List<CameraState>
-            {
-                new()
-                {
-                    X = pose.X,
-                    Y = pose.Y,
-                    Z = pose.Z,
-                    TargetX = camera.TargetX,
-                    TargetY = camera.TargetY,
-                    TargetZ = camera.TargetZ,
-                    Fov = camera.Fov,
-                },
-            };
+            return (node, camera);
         }
+        return null;
+    }
+
+    CameraState CameraFor(WorldNode node, GfxComponent camera)
+    {
+        Pose pose = WorldPose(node);
+        return new CameraState
+        {
+            X = pose.X, Y = pose.Y, Z = pose.Z,
+            TargetX = camera.TargetX, TargetY = camera.TargetY, TargetZ = camera.TargetZ,
+            Fov = camera.Fov, Near = camera.CameraNear, Far = camera.CameraFar, Mask = camera.CameraMask,
+            Projection = camera.Projection, Size = camera.CameraSize,
+        };
+    }
+
+    internal List<CameraState> Cameras()
+    {
+        var first = FirstCamera();
+        if (first is { } camera) return new List<CameraState> { CameraFor(camera.Node, camera.Component) };
+        if (cameraOverride != null) return new List<CameraState> { cameraOverride.Clone() };
         return new List<CameraState>();
     }
 
@@ -896,6 +1193,11 @@ sealed partial class GraphicsWorld
             count += 1;
             Time = basis + count * slice;
             QueuePhase("fixedUpdate");
+            Drain(invoke);
+            StepPhysics2d(slice);
+            StepCharacters3d(slice);
+            StepPhysics3d(slice);
+            StepParticles(slice);
             Drain(invoke);
         }
         Time = savedTime;
@@ -965,6 +1267,7 @@ sealed partial class GraphicsWorld
         {
             draining = false;
         }
+        StartAwakeAudio();
     }
 
     internal bool HasMotion()
@@ -982,6 +1285,22 @@ sealed partial class GraphicsWorld
             foreach (GfxComponent component in node.Components)
             {
                 if (component.Type == "animator" && component.Enabled) return true;
+                if (component.Type == "follow" && component.Enabled && Active(node)) return true;
+                if (component.Type == "ik2" && component.Enabled && Active(node)) return true;
+                if (component.Type == "parallax" && component.Enabled && Active(node)) return true;
+                if (component.Type == "timeline" && component.Enabled && Active(node) &&
+                    (component.TimelinePlaying ?? component.TimelinePlayOnAwake)) return true;
+                if (component.Type == "particles" && component.Enabled && Active(node) &&
+                    (component.ParticleRate > 0 || component.Particles.Count > 0)) return true;
+                if (component.Type == "trail" && component.Enabled && Active(node)) return true;
+                if (component.Type == "body2d" && component.Enabled && component.PhysicsMotion == "dynamic" &&
+                    !node.Components.Any(part => part.Type == "character2d" && part.Enabled) && Active(node)) return true;
+                if (component.Type is "box2d" or "circle2d" && component.Enabled && component.PhysicsTrigger &&
+                    Active(node) && node.Components.Any(part => part.Type == "body2d" && part.Enabled)) return true;
+                if (component.Type == "body3d" && component.Enabled && component.PhysicsMotion == "dynamic" && Active(node)) return true;
+                if (component.Type == "character3d" && component.Enabled && component.PhysicsGravity && Active(node)) return true;
+                if (component.Type is "box3d" or "sphere3d" or "capsule3d" && component.Enabled && component.PhysicsTrigger &&
+                    Active(node) && node.Components.Any(part => part.Type == "body3d" && part.Enabled)) return true;
             }
         }
         return false;
@@ -1163,6 +1482,7 @@ sealed partial class GraphicsWorld
         }
         Drain(invoke);
         CancelTimers();
+        pools.Clear();
         PlaceLoaded(loaded, path, true);
         Drain(invoke);
     }
@@ -1205,7 +1525,7 @@ sealed partial class GraphicsWorld
             }
             if (loaded.Camera != null && (baseScene || !cameraBefore))
             {
-                CommitCamera(PeekCamera(loaded.Camera, true));
+                CommitCamera(PeekCamera(loaded.Camera, true, loaded.CameraProjection));
             }
         }
         catch
@@ -1373,6 +1693,7 @@ sealed partial class GraphicsWorld
     static LoadedScene LoadDocument(RawObject document, string scenePath)
     {
         Dictionary<string, double>? camera = null;
+        string? cameraProjection = null;
         if (document.Has("camera"))
         {
             if (document.Get("camera") is not RawObject cameraObject)
@@ -1388,12 +1709,15 @@ sealed partial class GraphicsWorld
             }
             if (cameraObject.Has("projection"))
             {
-                ReadEnum(cameraObject.Get("projection"), "projection", "perspective", "orthographic");
+                cameraProjection = ReadEnum(cameraObject.Get("projection"), "projection", "perspective", "orthographic");
             }
             if (camera.TryGetValue("fov", out double fov) && !(fov > 0 && fov < 180))
             {
                 throw Fail("fov must be between 0 and 180 degrees.");
             }
+            ValidateCameraClip(camera.TryGetValue("near", out double near) ? near : 0.1,
+                camera.TryGetValue("far", out double far) ? far : 100);
+            if (camera.TryGetValue("mask", out double mask)) ValidateCameraMask(mask);
         }
         var objects = new List<Placement>();
         if (document.Has("objects"))
@@ -1415,7 +1739,7 @@ sealed partial class GraphicsWorld
         {
             placements.Add(Realize(placement, scenePath, stack, seen, scenePath));
         }
-        return new LoadedScene { Camera = camera, Placements = placements };
+        return new LoadedScene { Camera = camera, CameraProjection = cameraProjection, Placements = placements };
     }
 
     static Realized Realize(Placement placement, string basePath, List<string> stack, HashSet<string> seen, string scenePath)
@@ -1446,6 +1770,7 @@ sealed partial class GraphicsWorld
         var children = new List<Realized>();
         foreach (Placement child in defined.Children)
         {
+            if (placement.Removed.Contains(child.Id)) continue;
             children.Add(Realize(child, childBase, nestedStack, seen, scenePath));
         }
         foreach (Placement child in placement.Children)
@@ -1541,6 +1866,19 @@ sealed partial class GraphicsWorld
             "stick" => NormalizeStick(source, false),
             "touchButton" => NormalizeStick(source, true),
             "animator" => NormalizeAnimator(source),
+            "follow" => NormalizeFollow(source),
+            "ik2" => NormalizeIk2(source),
+            "parallax" => NormalizeParallax(source),
+            "timeline" => NormalizeTimeline(source),
+            "audio" or "listener" => NormalizeAudio(source, type),
+            "canvas" or "rect" => NormalizeCanvas(source, type),
+            "button" or "slider" or "toggle" => NormalizeWidget(source, type),
+            "text" => NormalizeText(source),
+            "tilemap" => NormalizeTilemap(source),
+            "body2d" or "box2d" or "circle2d" or "character2d" or "material2d" or "distance2d" or "hinge2d" => NormalizePhysics2d(source, type),
+            "body3d" or "box3d" or "sphere3d" or "capsule3d" or "material3d" or "character3d" => NormalizePhysics3d(source, type),
+            "particles" => NormalizeParticles(source),
+            "line" or "trail" => NormalizeRibbon(source, type),
             _ => throw Fail($"Unknown component type '{type}'."),
         };
     }
@@ -1590,6 +1928,8 @@ sealed partial class GraphicsWorld
         if (source.Has("height")) stored.Height = Positive(Finite(source.Get("height"), "height"), "height");
         if (source.Has("depth")) stored.Depth = Positive(Finite(source.Get("depth"), "depth"), "depth");
         if (source.Has("color")) stored.Color = HexColor(source.Get("color"));
+        if (source.Has("mesh")) stored.MeshPath = ReadTextValue(source.Get("mesh"), "mesh");
+        if (source.Has("material")) stored.MaterialPath = ReadTextValue(source.Get("material"), "material");
         if (source.Has("enabled")) stored.Enabled = ReadBool(source.Get("enabled"), "enabled");
         return stored;
     }
@@ -1608,7 +1948,29 @@ sealed partial class GraphicsWorld
         }
         if (source.Has("enabled")) stored.Enabled = ReadBool(source.Get("enabled"), "enabled");
         ApplyCameraExtras(stored, source);
+        if (source.Has("near")) stored.CameraNear = Finite(source.Get("near"), "near");
+        if (source.Has("far")) stored.CameraFar = Finite(source.Get("far"), "far");
+        if (source.Has("mask")) stored.CameraMask = ValidateCameraMask(Finite(source.Get("mask"), "mask"));
+        ValidateCameraClip(stored.CameraNear, stored.CameraFar);
         return stored;
+    }
+
+    static void ValidateCameraClip(double near, double far)
+    {
+        if (!(near > 0) || !(near < far)) throw Fail("near must be greater than 0 and less than far.");
+    }
+
+    static double ValidateCameraMask(double mask)
+    {
+        if (!double.IsFinite(mask) || mask != Math.Truncate(mask)) throw Fail("mask must be an integer.");
+        return mask;
+    }
+
+    static bool CameraLayerVisible(double mask, int layer)
+    {
+        double wrapped = mask % 4294967296d;
+        if (wrapped < 0) wrapped += 4294967296d;
+        return ((uint)wrapped & (1u << layer)) != 0;
     }
 
     static GfxComponent NormalizeScript(RawObject source)
@@ -1849,6 +2211,15 @@ sealed partial class GraphicsWorld
         if (source.Has("tag")) placement.Tag = ReadTag(source.Get("tag"));
         if (source.Has("layer")) placement.Layer = ReadLayer(source.Get("layer"));
         if (source.Has("persist")) placement.Persist = ReadBool(source.Get("persist"), "persist");
+        if (source.Has("removed"))
+        {
+            if (source.Get("removed") is not RawArray removed) throw Fail("removed must be an array of ids.");
+            foreach (RawValue value in removed.Items)
+            {
+                if (value is not RawString name) throw Fail("removed must be an array of ids.");
+                placement.Removed.Add(name.Value);
+            }
+        }
         placement.Pose = ReadPoseMap(source);
         placement.Look = ReadLookMap(source);
         placement.Children = ReadChildren(source);
@@ -1896,6 +2267,7 @@ sealed partial class GraphicsWorld
         if (name == "circle") return ReadBool(value, name);
         if (name == "image") return ReadImage(value);
         if (name == "shape") return ReadShape(value);
+        if (name is "mesh" or "material") return ReadTextValue(value, name);
         if (name == "frame") return ReadTextValue(value, name);
         if (name == "space") return ReadEnum(value, name, "screen", "world");
         if (name is "flipX" or "flipY" or "tile") return ReadBool(value, name);
@@ -1945,6 +2317,8 @@ sealed partial class GraphicsWorld
             case "color": component.Color = (string)value; break;
             case "image": component.Image = (string)value; break;
             case "shape": component.Shape = (string)value; break;
+            case "mesh": component.MeshPath = (string)value; break;
+            case "material": component.MaterialPath = (string)value; break;
             case "sortingLayer": component.SortingLayer = Convert.ToInt32(value); break;
             case "order": component.Order = Convert.ToDouble(value); break;
             case "frame": component.Frame = (string)value; break;
@@ -1999,6 +2373,10 @@ sealed partial class GraphicsWorld
             case "targetY": camera.TargetY = value; break;
             case "targetZ": camera.TargetZ = value; break;
             case "fov": camera.Fov = value; break;
+            case "size": camera.Size = value; break;
+            case "near": camera.Near = value; break;
+            case "far": camera.Far = value; break;
+            case "mask": camera.Mask = value; break;
         }
     }
 
@@ -2277,9 +2655,9 @@ sealed partial class GraphicsWorld
         return false;
     }
 
-    Pose WorldPose(WorldNode node)
+    Pose WorldPose(WorldNode node, Pose? localOverride = null)
     {
-        Pose local = node.Pose;
+        Pose local = localOverride ?? node.Pose;
         if (node.ParentId.Length == 0 || !nodes.TryGetValue(node.ParentId, out WorldNode? parent))
         {
             return local.Clone();
@@ -2363,9 +2741,7 @@ sealed partial class GraphicsWorld
         double angle = degrees * Math.PI / 180.0;
         double c = Math.Cos(angle);
         double s = Math.Sin(angle);
-        double det = c * c - s * s;
-        if (Math.Abs(det) < 1e-12) throw Fail("keepWorld cannot undo that parent rotation.");
-        return ((c * x - s * y) / det, (-s * x + c * y) / det);
+        return (c * x + s * y, -s * x + c * y);
     }
 
     static (double X, double Y, double Z) InverseEuler(
@@ -2409,7 +2785,7 @@ sealed partial class GraphicsWorld
         double angle = degrees * Math.PI / 180.0;
         double c = Math.Cos(angle);
         double s = Math.Sin(angle);
-        return (x * c + y * s, x * s + y * c);
+        return (x * c - y * s, x * s + y * c);
     }
 
     static (double X, double Y, double Z) RotateEuler(
@@ -2459,12 +2835,22 @@ sealed partial class GraphicsWorld
                 Z = pose.Z,
                 Width = component.Width * pose.ScaleX,
                 Height = component.Height * pose.ScaleY,
-                Rotation = pose.Rotation,
+                Rotation = component.Space == "world" ? pose.RotationZ : pose.Rotation,
                 AnchorX = component.AnchorX,
                 AnchorY = component.AnchorY,
                 Circle = component.Circle,
                 Color = component.Color,
                 Image = component.Image,
+                Frame = component.Frame,
+                FlipX = component.FlipX,
+                FlipY = component.FlipY,
+                Tile = component.Tile,
+                HasSlice = component.HasSlice,
+                SliceLeft = component.SliceLeft,
+                SliceRight = component.SliceRight,
+                SliceTop = component.SliceTop,
+                SliceBottom = component.SliceBottom,
+                Space = component.Space,
             };
         }
         return new VisualSnapshot
@@ -2586,6 +2972,11 @@ sealed partial class GraphicsWorld
 
     static string ActionSource(RawValue value, string name)
     {
+        if (value is RawString action)
+        {
+            if (action.Value.Trim().Length == 0) throw Fail($"{name}.function must be a non-empty string.");
+            return action.Value;
+        }
         if (value is not RawObject source) throw Fail($"{name} must specify a function.");
         if (!source.TryGet("function", out RawValue? function) || function is not RawString text ||
             text.Value.Trim().Length == 0)

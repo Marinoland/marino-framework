@@ -159,6 +159,9 @@ for %%F in ("%ROOT_DIR%platform\web\*") do (
         copy /y "%%F" "%WEB_DIR%\" >nul || goto build_failed
     )
 )
+copy /y "%ROOT_DIR%graphics-components.json" "%WEB_DIR%\graphics-components.json" >nul || goto build_failed
+python -c "import pathlib,sys; p=pathlib.Path(sys.argv[1]); p.write_text(p.read_text(encoding='utf-8').replace('../../graphics-components.json', './graphics-components.json'), encoding='utf-8')" "%WEB_DIR%\world-model.js"
+if errorlevel 1 goto build_failed
 python tools\capabilities.py --project-dir "%PROJECT_DIR%" --web-dir "%WEB_DIR%"
 if errorlevel 1 goto build_failed
 python tools\embed_resources.py --platform json --project-dir "%PROJECT_DIR%" --output "%WEB_DIR%\payload.json"

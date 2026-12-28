@@ -23,7 +23,7 @@ open class NativeApi(private val activity: MainActivity) {
     private var nextIntervalId = 1
     private var intervalsClosed = false
     val clipboard = ClipboardApi()
-    internal val input = InputSnapshot()
+    val input = InputSnapshot { name -> activity.graphicsHost?.controlReading(name) }
 
     open fun attach(scope: Scriptable) {
         this.scope = scope

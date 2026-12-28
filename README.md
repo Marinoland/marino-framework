@@ -242,8 +242,8 @@ surface's layout pixels. `type` is `down`, `move`, or `up`. Flat drawing uses
 the top-left corner as the origin and points y down. A sprite's `x` and `y`
 are its anchor, which defaults to the center, and rotation is degrees
 clockwise. Solid drawing is right-handed with y up. Mesh positions and the
-camera are world units, and rotations are degrees. The only mesh shape is
-`box`. Colors are `#RRGGBB` or `#RRGGBBAA`. The control's `backgroundColor`
+camera are world units, and rotations are degrees. Available mesh shapes are
+described below. Colors are `#RRGGBB` or `#RRGGBBAA`. The control's `backgroundColor`
 clears the surface, or `#101418` when that color is omitted. Layout pixels and
 the framebuffer's physical pixels can differ. If the GPU cannot be created,
 the control stays blank and `api.graphics` throws. A sprite is a colored
@@ -294,9 +294,8 @@ removes that node and its children. `stage.node(id)` returns the local transform
 `stage.set` accepts `parent`, `scaleX`, `scaleY`, and `scaleZ` as well as the
 drawn fields. A parent change keeps the local numbers. `stage.set(id, { parent, keepWorld: true })`
 writes a new local pose that keeps the previous world pose. `keepWorld` without
-`parent` throws `keepWorld requires parent.` A parent rotation the solve cannot
-undo throws `keepWorld cannot undo that parent rotation.` A node cannot parent
-itself or one of its descendants.
+`parent` throws `keepWorld requires parent.` A node cannot parent itself or
+one of its descendants.
 
 A scene object and any component may set `enabled` to false. It defaults to
 true. A disabled node does not draw, and neither do its children. It skips
@@ -467,6 +466,12 @@ JSON records `{ min, max }` bounds and the albedo path when the first material
 has a base-color texture. A bad magic or version throws
 `Mesh '<path>' is not a Marino mesh.`
 
+Windows renders cooked static mesh geometry, using supplied normals or generated
+face normals. A `mesh` path may name the source, such as `assets/shape.gltf`,
+or the cooked file, `imported/assets/shape.gltf.mesh`. The node transform,
+dimensions, color, camera mask, and depth testing apply. Windows does not yet
+render skinning or imported mesh colliders.
+
 `api.input.down(code)`, `pressed(code)`, and `released(code)` read the keys and
 mouse buttons for this frame. `pressed` is true on the frame the control went
 down. `released` is true on the frame it went up. The names are the ones
@@ -505,9 +510,9 @@ world units on a world sprite, and they shrink when they would leave no center.
 `tile` repeats the UV across the rectangle. `tile` and `slice` together throw
 `sprite does not support tile and slice together.` A slice without a texture
 size throws `sprite slice needs a texture size.` The web draw list records the
-frame UV, the flip, the nine parts, tile repeat, and the world pose. Linux,
-Windows, and Android players sample UV from `image#name` and draw one quad per
-sprite node.
+frame UV, the flip, the nine parts, tile repeat, and the world pose. Windows
+also renders these sprite features. Linux and Android players sample UV from
+`image#name` and draw one quad per sprite node.
 
 A sprite may set `lit` to true. A lit world sprite multiplies its color by up
 to four point or spot lights, using the sprite's world position and that
@@ -561,7 +566,8 @@ before `lateUpdate`. A frame contributes at most 0.1 seconds before that sample.
 
 A track path `bone:<name>.rotationX`, `rotationY`, `rotationZ`, `x`, `y`, or
 `z` writes that bone's local pose. Scale uses `scaleX`, `scaleY`, and
-`scaleZ`. The name is a node id. The skin palette runs after that sample.
+`scaleZ`. The name is a node id. On platforms with skinning, the skin palette
+runs after that sample. Windows supports bone pose tracks but not mesh skinning.
 
 An `animator` component lists `clips`, `states`, `default`, `transitions`, and
 `parameters`. A state has `name`, `clip`, `speed`, and `loop` (default true).
@@ -585,6 +591,9 @@ parameter and clips with `at` thresholds. Thresholds are sorted and unique.
 Number writes lerp between the surrounding clips. Strings and booleans stay
 with the clip on the left. A state that sets both throws
 `a state cannot set clip and blend together.`
+Windows supports these blends and bone tracks before IK. The highest threshold
+at or below the parameter selects the clip used for timing and events. Only
+paths present in the left clip are written when blending between clips.
 
 `api.sound.play` still uses one legacy voice and still interrupts it.
 `api.sound.stop()` stops that voice. Component `audio` voices are separate.
@@ -596,6 +605,11 @@ Heard volume is the voice, its group, and master. The legacy voice uses
 master only. An unknown group throws `Unknown mix group '<name>'.`
 `spatial` of 1 at distance 10 with `reference` 5 has gain 0.5. The listener
 is the first active `listener` component, or the camera when none exists.
+Windows mixes up to 32 component voices with a separate legacy voice when the
+project includes both `graphics` and `sound`. Component clips can use the built-in
+sound names or embedded 8-bit/16-bit mono/stereo PCM WAV files; referenced scene
+clips are embedded automatically. Legacy WAV playback falls back to Windows
+`PlaySound` for other formats, outside the mixer and its master gain.
 
 A `body2d` is `static`, `kinematic`, or `dynamic`. It needs a `box2d` or a
 `circle2d`, or load throws `body2d '<id>' requires a box2d or circle2d.`
@@ -605,7 +619,15 @@ value. `material2d` friction defaults to 0.2 and bounce to 0.
 create contacts. `character2d` moves with `stage.move2d`. Overlap messages
 are `onCollisionEnter`, `onCollisionExit`, `onTriggerEnter`, and
 `onTriggerExit`. A trigger does not resolve. These solvers run in the web
-world. Linux, Windows, and Android players do not step them yet.
+world and Windows. Windows also supports the queries, character movement against
+static and kinematic bodies, 2D materials, and layer matrices. Windows reports
+solid contacts observed during resolution or a fast sweep, even when the solver
+has already separated the shapes. Android supports character movement; Linux
+and Android do not step the dynamic solver yet.
+On Windows, `stage.setGravity({ x, y })`, `stage.setPhysicsMatrix(rows)`,
+`stage.setVelocity(id, vx, vy)`, and `stage.bodyState(id)` configure or inspect
+the 2D simulation. A matrix has 32 strings of 32 characters; a layer pair
+collides only when both corresponding characters are `1`.
 
 `body3d` uses the same `static`, `kinematic`, and `dynamic` motions. It needs
 a `box3d`, `sphere3d`, `capsule3d`, `mesh3d`, or `terrain`, or that body is
@@ -619,14 +641,26 @@ the closest hit `{ id, x, y, z, nx, ny, nz, distance }` or null.
 `character3d` defaults are radius 0.4, height 2, step 0.4, slope 50, and
 `gravity` false. `stage.move3d` slides the capsule and returns `{ grounded }`.
 `gravity` true adds the 3D gravity each fixed step. The capsule does not
-rotate the node and pushes no dynamic body. These 3D solvers run in the web
-world. Linux, Windows, and Android players do not step them yet. On Linux,
-`move3d` and `raycast3d` throw the flat-stage sentence.
+rotate the node and pushes no dynamic body. Windows supports 3D box, sphere,
+and vertical capsule bodies, collision and trigger events, character gravity,
+`move3d`, and primitive `raycast3d`. Windows also exposes
+`setVelocity3d(id, vx, vy, vz)` and `bodyState3d(id)`. Its primitive colliders
+are axis-aligned and its dynamic simulation is discrete and does not rotate
+bodies. Characters can step onto low collider bounds, but slope limits and
+precise curved-surface character collision are not yet implemented. Windows
+does not yet support `mesh3d` or terrain colliders. Linux and Android do not
+step the 3D solver; on Linux, `move3d` and `raycast3d` throw the flat-stage
+sentence.
 
 An `ik2` component names `upper`, `lower`, and `end` node ids, and a `target`
 id or `{ x, y, z }`. After animation, the solver writes local positions so
 `end` reaches an in-reach target. Outside reach the arm points at the target
 and stays straight. The bend prefers the current elbow direction.
+Windows solves in world space with rotated and nonuniformly scaled parents.
+A point target is an offset in world axes from `upper`; an id refers to the
+target node's world position. The nodes must form `upper` -> `lower` -> `end`.
+The solver changes positions, not bone rotations, and skips missing or
+zero-length chains.
 
 A `canvas` lays out child sprites from `rect` anchors. Equal anchors use
 `width` and `height`. Differing anchors inset by `left`, `right`, `top`, and
@@ -636,19 +670,49 @@ up and ignores `safe`. `canvas.safe` insets overlay and camera canvases by
 pointer down. The front widget wins. `blocks` defaults to true and consumes
 that pointer.
 
+Windows supports canvas and rect layout for sprite draws, including nested
+canvases, viewport resizing, component inspection, and snapshots. Button,
+slider, and toggle pointer actions are supported; nonblocking widgets also
+track drag and release while forwarding pointer events. Widgets without an
+enabled sprite draw default visuals; a button displays its label when its
+`font` names a cooked font. An enabled sprite suppresses default widget visuals
+so authored appearances remain unchanged. World canvases render sprites, text,
+and default widgets as transformed planes using the active camera; pointer
+input intersects the same plane. Child rectangles inherit their parents' 3D
+rotation, scale, and depth within the canvas. World-canvas visuals depth-test
+against meshes without writing depth;
+widget hits use the same rendered primitive or imported triangles for mesh occlusion.
+Material alpha cutouts also affect widget occlusion.
+Captured slider drags continue through occlusion. Camera-mode layout does not
+select a camera.
+
 A `text` component draws glyphs from a cooked font. `font` is that file's
 path. An empty path draws nothing. `size` is in pixels. Omitted `size` uses
 the font's cooked size. `align` is `left`, `center`, or `right`. `space` is
 `screen` or `world`. Omitted `anchorX` and `anchorY` follow the align.
 `stage.set(id, { text })` writes the string. A value that is not a string
-throws `text must be a string.` The web draw list records one sprite per
-glyph. Linux, Windows, and Android still draw one quad per sprite node.
+throws `text must be a string.` The web and Windows draw lists record one
+sprite per glyph. Windows applies cooked glyph offsets, positions world text
+lines downward, inherits node scale and rotation, and aligns screen text
+inside its canvas rect.
+For a font imported from `assets/ui.ttf`, Windows accepts `assets/ui.ttf`,
+`imported/assets/ui.ttf.json`, or `imported/assets/ui.ttf.png` as `font`.
+Linux and Android do not yet render text components.
 
 A camera component adds `near`, `far`, `rect`, `clear`, `mask`, and `depth`.
 `near` must be greater than 0 and less than `far`. Cameras draw in increasing
 `depth`. A camera skips a node whose layer bit is off in `mask`. When a
 camera component exists, `stage.camera` updates that first camera. An
 orthographic `size` of 5 at aspect 2 is 20 units wide.
+Windows supports `near`, `far`, and layer `mask` for its active camera, including
+scene cameras, world sprites, meshes, world-canvas rendering, and widget input.
+Screen-space visuals remain visible regardless of the mask. Windows does not yet
+support camera stacks, camera viewports, or per-camera clearing; `stage.camera`
+updates the first active camera component when present, or a fallback camera
+when none is active.
+
+2D parent rotations are clockwise, and `keepWorld` supports all angles.
+Scenes using the former parent transform may produce different positions.
 
 `shape` is `box`, `sphere`, `plane`, `quad`, `capsule`, or `cylinder`.
 Anything else throws
@@ -658,6 +722,10 @@ Scale still applies. A `.material.json` file sets `shader` to `lit` or
 `unlit`, plus `color`, `albedo`, and `cutoff`. An unknown shader throws
 `shader must be lit or unlit.` A mesh with no material keeps the lit
 color-only look.
+On Windows, material color multiplies the mesh color and albedo texture;
+`lit` uses the existing fixed directional light and `unlit` skips lighting.
+Textures use their imported filter and wrap settings. A positive `cutoff`
+discards fragments below that alpha, including for world-canvas input.
 
 A `lod` component lists `levels` of `{ mesh, distance }`, sorted by increasing
 distance. The draw uses the first level whose distance is greater than the
@@ -689,11 +757,18 @@ Consecutive sprites that share an image, filter, wrap, and shader batch.
 A sliced sprite stays in its own run. Batching does not change draw order.
 A `parallax` component adds the camera delta times `(1 - factor)` after
 animation. Factor 1 stays with the world. The first frame adds nothing.
+Parallax runs in the web world and Windows.
 
 A material `blend` of `alpha` draws after opaque meshes, farther ones first,
 with depth write off and depth test on. `cutoff` stays in the opaque pass.
-The web draw list records that order. Linux, Windows, and Android draw each
-mesh in node order. Opaque unskinned meshes that share a mesh and a material
+The web draw list records that order. Windows sorts transparent meshes by
+camera distance and interleaves them with world-space planes using their
+centers, while preserving the existing sprite order. Intersecting geometry
+and conflicting plane orders can require a different sort; screen-space
+sprites keep their existing priority over meshes. Transparent
+mesh texels with zero alpha pass world-canvas pointer input through; nonzero
+alpha blocks it. Linux and Android draw each mesh in node order.
+Opaque unskinned meshes that share a mesh and a material
 group into one instanced call. A different mesh, material, or an alpha blend
 starts another group. Ten identical boxes are one call on the web. The
 players submit one draw per node.
@@ -704,7 +779,10 @@ Each filled cell draws a sprite at `column * cell`, `row * cell`.
 `stage.tile` and `stage.setTile` read and write a cell. A coordinate outside
 the map throws `Tile coordinate is outside the map.` A `tilemap` with
 `collision` true adds static boxes for solid tile ids. Those boxes are merged
-along a row.
+along a row. Windows also supports atlas frames, JSON-array `dataFile` assets,
+tile editing, and merged tile collisions for dynamic bodies and characters.
+Its tile cells and collision boxes are axis-aligned and are submitted one cell
+at a time; tilemap rotation and scaling are not applied.
 
 A `particles` component emits sprites in the fixed step. `max` is an integer
 from 1 through 1024. `stage.emit(id, count)` spawns that many immediately.
@@ -713,21 +791,29 @@ Past `max`, the oldest dies. A particle with speed 0 stays on the node.
 records the node's world position each frame, up to `length` points, and
 drops a point older than `time`. A `line` needs at least two local points.
 Fewer throws `line needs at least two points.` Both draw as `ribbon` records
-that store the points.
+that store the points. Windows renders them as camera-facing world-space
+ribbons with depth testing and mitered joins. Their widths are in world units;
+repeated points and segments aimed directly at the camera are not drawn.
 
 A `.timeline.json` document lists tracks with a `time`. A `timeline`
 component plays `source` when `playOnAwake` is true. Crossing a track time
 enters that animator state, plays a sound, or loads a scene. A missing
 handler logs `Timeline track '<kind>' is unavailable.`
 `stage.timeline(id, "play" | "pause" | "stop")` controls the clock. `stop`
-sets the clock to 0.
+sets the clock to 0. Windows loads timeline JSON from embedded resources and
+supports animator, sound, and scene-load tracks. Sound tracks require the
+`sound` capability and use the existing single voice; WAV files must be listed
+in the project's `resources`.
 
 `distance2d` holds two bodies between `min` and `max`. `hinge2d` pins
 `anchorX` and `anchorY` on the first body. `lower` and `upper` are optional
 degree limits. A missing other node throws
 `Joint '<id>' is missing '<other>'.` Joints, tile boxes, particles, trails,
-and timelines step in the web world. Linux, Windows, and Android leave those
-poses at the authored values. Linux also leaves the other component types in
+and timelines step in the web world. Windows also steps 2D joints, tile boxes,
+particles, trails, and timelines; Android steps particles. Windows interpolates particle
+size and color toward `sizeEnd` and `colorEnd`. Android does not step trails,
+tile boxes, or timelines. Linux leaves the other
+component types in
 `graphics-components.json` unread when they are not a sprite, mesh, camera,
 script, stick, touch button, or animator. The rest of the scene still loads.
 A type outside that list throws `Unknown component type` and the quoted type.
@@ -735,19 +821,33 @@ A type outside that list throws `Unknown component type` and the quoted type.
 `stage.path` runs A* on a tilemap. Cardinal steps cost 1. A diagonal costs
 1.414 when both adjacent cardinals are open. Solid tiles block. The result
 includes the start and the goal, or null. The search stops after
-`columns * rows` expansions.
+`columns * rows` expansions. Grid pathfinding runs in the web world and Windows.
 
 A mesh import may set `nav` to `{ walkable, cell, height, radius, slope, step }`.
 `walkable` true writes `imported/<path>.nav` as polygons of indices,
 neighbors, and a center. `stage.navPath` returns a polyline of those centers.
-A point farther than `2 * cell` from the mesh returns null. `stage.navBlock`
-and `stage.navClear` change later queries. The web baker answers the query. Linux rejects `navPath`, `navBlock`, and
-`navClear`. Windows and Android keep the call off this build.
+A point farther than `2 * cell` from the nearest polygon center returns null.
+Windows loads cooked `.nav` files from embedded resources on first use and
+supports `stage.navPath`, `stage.navBlock`, and `stage.navClear`. Obstacles
+block centers inside the given radius until cleared; a missing navmesh returns
+null for a path and makes block/clear no-ops. Both Windows and web return the
+center path without funnel smoothing because the cooked format does not store
+polygon boundaries. Linux rejects these calls, and Android keeps them off this
+build.
 
 `stage.capture()` returns JSON for living nodes: pose and component fields.
-Mesh buffers, particle state, and timer ids are omitted. `stage.apply(json)`
+Mesh buffers, particle state, trail samples, and timer ids are omitted. `stage.apply(json)`
 writes those onto matching ids. An unknown id is skipped. A bad script field
 throws and changes nothing. The game stores the string with `api.file`.
+On Windows, capture and apply support the component types implemented by that
+player, with local poses and indexed components. Apply accepts a JSON string or
+an object and validates the whole snapshot before committing. Current physics
+velocities, particles, trail samples, timeline clocks, and animation playback are not saved
+by Windows capture and remain live when omitted from an applied snapshot.
+Edited tile data is saved even when it came from a `dataFile`.
+Cross-platform snapshots require matching component indices and supported
+fields; Windows accepts web's default camera and mesh settings but rejects
+unsupported nondefault settings rather than discarding them.
 
 `stage.stats()` returns `frameMs`, `scriptMs`, `fixedSteps`, `nodes`,
 `drawCalls`, and `batches` for the previous frame. `batches` is the grouped
@@ -827,8 +927,8 @@ writes each painted index in one history action. Erase writes 0. Several
 selected nodes move by the same world delta in one history action.
 
 A prefab instance may list `removed` child ids. The web loader skips those
-children. Apply copies an overridden field onto the prefab and clears it on
-the instance. Linux, Windows, and Android loaders place every prefab child.
+children, as do the native scene loaders. Apply copies an overridden field
+onto the prefab and clears it on the instance.
 
 Scenes, sprites, meshes, cameras, and scripts are the game surface, and `framework/game_engine.md` is the plan for the rest of that surface.
 

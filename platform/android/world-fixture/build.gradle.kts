@@ -5,6 +5,8 @@ plugins {
 
 dependencies {
     implementation("org.json:json:20240303")
+    testImplementation(kotlin("test"))
+    testImplementation("org.mozilla:rhino:1.7.15")
 }
 
 kotlin {
@@ -18,7 +20,17 @@ application {
 val stageWorld = tasks.register<Copy>("stageWorld") {
     from("../app/src/graphics/java/org/marino/starter/GraphicsWorld.kt")
     from("../app/src/graphics/java/org/marino/starter/GraphicsMotion.kt")
+    from("../app/src/graphics/java/org/marino/starter/GraphicsPhysics2d.kt")
+    from("../app/src/graphics/java/org/marino/starter/GraphicsPool.kt")
+    from("../app/src/graphics/java/org/marino/starter/GraphicsParticles.kt")
+    from("../app/src/graphics/java/org/marino/starter/GraphicsProjection.kt")
     into(layout.buildDirectory.dir("world-src/org/marino/starter"))
+}
+
+val stageInputTest = tasks.register<Copy>("stageInputTest") {
+    from("../app/src/main/java/org/marino/starter/InputSnapshot.kt")
+    from("../app/src/main/java/org/marino/starter/JsValues.kt")
+    into(layout.buildDirectory.dir("input-test-src/org/marino/starter"))
 }
 
 sourceSets {
@@ -28,10 +40,17 @@ sourceSets {
             srcDir(layout.buildDirectory.dir("world-src"))
         }
     }
+    test {
+        kotlin.srcDir(layout.buildDirectory.dir("input-test-src"))
+    }
 }
 
 tasks.named("compileKotlin") {
     dependsOn(stageWorld)
+}
+
+tasks.named("compileTestKotlin") {
+    dependsOn(stageInputTest)
 }
 
 tasks.register("installFixture") {

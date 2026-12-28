@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "dgSpecHash": "XBCK8GgF2QI=",
+  "success": true,
+  "projectFilePath": "C:\\Users\\CMAX35\\code\\marino\\framework\\platform\\windows\\Marino.Windows.csproj",
+  "expectedPackageFiles": [
+    "C:\\Users\\CMAX35\\.nuget\\packages\\acornima\\1.1.1\\acornima.1.1.1.nupkg.sha512",
+    "C:\\Users\\CMAX35\\.nuget\\packages\\jint\\4.2.0\\jint.4.2.0.nupkg.sha512"
+  ],
+  "logs": []
+}

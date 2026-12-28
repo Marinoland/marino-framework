@@ -643,7 +643,9 @@ Do the rows in order, one task id per session. The next id inside the current ro
 
 **Done when:** Both fixtures hold the world position within `1e-4` across the reparent.
 
-**Note (2026-12-26):** Explicit pose keys in the same `set` override the solved local pose. The screen inverse is not `rotate2` of the negated angle. The matrix is `[[c, s], [s, c]]`. When `|det|` is under `1e-12` the call throws `keepWorld cannot undo that parent rotation.` A non-boolean `keepWorld` throws `keepWorld must be a boolean.` The Linux live stage stays flat and does not apply `keepWorld`. The fixture world does. Web `stage.set`, Windows `SetFromJs`, and Android `stage.set` pass `keepWorld` through.
+**Note (2026-12-26):** Explicit pose keys in the same `set` override the solved local pose. The original implementation used `[[c, s], [s, c]]` and rejected singular rotations. A non-boolean `keepWorld` throws `keepWorld must be a boolean.` The Linux live stage stays flat and does not apply `keepWorld`. The fixture world does. Web `stage.set`, Windows `SetFromJs`, and Android `stage.set` pass `keepWorld` through.
+
+**Rotation update:** All world implementations use the clockwise rotation matrix `[[c, -s], [s, c]]` and its inverse. `keepWorld` no longer fails at 45-degree rotations. This intentionally changes scene positions relative to the legacy behavior.
 
 ### GE-1.8 Find and broadcast
 

@@ -13,7 +13,11 @@ import kotlin.math.max
 
 /* One rendered frame of keys, pointers, the wheel, and named actions.
  * Events queue until beginFrame, which runs before fixed steps. */
-internal class InputSnapshot {
+data class ControlActionReading(
+    val button: Boolean, val active: Boolean, val x: Double, val y: Double, val value: Double,
+)
+
+class InputSnapshot internal constructor(private val controlReading: (String) -> ControlActionReading? = { null }) {
     private val pending = ArrayList<Pending>()
     private val downKeys = HashSet<String>()
     private val rawDown = HashSet<String>()
@@ -28,6 +32,7 @@ internal class InputSnapshot {
     private val actionWas = HashMap<String, Boolean>()
     private val actionPressed = HashSet<String>()
     private val actionReleased = HashSet<String>()
+    private val pendingControlPress = HashSet<String>()
     private val lock = Any()
     private var padConnected = false
     private var padName = ""
@@ -63,7 +68,7 @@ internal class InputSnapshot {
         return jsObject("connected" to sample.first, "name" to sample.second)
     }
 
-    fun attachSensor(reader: (() -> SensorSample?)?) {
+    internal fun attachSensor(reader: (() -> SensorSample?)?) {
         synchronized(lock) { sensorReader = reader }
     }
 
@@ -97,6 +102,10 @@ internal class InputSnapshot {
     fun noteKey(code: String, isDown: Boolean, visible: Boolean) {
         if (code.isEmpty()) return
         synchronized(lock) { pending.add(Pending.Key(code, isDown, visible)) }
+    }
+
+    internal fun noteControlPress(name: String) {
+        if (name.isNotEmpty()) synchronized(lock) { pendingControlPress.add(name) }
     }
 
     fun notePointer(index: Int, x: Double, y: Double, isDown: Boolean) {
@@ -146,12 +155,22 @@ internal class InputSnapshot {
     fun action(name: Any?): Scriptable {
         val label = jsString(name) ?: ""
         val result = synchronized(lock) {
-            val found = findAction(label)
-            if (found.kind == BUTTON) {
+            val virtual = controlReading(label)
+            val found = maps.getOrNull(active)?.actions?.find { it.name == label }
+            if (virtual != null && virtual.active) {
+                if (virtual.button) ButtonResult(if (virtual.value != 0.0) 1 else 0)
+                else AxisResult(clampAxis(virtual.x), clampAxis(virtual.y))
+            } else if (found != null && found.kind == BUTTON) {
                 ButtonResult(buttonValue(found))
-            } else {
+            } else if (found != null) {
                 val (x, y) = axisValue(found)
                 AxisResult(x, y)
+            } else if (virtual != null && virtual.button) {
+                ButtonResult(0)
+            } else if (virtual != null) {
+                AxisResult(0.0, 0.0)
+            } else {
+                throw IllegalArgumentException("Unknown action '$label'.")
             }
         }
         return when (result) {
@@ -315,15 +334,25 @@ internal class InputSnapshot {
     private fun noteEdges() {
         actionPressed.clear()
         actionReleased.clear()
-        val map = maps.getOrNull(active) ?: return
-        for (action in map.actions) {
+        val actions = maps.getOrNull(active)?.actions ?: emptyList()
+        for (action in actions) {
             if (action.kind != BUTTON) continue
-            val now = buttonValue(action) == 1
+            val virtual = controlReading(action.name)
+            val now = if (virtual != null && virtual.active && virtual.button) {
+                virtual.value != 0.0
+            } else {
+                buttonValue(action) == 1
+            }
             val was = actionWas[action.name] == true
             if (now && !was) actionPressed.add(action.name)
             if (!now && was) actionReleased.add(action.name)
+            if (!now && !was && pendingControlPress.contains(action.name)) {
+                actionPressed.add(action.name)
+                actionReleased.add(action.name)
+            }
             actionWas[action.name] = now
         }
+        pendingControlPress.clear()
     }
 
     private fun parseMaps(document: JSONObject): List<InputMap> {

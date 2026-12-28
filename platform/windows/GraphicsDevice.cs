@@ -94,45 +94,7 @@ internal static class GraphicsMath
         double targetX, double targetY, double targetZ,
         float[] result)
     {
-        double fx = targetX - eyeX;
-        double fy = targetY - eyeY;
-        double fz = targetZ - eyeZ;
-        double length = Math.Sqrt(fx * fx + fy * fy + fz * fz);
-        if (length < 1e-8)
-        {
-            return "The camera position and target must differ.";
-        }
-        fx /= length;
-        fy /= length;
-        fz /= length;
-        double sx = fy * 0 - fz * 1;
-        double sy = fz * 0 - fx * 0;
-        double sz = fx * 1 - fy * 0;
-        double side = Math.Sqrt(sx * sx + sy * sy + sz * sz);
-        if (side < 1e-6)
-        {
-            return "The camera cannot look straight along the vertical axis.";
-        }
-        sx /= side;
-        sy /= side;
-        sz /= side;
-        double ux = sy * fz - sz * fy;
-        double uy = sz * fx - sx * fz;
-        double uz = sx * fy - sy * fx;
-        Array.Copy(Identity(), result, 16);
-        result[0] = (float)sx;
-        result[1] = (float)ux;
-        result[2] = (float)-fx;
-        result[4] = (float)sy;
-        result[5] = (float)uy;
-        result[6] = (float)-fy;
-        result[8] = (float)sz;
-        result[9] = (float)uz;
-        result[10] = (float)-fz;
-        result[12] = (float)-(sx * eyeX + sy * eyeY + sz * eyeZ);
-        result[13] = (float)-(ux * eyeX + uy * eyeY + uz * eyeZ);
-        result[14] = (float)(fx * eyeX + fy * eyeY + fz * eyeZ);
-        return null;
+        return GraphicsProjection.LookAt(eyeX, eyeY, eyeZ, targetX, targetY, targetZ, result);
     }
 
     internal static float[] Perspective(double fov, double aspect, double near, double far)
@@ -198,9 +160,12 @@ internal sealed class GraphicsDevice : IDisposable
     readonly ID3D11BlendState blend;
     readonly ID3D11DepthStencilState meshDepth;
     readonly ID3D11DepthStencilState spriteDepth;
+    readonly ID3D11DepthStencilState planeDepth;
     readonly ID3D11RasterizerState rasterizer;
     readonly ID3D11RasterizerState spriteRasterizer;
     readonly Dictionary<string, ID3D11ShaderResourceView> spriteViews = new();
+    readonly Dictionary<string, (ID3D11Buffer Buffer, uint Count)> primitiveBuffers = new();
+    readonly Dictionary<string, (ID3D11Buffer Buffer, uint Count)> importedBuffers = new();
     readonly Dictionary<(int Filter, int Address), ID3D11SamplerState> samplers = new();
     ID3D11ShaderResourceView? whiteView;
     bool disposed;
@@ -225,6 +190,7 @@ internal sealed class GraphicsDevice : IDisposable
         ID3D11BlendState blend,
         ID3D11DepthStencilState meshDepth,
         ID3D11DepthStencilState spriteDepth,
+        ID3D11DepthStencilState planeDepth,
         ID3D11RasterizerState rasterizer,
         ID3D11RasterizerState spriteRasterizer)
     {
@@ -247,6 +213,7 @@ internal sealed class GraphicsDevice : IDisposable
         this.blend = blend;
         this.meshDepth = meshDepth;
         this.spriteDepth = spriteDepth;
+        this.planeDepth = planeDepth;
         this.rasterizer = rasterizer;
         this.spriteRasterizer = spriteRasterizer;
     }
@@ -305,6 +272,7 @@ internal sealed class GraphicsDevice : IDisposable
         ID3D11BlendState? blend = null;
         ID3D11DepthStencilState? meshDepth = null;
         ID3D11DepthStencilState? spriteDepth = null;
+        ID3D11DepthStencilState? planeDepth = null;
         ID3D11RasterizerState? rasterizer = null;
         ID3D11RasterizerState? spriteRasterizer = null;
         bool ready = false;
@@ -337,20 +305,22 @@ internal sealed class GraphicsDevice : IDisposable
             meshLayout = CreateLayout(device, meshVsBytes, new[]
             {
                 Element("POSITION", FormatFloat3, 0),
-                Element("NORMAL", FormatFloat3, 12)
+                Element("NORMAL", FormatFloat3, 12),
+                Element("TEXCOORD", FormatFloat2, 24)
             });
             quad = VertexBuffer(device, Quad());
-            box = VertexBuffer(device, Box());
-            spriteConstants = ConstantBuffer(device, 96);
-            meshConstants = ConstantBuffer(device, 144);
+            box = VertexBuffer(device, MeshData(Box(), GraphicsPrimitives.GetUvs("box")));
+            spriteConstants = ConstantBuffer(device, 224);
+            meshConstants = ConstantBuffer(device, 160);
             blend = BlendState(device);
-            meshDepth = DepthState(device, true);
-            spriteDepth = DepthState(device, false);
+            meshDepth = DepthState(device, true, true);
+            spriteDepth = DepthState(device, false, false);
+            planeDepth = DepthState(device, true, false); // Preserve canvas sprite ordering.
             rasterizer = RasterState(device, 3);
             spriteRasterizer = RasterState(device, 1);
             if (spriteLayout == null || meshLayout == null || quad == null || box == null ||
                 spriteConstants == null || meshConstants == null || blend == null ||
-                meshDepth == null || spriteDepth == null || rasterizer == null ||
+                meshDepth == null || spriteDepth == null || planeDepth == null || rasterizer == null ||
                 spriteRasterizer == null)
             {
                 return null;
@@ -359,7 +329,7 @@ internal sealed class GraphicsDevice : IDisposable
             return new GraphicsDevice(
                 swapChain, device, context, renderTarget, depthView, depthTexture,
                 spriteVertex, spritePixel, meshVertex, meshPixel, spriteLayout, meshLayout,
-                quad, box, spriteConstants, meshConstants, blend, meshDepth, spriteDepth,
+                quad, box, spriteConstants, meshConstants, blend, meshDepth, spriteDepth, planeDepth,
                 rasterizer, spriteRasterizer);
         }
         finally
@@ -382,6 +352,7 @@ internal sealed class GraphicsDevice : IDisposable
                 Release(blend);
                 Release(meshDepth);
                 Release(spriteDepth);
+                Release(planeDepth);
                 Release(rasterizer);
                 Release(spriteRasterizer);
                 Release(context);
@@ -393,7 +364,12 @@ internal sealed class GraphicsDevice : IDisposable
 
     internal void Render(GraphicsSceneState scene, int pixelWidth, int pixelHeight, float scale)
     {
-        if (disposed || pixelWidth < 1 || pixelHeight < 1) return;
+        if (DrawFrame(scene, pixelWidth, pixelHeight, scale)) swapChain.Present(1, 0);
+    }
+
+    internal bool DrawFrame(GraphicsSceneState scene, int pixelWidth, int pixelHeight, float scale)
+    {
+        if (disposed || pixelWidth < 1 || pixelHeight < 1) return false;
         context.OMSetRenderTargets(1, new[] { renderTarget }, depthView);
         context.RSSetViewports(1, new[]
         {
@@ -416,53 +392,105 @@ internal sealed class GraphicsDevice : IDisposable
         string? cameraError = GraphicsMath.LookAt(
             scene.CameraX, scene.CameraY, scene.CameraZ,
             scene.TargetX, scene.TargetY, scene.TargetZ, view);
-        if (cameraError != null) return;
-        float[] projection = GraphicsMath.Perspective(scene.Fov, aspect, 0.1, 100);
+        if (cameraError != null) return false;
+        float[] projection = scene.Projection == "orthographic"
+            ? GraphicsProjection.Orthographic(scene.CameraSize, aspect, scene.Near, scene.Far)
+            : GraphicsMath.Perspective(scene.Fov, aspect, scene.Near, scene.Far);
         float[] viewProjection = GraphicsMath.Multiply(projection, view);
-        context.OMSetDepthStencilState(meshDepth, 0);
-        context.OMSetBlendState(null, new[] { 1f, 1f, 1f, 1f }, 0xffffffff);
         context.IASetPrimitiveTopology(TopologyTriangle);
-        context.IASetInputLayout(meshLayout);
-        context.IASetVertexBuffers(0, 1, new[] { box }, new uint[] { 24 }, new uint[] { 0 });
-        context.VSSetShader(meshVertex, IntPtr.Zero, 0);
-        context.PSSetShader(meshPixel, IntPtr.Zero, 0);
-        context.VSSetConstantBuffers(0, 1, new[] { meshConstants });
-        context.PSSetConstantBuffers(0, 1, new[] { meshConstants });
-        foreach (GraphicsNode node in scene.Order)
+        float[] blendFactors = { 1f, 1f, 1f, 1f };
+        int pipeline = -1;
+        void SetPipeline(int next)
         {
-            if (!node.Mesh) continue;
+            if (pipeline == next) return;
+            bool mesh = next < 2;
+            if (pipeline < 0 || mesh != (pipeline < 2))
+            {
+                context.RSSetState(mesh ? rasterizer : spriteRasterizer);
+                context.IASetInputLayout(mesh ? meshLayout : spriteLayout);
+                if (!mesh) context.IASetVertexBuffers(0, 1, new[] { quad }, new uint[] { 8 }, new uint[] { 0 });
+                context.VSSetShader(mesh ? meshVertex : spriteVertex, IntPtr.Zero, 0);
+                context.PSSetShader(mesh ? meshPixel : spritePixel, IntPtr.Zero, 0);
+                context.VSSetConstantBuffers(0, 1, new[] { mesh ? meshConstants : spriteConstants });
+                context.PSSetConstantBuffers(0, 1, new[] { mesh ? meshConstants : spriteConstants });
+            }
+            context.OMSetDepthStencilState(next == 0 ? meshDepth : next == 2 ? spriteDepth : planeDepth, 0);
+            context.OMSetBlendState(next == 0 ? null : blend, blendFactors, 0xffffffff);
+            pipeline = next;
+        }
+        void DrawMesh(GraphicsNode node, bool transparent)
+        {
+            SetPipeline(transparent ? 1 : 0);
+            ID3D11Buffer mesh = box;
+            uint count = 36;
+            if (node.MeshVertices != null)
+            {
+                if (!importedBuffers.TryGetValue(node.MeshPath, out var imported))
+                {
+                    ID3D11Buffer? buffer = VertexBuffer(device, MeshData(node.MeshVertices, node.MeshUvs!));
+                    if (buffer == null) return;
+                    imported = (buffer, (uint)(node.MeshVertices.Length / 6));
+                    importedBuffers[node.MeshPath] = imported;
+                }
+                mesh = imported.Buffer;
+                count = imported.Count;
+            }
+            else if (node.Shape != "box")
+            {
+                if (!primitiveBuffers.TryGetValue(node.Shape, out var primitive))
+                {
+                    float[] vertices = Primitive(node.Shape);
+                    ID3D11Buffer? buffer = VertexBuffer(device, MeshData(vertices, GraphicsPrimitives.GetUvs(node.Shape)));
+                    if (buffer == null) return;
+                    primitive = (buffer, (uint)(vertices.Length / 6));
+                    primitiveBuffers[node.Shape] = primitive;
+                }
+                mesh = primitive.Buffer;
+                count = primitive.Count;
+            }
+            context.IASetVertexBuffers(0, 1, new[] { mesh }, new uint[] { 32 }, new uint[] { 0 });
             float[] model = Model(node);
             float[] mvp = GraphicsMath.Multiply(viewProjection, model);
-            float[] constants = new float[36];
+            float[] constants = new float[40];
             Array.Copy(mvp, 0, constants, 0, 16);
             Array.Copy(model, 0, constants, 16, 16);
             constants[32] = node.Color[0];
             constants[33] = node.Color[1];
             constants[34] = node.Color[2];
             constants[35] = node.Color[3];
+            if (node.Material != null)
+            {
+                float[] tint = GraphicsWorld.ToColor(node.Material.Color);
+                for (int i = 0; i < 4; i++) constants[32 + i] *= tint[i];
+                constants[36] = (float)node.Material.Cutoff;
+                constants[37] = node.Material.Shader == "unlit" ? 1 : 0;
+            }
             WriteConstants(meshConstants, constants);
-            context.Draw(36, 0);
+            string albedo = node.Material?.Albedo ?? "";
+            SpriteImages.Sampling(albedo, out int meshFilter, out int meshAddress);
+            ID3D11SamplerState? meshSampler = SamplerFor(meshFilter, meshAddress);
+            ID3D11ShaderResourceView? meshView = SpriteView(albedo);
+            if (meshSampler != null) context.PSSetSamplers(0, 1, new[] { meshSampler });
+            if (meshView != null) context.PSSetShaderResources(0, 1, new[] { meshView });
+            context.Draw(count, 0);
         }
-        context.RSSetState(spriteRasterizer);
-        context.OMSetBlendState(blend, new[] { 1f, 1f, 1f, 1f }, 0xffffffff);
-        context.OMSetDepthStencilState(spriteDepth, 0);
-        context.IASetInputLayout(spriteLayout);
-        context.IASetVertexBuffers(0, 1, new[] { quad }, new uint[] { 8 }, new uint[] { 0 });
-        context.VSSetShader(spriteVertex, IntPtr.Zero, 0);
-        context.PSSetShader(spritePixel, IntPtr.Zero, 0);
-        context.VSSetConstantBuffers(0, 1, new[] { spriteConstants });
-        context.PSSetConstantBuffers(0, 1, new[] { spriteConstants });
-        EnsureSpriteResources();
-        foreach (GraphicsNode node in scene.Order)
+        void DrawSprite(GraphicsNode node)
         {
-            if (node.Mesh) continue;
-            float[] constants = new float[24];
+            GraphicsProjection.Rectangle? projected = !node.Plane && node.Space == "world"
+                ? GraphicsProjection.Sprite(view, scene.Projection, scene.CameraSize, scene.Fov,
+                    node.X, node.Y, node.Z, node.Width, node.Height, pixelWidth / scale, pixelHeight / scale,
+                    scene.Near, scene.Far)
+                : new GraphicsProjection.Rectangle(node.X, node.Y, node.Width, node.Height);
+            if (projected == null) return;
+            SetPipeline(node.Plane ? 3 : 2);
+            GraphicsProjection.Rectangle rect = projected.Value;
+            float[] constants = new float[56];
             constants[0] = pixelWidth;
             constants[1] = pixelHeight;
-            constants[4] = (float)node.X;
-            constants[5] = (float)node.Y;
-            constants[6] = (float)node.Width;
-            constants[7] = (float)node.Height;
+            constants[4] = (float)rect.X;
+            constants[5] = (float)rect.Y;
+            constants[6] = (float)rect.Width;
+            constants[7] = (float)rect.Height;
             constants[8] = (float)node.AnchorX;
             constants[9] = (float)node.AnchorY;
             constants[10] = (float)(node.Rotation * Math.PI / 180.0);
@@ -476,8 +504,23 @@ internal sealed class GraphicsDevice : IDisposable
             constants[21] = node.V0;
             constants[22] = node.U1;
             constants[23] = node.V1;
+            Array.Copy(viewProjection, 0, constants, 24, 16);
+            constants[40] = (float)node.X;
+            constants[41] = (float)node.Y;
+            constants[42] = (float)node.Z;
+            constants[43] = node.Plane ? 1 : 0;
+            constants[44] = (float)node.RightX;
+            constants[45] = (float)node.RightY;
+            constants[46] = (float)node.RightZ;
+            constants[48] = (float)node.DownX;
+            constants[49] = (float)node.DownY;
+            constants[50] = (float)node.DownZ;
+            constants[52] = (float)(node.HasEndDown ? node.EndDownX : node.DownX);
+            constants[53] = (float)(node.HasEndDown ? node.EndDownY : node.DownY);
+            constants[54] = (float)(node.HasEndDown ? node.EndDownZ : node.DownZ);
             WriteConstants(spriteConstants, constants);
             SpriteImages.Sampling(node.Image, out int filter, out int address);
+            if (node.Tile) address = 1;
             ID3D11SamplerState? sampler = SamplerFor(filter, address);
             if (sampler != null)
             {
@@ -490,7 +533,52 @@ internal sealed class GraphicsDevice : IDisposable
             }
             context.Draw(6, 0);
         }
-        swapChain.Present(1, 0);
+        bool IsTransparent(GraphicsNode node) =>
+            node.Mesh && node.Material?.Blend == "alpha" && node.Material.Cutoff == 0;
+        double Distance(GraphicsNode node)
+        {
+            double x = node.X, y = node.Y, z = node.Z;
+            if (node.Plane)
+            {
+                x += node.RightX * 0.5 + (node.DownX + (node.HasEndDown ? node.EndDownX : node.DownX)) * 0.25;
+                y += node.RightY * 0.5 + (node.DownY + (node.HasEndDown ? node.EndDownY : node.DownY)) * 0.25;
+                z += node.RightZ * 0.5 + (node.DownZ + (node.HasEndDown ? node.EndDownZ : node.DownZ)) * 0.25;
+            }
+            double dx = x - scene.CameraX, dy = y - scene.CameraY, dz = z - scene.CameraZ;
+            return Math.Sqrt(dx * dx + dy * dy + dz * dz);
+        }
+        foreach (GraphicsNode node in scene.Order)
+            if (node.Mesh && !IsTransparent(node)) DrawMesh(node, false);
+
+        List<GraphicsNode> transparentMeshes = scene.Order.Where(IsTransparent)
+            .OrderByDescending(Distance).ToList();
+        if (transparentMeshes.Count == 0)
+        {
+            foreach (GraphicsNode node in scene.Order) if (!node.Mesh) DrawSprite(node);
+            return true;
+        }
+        List<GraphicsNode> sprites = scene.Order.Where(node => !node.Mesh).ToList();
+        var slots = new List<GraphicsNode>[sprites.Count + 1];
+        int lastPlane = sprites.FindLastIndex(node => node.Plane);
+        int firstOverlay = sprites.FindIndex(node => !node.Plane);
+        int lastSlot = firstOverlay < 0 ? sprites.Count : firstOverlay;
+        int previousSlot = 0;
+        foreach (GraphicsNode mesh in transparentMeshes)
+        {
+            int slot = lastPlane + 1;
+            double distance = Distance(mesh);
+            for (int i = 0; i <= lastPlane; i++)
+                if (sprites[i].Plane && Distance(sprites[i]) <= distance) { slot = i; break; }
+            slot = Math.Min(Math.Max(slot, previousSlot), lastSlot);
+            (slots[slot] ??= new List<GraphicsNode>()).Add(mesh);
+            previousSlot = slot;
+        }
+        for (int i = 0; i <= sprites.Count; i++)
+        {
+            if (slots[i] != null) foreach (GraphicsNode mesh in slots[i]) DrawMesh(mesh, true);
+            if (i < sprites.Count) DrawSprite(sprites[i]);
+        }
+        return true;
     }
 
     internal bool Resize(int width, int height)
@@ -603,11 +691,16 @@ internal sealed class GraphicsDevice : IDisposable
         Release(meshLayout);
         Release(quad);
         Release(box);
+        foreach (var primitive in primitiveBuffers.Values) Release(primitive.Buffer);
+        primitiveBuffers.Clear();
+        foreach (var imported in importedBuffers.Values) Release(imported.Buffer);
+        importedBuffers.Clear();
         Release(spriteConstants);
         Release(meshConstants);
         Release(blend);
         Release(meshDepth);
         Release(spriteDepth);
+        Release(planeDepth);
         Release(rasterizer);
         Release(spriteRasterizer);
         foreach (ID3D11ShaderResourceView view in spriteViews.Values) Release(view);
@@ -785,7 +878,7 @@ internal sealed class GraphicsDevice : IDisposable
         return hr >= 0 ? state : null;
     }
 
-    static ID3D11DepthStencilState? DepthState(ID3D11Device device, bool enabled)
+    static ID3D11DepthStencilState? DepthState(ID3D11Device device, bool enabled, bool write)
     {
         DepthStencilOpDesc face = new()
         {
@@ -797,8 +890,8 @@ internal sealed class GraphicsDevice : IDisposable
         DepthStencilDesc desc = new()
         {
             DepthEnable = enabled ? 1 : 0,
-            DepthWriteMask = enabled ? 1 : 0,
-            DepthFunc = 2,
+            DepthWriteMask = write ? 1 : 0,
+            DepthFunc = write ? 2 : 4,
             StencilReadMask = 255,
             StencilWriteMask = 255,
             FrontFace = face,
@@ -869,57 +962,20 @@ internal sealed class GraphicsDevice : IDisposable
         };
     }
 
-    static float[] Box()
+    static float[] Box() => GraphicsPrimitives.Get("box");
+
+    static float[] Primitive(string shape) => GraphicsPrimitives.Get(shape);
+
+    static float[] MeshData(float[] vertices, float[] uvs)
     {
-        float[][] faces =
+        int count = vertices.Length / 6;
+        var result = new float[count * 8];
+        for (int i = 0; i < count; i++)
         {
-            new float[]
-            {
-                0.5f, -0.5f, 0.5f, 0.5f, -0.5f, -0.5f, 0.5f, 0.5f, -0.5f,
-                0.5f, -0.5f, 0.5f, 0.5f, 0.5f, -0.5f, 0.5f, 0.5f, 0.5f, 1, 0, 0
-            },
-            new float[]
-            {
-                -0.5f, -0.5f, -0.5f, -0.5f, -0.5f, 0.5f, -0.5f, 0.5f, 0.5f,
-                -0.5f, -0.5f, -0.5f, -0.5f, 0.5f, 0.5f, -0.5f, 0.5f, -0.5f, -1, 0, 0
-            },
-            new float[]
-            {
-                -0.5f, 0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f,
-                -0.5f, 0.5f, -0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, -0.5f, 0, 1, 0
-            },
-            new float[]
-            {
-                -0.5f, -0.5f, 0.5f, -0.5f, -0.5f, -0.5f, 0.5f, -0.5f, -0.5f,
-                -0.5f, -0.5f, 0.5f, 0.5f, -0.5f, -0.5f, 0.5f, -0.5f, 0.5f, 0, -1, 0
-            },
-            new float[]
-            {
-                -0.5f, -0.5f, 0.5f, 0.5f, -0.5f, 0.5f, 0.5f, 0.5f, 0.5f,
-                -0.5f, -0.5f, 0.5f, 0.5f, 0.5f, 0.5f, -0.5f, 0.5f, 0.5f, 0, 0, 1
-            },
-            new float[]
-            {
-                0.5f, -0.5f, -0.5f, -0.5f, -0.5f, -0.5f, -0.5f, 0.5f, -0.5f,
-                0.5f, -0.5f, -0.5f, -0.5f, 0.5f, -0.5f, 0.5f, 0.5f, -0.5f, 0, 0, -1
-            }
-        };
-        float[] data = new float[36 * 6];
-        int cursor = 0;
-        foreach (float[] face in faces)
-        {
-            for (int vertex = 0; vertex < 6; vertex++)
-            {
-                int offset = vertex * 3;
-                data[cursor++] = face[offset];
-                data[cursor++] = face[offset + 1];
-                data[cursor++] = face[offset + 2];
-                data[cursor++] = face[18];
-                data[cursor++] = face[19];
-                data[cursor++] = face[20];
-            }
+            Array.Copy(vertices, i * 6, result, i * 8, 6);
+            Array.Copy(uvs, i * 2, result, i * 8 + 6, 2);
         }
-        return data;
+        return result;
     }
 
     const string SpriteVertexShader = """
@@ -932,6 +988,11 @@ internal sealed class GraphicsDevice : IDisposable
           float4 color : packoffset(c3);
           float circle : packoffset(c4);
           float4 uvWindow : packoffset(c5);
+          float4x4 viewProjection : packoffset(c6);
+          float4 worldOrigin : packoffset(c10);
+          float4 worldRight : packoffset(c11);
+          float4 worldDown : packoffset(c12);
+          float4 worldEndDown : packoffset(c13);
         };
         struct VsIn { float2 corner : POSITION; };
         struct VsOut { float4 position : SV_Position; float2 uv : TEXCOORD0; float2 local : TEXCOORD1; };
@@ -943,7 +1004,10 @@ internal sealed class GraphicsDevice : IDisposable
           float2 rotated = float2(c * offset.x - s * offset.y, s * offset.x + c * offset.y);
           float2 pixel = (rect.xy + rotated) * scale;
           float2 clip = float2(pixel.x / resolution.x * 2.0 - 1.0, 1.0 - pixel.y / resolution.y * 2.0);
-          output.position = float4(clip, 0.0, 1.0);
+          output.position = worldOrigin.w > 0.5
+            ? mul(viewProjection, float4(worldOrigin.xyz + input.corner.x * worldRight.xyz + input.corner.y * lerp(worldDown.xyz, worldEndDown.xyz, input.corner.x), 1.0))
+            : float4(clip, 0.0, 1.0);
+          if (worldOrigin.w > 0.5) output.position.z = (output.position.z + output.position.w) * 0.5;
           output.local = input.corner;
           output.uv = lerp(uvWindow.xy, uvWindow.zw, input.corner);
           return output;
@@ -978,13 +1042,21 @@ internal sealed class GraphicsDevice : IDisposable
           float4x4 mvp : packoffset(c0);
           float4x4 model : packoffset(c4);
           float4 color : packoffset(c8);
+          float4 material : packoffset(c9);
         };
-        struct VsIn { float3 position : POSITION; float3 normal : NORMAL; };
-        struct VsOut { float4 position : SV_Position; float3 normal : TEXCOORD0; };
+        struct VsIn { float3 position : POSITION; float3 normal : NORMAL; float2 uv : TEXCOORD0; };
+        struct VsOut { float4 position : SV_Position; float3 normal : TEXCOORD0; float2 uv : TEXCOORD1; };
         VsOut main(VsIn input) {
           VsOut output;
           output.position = mul(mvp, float4(input.position, 1.0));
-          output.normal = mul((float3x3)model, input.normal);
+          output.position.z = (output.position.z + output.position.w) * 0.5;
+          float3x3 transform = (float3x3)model;
+          float3 axisX = mul(transform, float3(1, 0, 0));
+          float3 axisY = mul(transform, float3(0, 1, 0));
+          float3 axisZ = mul(transform, float3(0, 0, 1));
+          float3 scaleSquared = max(float3(dot(axisX, axisX), dot(axisY, axisY), dot(axisZ, axisZ)), 1e-20);
+          output.normal = mul(transform, input.normal / scaleSquared);
+          output.uv = input.uv;
           return output;
         }
         """;
@@ -994,16 +1066,21 @@ internal sealed class GraphicsDevice : IDisposable
           float4x4 mvp : packoffset(c0);
           float4x4 model : packoffset(c4);
           float4 color : packoffset(c8);
+          float4 material : packoffset(c9);
         };
-        struct PsIn { float4 position : SV_Position; float3 normal : TEXCOORD0; };
+        Texture2D albedo : register(t0);
+        SamplerState albedoSampler : register(s0);
+        struct PsIn { float4 position : SV_Position; float3 normal : TEXCOORD0; float2 uv : TEXCOORD1; };
         float marinoPointAttenuation(float distance, float range) {
           return 1.0 / (1.0 + (distance * distance) / (range * range));
         }
         float4 main(PsIn input) : SV_Target {
+          float4 surface = color * albedo.Sample(albedoSampler, input.uv);
+          if (material.x > 0) clip(surface.a - material.x);
           float3 normal = normalize(input.normal);
           float3 light = normalize(float3(0.4, 0.8, 0.5));
-          float shade = 0.25 + 0.75 * max(dot(normal, light), 0.0);
-          return float4(color.rgb * shade, color.a);
+          float shade = material.y > 0 ? 1.0 : 0.25 + 0.75 * max(dot(normal, light), 0.0);
+          return float4(surface.rgb * shade, surface.a);
         }
         """;
 
@@ -1100,6 +1177,14 @@ struct Texture2DDesc
     public uint BindFlags;
     public uint CpuAccessFlags;
     public uint MiscFlags;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+struct MappedSubresource
+{
+    public IntPtr Data;
+    public uint RowPitch;
+    public uint DepthPitch;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -1274,7 +1359,8 @@ interface ID3D11Device
     [PreserveSig] int CreateRenderTargetView(ID3D11Resource resource, IntPtr desc, out ID3D11RenderTargetView view);
     [PreserveSig] int CreateDepthStencilView(ID3D11Resource resource, IntPtr desc, out ID3D11DepthStencilView view);
     [PreserveSig] int CreateInputLayout(
-        [In] InputElement[] elements, uint count, IntPtr bytecode, IntPtr bytecodeLength, out ID3D11InputLayout layout);
+        [In, MarshalAs(UnmanagedType.LPArray)] InputElement[] elements, uint count,
+        IntPtr bytecode, IntPtr bytecodeLength, out ID3D11InputLayout layout);
     [PreserveSig] int CreateVertexShader(IntPtr bytecode, IntPtr length, IntPtr linkage, out ID3D11VertexShader shader);
     [PreserveSig] void SkipGeometry();
     [PreserveSig] void SkipGeometryStream();
@@ -1292,7 +1378,11 @@ interface ID3D11Device
 [ComImport, Guid("c0bfa96c-e089-44fb-8eaf-26f8796190da"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface ID3D11DeviceContext
 {
+    // ID3D11DeviceChild occupies these four slots before the context methods.
     [PreserveSig] void GetDevice();
+    [PreserveSig] void GetPrivateData();
+    [PreserveSig] void SetPrivateData();
+    [PreserveSig] void SetPrivateDataInterface();
     [PreserveSig] void VSSetConstantBuffers(uint start, uint count, [MarshalAs(UnmanagedType.LPArray)] ID3D11Buffer[] buffers);
     [PreserveSig] void PSSetShaderResources(uint start, uint count, [MarshalAs(UnmanagedType.LPArray)] ID3D11ShaderResourceView[] views);
     [PreserveSig] void PSSetShader(ID3D11PixelShader shader, IntPtr instances, uint count);
@@ -1300,8 +1390,8 @@ interface ID3D11DeviceContext
     [PreserveSig] void VSSetShader(ID3D11VertexShader shader, IntPtr instances, uint count);
     [PreserveSig] void DrawIndexed();
     [PreserveSig] void Draw(uint vertexCount, uint start);
-    [PreserveSig] void Map();
-    [PreserveSig] void Unmap();
+    [PreserveSig] int Map(ID3D11Resource resource, uint subresource, int mapType, uint flags, out MappedSubresource mapped);
+    [PreserveSig] void Unmap(ID3D11Resource resource, uint subresource);
     [PreserveSig] void PSSetConstantBuffers(uint start, uint count, [MarshalAs(UnmanagedType.LPArray)] ID3D11Buffer[] buffers);
     [PreserveSig] void IASetInputLayout(ID3D11InputLayout layout);
     [PreserveSig] void IASetVertexBuffers(
@@ -1328,7 +1418,7 @@ interface ID3D11DeviceContext
         [MarshalAs(UnmanagedType.LPArray)] ID3D11RenderTargetView[]? views,
         ID3D11DepthStencilView? depth);
     [PreserveSig] void OMSetRenderTargetsAndUnorderedAccessViews();
-    [PreserveSig] void OMSetBlendState(ID3D11BlendState? state, [In] float[] factor, uint sampleMask);
+    [PreserveSig] void OMSetBlendState(ID3D11BlendState? state, [In, MarshalAs(UnmanagedType.LPArray)] float[] factor, uint sampleMask);
     [PreserveSig] void OMSetDepthStencilState(ID3D11DepthStencilState state, uint stencilRef);
     [PreserveSig] void SOSetTargets();
     [PreserveSig] void DrawAuto();
@@ -1337,13 +1427,13 @@ interface ID3D11DeviceContext
     [PreserveSig] void Dispatch();
     [PreserveSig] void DispatchIndirect();
     [PreserveSig] void RSSetState(ID3D11RasterizerState state);
-    [PreserveSig] void RSSetViewports(uint count, [In] Viewport[] viewports);
+    [PreserveSig] void RSSetViewports(uint count, [In, MarshalAs(UnmanagedType.LPArray)] Viewport[] viewports);
     [PreserveSig] void RSSetScissorRects();
     [PreserveSig] void CopySubresourceRegion();
-    [PreserveSig] void CopyResource();
+    [PreserveSig] void CopyResource(ID3D11Resource destination, ID3D11Resource source);
     [PreserveSig] void UpdateSubresource(ID3D11Resource resource, uint subresource, IntPtr box, IntPtr data, uint rowPitch, uint depthPitch);
     [PreserveSig] void CopyStructureCount();
-    [PreserveSig] void ClearRenderTargetView(ID3D11RenderTargetView view, [In] float[] color);
+    [PreserveSig] void ClearRenderTargetView(ID3D11RenderTargetView view, [In, MarshalAs(UnmanagedType.LPArray)] float[] color);
     [PreserveSig] void ClearUnorderedAccessViewUint();
     [PreserveSig] void ClearUnorderedAccessViewFloat();
     [PreserveSig] void ClearDepthStencilView(ID3D11DepthStencilView view, uint flags, float depth, byte stencil);

@@ -4,6 +4,7 @@ namespace Marino.Windows;
  * the path, because the snapshot does not draw. */
 internal static class SpriteImages
 {
+    internal static double AlphaAt(string path, double u, double v) => 1;
     internal static string Load(string path)
     {
         int hash = path.IndexOf('#');

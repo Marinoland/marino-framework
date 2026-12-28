@@ -43,6 +43,7 @@ internal interface AdsSession {
 
 internal interface GraphicsHost {
     fun createView(controlId: String, background: Int, scene: String?): View
+    fun controlReading(name: String): ControlActionReading?
     fun close()
 }
 
@@ -110,6 +111,10 @@ class MainActivity : Activity() {
 
     internal fun beginInputFrame() {
         actionRuntime?.input()?.beginFrame()
+    }
+
+    internal fun noteControlPress(name: String) {
+        actionRuntime?.input()?.noteControlPress(name)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

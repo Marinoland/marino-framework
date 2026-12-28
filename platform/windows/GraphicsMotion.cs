@@ -9,8 +9,28 @@ internal sealed class AnimState
     internal string Clip = "";
     internal double Speed = 1;
     internal bool Loop = true;
+    internal AnimBlend? Blend;
 
-    internal AnimState Clone() => (AnimState)MemberwiseClone();
+    internal AnimState Clone()
+    {
+        var copy = (AnimState)MemberwiseClone();
+        copy.Blend = Blend?.Clone();
+        return copy;
+    }
+}
+
+internal sealed class AnimBlend
+{
+    internal string Parameter = "";
+    internal List<AnimBlendClip> Clips = new();
+    internal AnimBlend Clone() => new() { Parameter = Parameter, Clips = Clips.Select(clip => clip.Clone()).ToList() };
+}
+
+internal sealed class AnimBlendClip
+{
+    internal string Clip = "";
+    internal double At;
+    internal AnimBlendClip Clone() => (AnimBlendClip)MemberwiseClone();
 }
 
 internal sealed class AnimTransition
@@ -62,6 +82,12 @@ sealed class ClipEventMark
     internal string Function = "";
 }
 
+sealed class TimelineTrack
+{
+    internal string Kind = "", Id = "", State = "", Path = "", Scene = "";
+    internal double Time;
+}
+
 sealed class SpriteSample
 {
     internal double U0;
@@ -75,6 +101,331 @@ sealed class SpriteSample
 
 sealed partial class GraphicsWorld
 {
+    readonly Dictionary<string, List<TimelineTrack>> timelines = new();
+    internal Action<string>? TimelineAudio = null;
+    internal Action<string>? TimelineScene;
+    internal Action<string>? TimelineLog;
+
+    static GfxComponent NormalizeTimeline(RawObject source)
+    {
+        RejectUnknown(source, new[] { "source", "playOnAwake", "enabled" }, "timeline");
+        var result = new GfxComponent { Type = "timeline" };
+        if (source.Has("source")) result.TimelineSource = ReadTextValue(source.Get("source"), "source");
+        if (source.Has("playOnAwake")) result.TimelinePlayOnAwake = ReadBool(source.Get("playOnAwake"), "playOnAwake");
+        if (source.Has("enabled")) result.Enabled = ReadBool(source.Get("enabled"), "enabled");
+        return result;
+    }
+
+    internal void DefineTimeline(string path, string json)
+    {
+        RawObject source;
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(json);
+            source = FromJson(document.RootElement) as RawObject ?? throw Fail("a timeline must be an object.");
+        }
+        catch (JsonException)
+        {
+            throw Fail($"Timeline '{path}' is not valid JSON.");
+        }
+        if (source.Has("length")) Finite(source.Get("length"), "length");
+        var tracks = new List<TimelineTrack>();
+        if (source.TryGet("tracks", out RawValue value) && value is RawArray items)
+        {
+            foreach (RawValue item in items.Items)
+            {
+                if (item is not RawObject track) throw Fail("a timeline track must be an object.");
+                string Text(string name) => track.TryGet(name, out RawValue field) && field is RawString text ? text.Value : "";
+                tracks.Add(new TimelineTrack
+                {
+                    Kind = track.Has("kind") ? Text("kind") : "undefined", Id = Text("id"), State = Text("state"),
+                    Path = Text("path"), Scene = Text("scene"),
+                    Time = Finite(track.Has("time") ? track.Get("time") : new RawUndefined(), "time"),
+                });
+            }
+        }
+        timelines[path] = tracks;
+    }
+
+    internal void Timeline(string id, string action)
+    {
+        WorldNode node = NodeOrThrow(id, "timeline");
+        GfxComponent? part = node.Components.FirstOrDefault(item => item.Type == "timeline");
+        if (part == null) throw Fail($"Graphics object '{id}' has no timeline.");
+        switch (action)
+        {
+            case "play": part.TimelinePlaying = true; break;
+            case "pause": part.TimelinePlaying = false; break;
+            case "stop": part.TimelinePlaying = false; part.TimelineClock = 0; break;
+            default: throw Fail($"Unknown timeline action '{action}'.");
+        }
+    }
+
+    void StepTimelines()
+    {
+        foreach (string id in OrderIds())
+        {
+            if (!nodes.TryGetValue(id, out WorldNode? node) || node.Removing || !Active(node)) continue;
+            GfxComponent? part = node.Components.FirstOrDefault(item => item.Type == "timeline" && item.Enabled);
+            if (part == null) continue;
+            part.TimelinePlaying ??= part.TimelinePlayOnAwake;
+            if (part.TimelinePlaying != true) continue;
+            if (!timelines.TryGetValue(part.TimelineSource, out List<TimelineTrack>? tracks))
+            {
+                string? json = null;
+                if (part.TimelineSource.Length > 0)
+                {
+                    try { json = ReadText(part.TimelineSource); }
+                    catch (Jint.Runtime.JavaScriptException) { }
+                }
+                if (json == null)
+                {
+                    TimelineLog?.Invoke("Timeline track 'animator' is unavailable.");
+                    continue;
+                }
+                DefineTimeline(part.TimelineSource, json);
+                tracks = timelines[part.TimelineSource];
+            }
+            double previous = part.TimelineClock;
+            double next = previous + FrameDt;
+            part.TimelineClock = next;
+            foreach (TimelineTrack track in tracks)
+            {
+                if (!(previous < track.Time && next >= track.Time)) continue;
+                if (track.Kind == "animator")
+                {
+                    GfxComponent? animator = nodes.TryGetValue(track.Id, out WorldNode? actor)
+                        ? actor.Components.FirstOrDefault(item => item.Type == "animator") : null;
+                    if (animator == null || FindState(animator, track.State) == null)
+                        TimelineLog?.Invoke("Timeline track 'animator' is unavailable.");
+                    else EnterState(animator, track.State);
+                }
+                else if (track.Kind == "audio" && TimelineAudio != null) TimelineAudio(track.Path);
+                else if (track.Kind == "load" && TimelineScene != null) TimelineScene(track.Scene);
+                else TimelineLog?.Invoke($"Timeline track '{track.Kind}' is unavailable.");
+            }
+        }
+    }
+
+    static GfxComponent NormalizeParallax(RawObject source)
+    {
+        RejectUnknown(source, new[] { "factorX", "factorY", "factorZ", "enabled" }, "parallax");
+        var result = new GfxComponent { Type = "parallax" };
+        if (source.Has("factorX")) result.ParallaxFactorX = Finite(source.Get("factorX"), "factorX");
+        if (source.Has("factorY")) result.ParallaxFactorY = Finite(source.Get("factorY"), "factorY");
+        if (source.Has("factorZ")) result.ParallaxFactorZ = Finite(source.Get("factorZ"), "factorZ");
+        if (source.Has("enabled")) result.Enabled = ReadBool(source.Get("enabled"), "enabled");
+        return result;
+    }
+
+    void ApplyParallax()
+    {
+        double x = 0, y = 1.2, z = 3.4;
+        bool found = false;
+        foreach (string id in order)
+        {
+            WorldNode node = nodes[id];
+            if (node.Removing || !Active(node) || !node.Components.Any(part => part.Type == "camera" && part.Enabled)) continue;
+            Pose camera = WorldPose(node);
+            x = camera.X; y = camera.Y; z = camera.Z;
+            found = true;
+            break;
+        }
+        if (!found && cameraOverride != null)
+        {
+            x = cameraOverride.X; y = cameraOverride.Y; z = cameraOverride.Z;
+        }
+        foreach (string id in order)
+        {
+            WorldNode node = nodes[id];
+            if (node.Removing || !Active(node)) continue;
+            GfxComponent? part = node.Components.FirstOrDefault(item => item.Type == "parallax" && item.Enabled);
+            if (part == null) continue;
+            if (part.ParallaxHasPrevious)
+            {
+                node.Pose.X += (x - part.ParallaxPreviousX) * (1 - part.ParallaxFactorX);
+                node.Pose.Y += (y - part.ParallaxPreviousY) * (1 - part.ParallaxFactorY);
+                node.Pose.Z += (z - part.ParallaxPreviousZ) * (1 - part.ParallaxFactorZ);
+            }
+            part.ParallaxPreviousX = x; part.ParallaxPreviousY = y; part.ParallaxPreviousZ = z;
+            part.ParallaxHasPrevious = true;
+        }
+    }
+
+    static GfxComponent NormalizeFollow(RawObject source)
+    {
+        RejectUnknown(source, new[] { "target", "smooth", "deadX", "deadY", "deadZ", "enabled" }, "follow");
+        var result = new GfxComponent { Type = "follow" };
+        if (source.Has("target")) result.FollowTarget = ReadTextValue(source.Get("target"), "target");
+        if (source.Has("smooth")) result.FollowSmooth = Finite(source.Get("smooth"), "smooth");
+        if (source.Has("deadX")) result.FollowDeadX = Finite(source.Get("deadX"), "deadX");
+        if (source.Has("deadY")) result.FollowDeadY = Finite(source.Get("deadY"), "deadY");
+        if (source.Has("deadZ")) result.FollowDeadZ = Finite(source.Get("deadZ"), "deadZ");
+        if (source.Has("enabled")) result.Enabled = ReadBool(source.Get("enabled"), "enabled");
+        return result;
+    }
+
+    static GfxComponent NormalizeIk2(RawObject source)
+    {
+        RejectUnknown(source, new[] { "upper", "lower", "end", "target", "enabled" }, "ik2");
+        var result = new GfxComponent { Type = "ik2" };
+        if (source.Has("upper")) result.IkUpper = ReadTextValue(source.Get("upper"), "upper");
+        if (source.Has("lower")) result.IkLower = ReadTextValue(source.Get("lower"), "lower");
+        if (source.Has("end")) result.IkEnd = ReadTextValue(source.Get("end"), "end");
+        if (source.Has("enabled")) result.Enabled = ReadBool(source.Get("enabled"), "enabled");
+        if (source.Has("target"))
+        {
+            RawValue target = source.Get("target");
+            if (target is RawString text) result.IkTarget = text.Value;
+            else if (target is RawObject point)
+            {
+                result.IkTargetIsPoint = true;
+                if (point.Has("x")) result.IkTargetX = Finite(point.Get("x"), "x");
+                if (point.Has("y")) result.IkTargetY = Finite(point.Get("y"), "y");
+                if (point.Has("z")) result.IkTargetZ = Finite(point.Get("z"), "z");
+            }
+            else if (target is not RawNull and not RawUndefined) throw Fail("target must be an id or a point.");
+        }
+        return result;
+    }
+
+    readonly struct IkVector
+    {
+        internal readonly double X, Y, Z;
+        internal IkVector(double x, double y, double z) { X = x; Y = y; Z = z; }
+        internal IkVector(Pose pose) : this(pose.X, pose.Y, pose.Z) { }
+        internal bool IsFinite => double.IsFinite(X) && double.IsFinite(Y) && double.IsFinite(Z);
+        internal double Length
+        {
+            get
+            {
+                double scale = Math.Max(Math.Abs(X), Math.Max(Math.Abs(Y), Math.Abs(Z)));
+                if (scale == 0 || !double.IsFinite(scale)) return scale;
+                double x = X / scale, y = Y / scale, z = Z / scale;
+                return scale * Math.Sqrt(x * x + y * y + z * z);
+            }
+        }
+        internal double Dot(IkVector other) => X * other.X + Y * other.Y + Z * other.Z;
+        public static IkVector operator +(IkVector a, IkVector b) => new(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
+        public static IkVector operator -(IkVector a, IkVector b) => new(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
+        public static IkVector operator *(IkVector a, double b) => new(a.X * b, a.Y * b, a.Z * b);
+        public static IkVector operator /(IkVector a, double b) => new(a.X / b, a.Y / b, a.Z / b);
+    }
+
+    IkVector IkLocalOffset(WorldNode parent, Pose pose, IkVector offset)
+    {
+        double x, y, z;
+        if (IsSpace3d(parent))
+            (x, y, z) = InverseEuler(offset.X, offset.Y, offset.Z, pose.RotationX, pose.RotationY, pose.RotationZ);
+        else
+        {
+            (x, y) = InverseRotate2(offset.X, offset.Y, pose.Rotation);
+            z = offset.Z;
+        }
+        return new IkVector(x / pose.ScaleX, y / pose.ScaleY, z / pose.ScaleZ);
+    }
+
+    void SolveIk()
+    {
+        foreach (string id in OrderIds())
+        {
+            if (!nodes.TryGetValue(id, out WorldNode? owner) || owner.Removing || !Active(owner)) continue;
+            GfxComponent? ik = owner.Components.FirstOrDefault(part => part.Type == "ik2" && part.Enabled);
+            if (ik == null || !nodes.TryGetValue(ik.IkUpper, out WorldNode? upper) ||
+                !nodes.TryGetValue(ik.IkLower, out WorldNode? lower) ||
+                !nodes.TryGetValue(ik.IkEnd, out WorldNode? end) ||
+                upper.Removing || lower.Removing || end.Removing ||
+                lower.ParentId != upper.Id || end.ParentId != lower.Id) continue;
+
+            Pose upperPose = WorldPose(upper), lowerPose = WorldPose(lower), endPose = WorldPose(end);
+            IkVector origin = new(upperPose), hint = new IkVector(lowerPose) - origin;
+            double upperLength = hint.Length, lowerLength = (new IkVector(endPose) - new IkVector(lowerPose)).Length;
+            double reach = upperLength + lowerLength;
+            if (!(upperLength > 0) || !(lowerLength > 0) || !double.IsFinite(reach)) continue;
+            IkVector target;
+            if (ik.IkTargetIsPoint) target = new IkVector(ik.IkTargetX, ik.IkTargetY, ik.IkTargetZ);
+            else
+            {
+                if (ik.IkTarget.Length == 0 || !nodes.TryGetValue(ik.IkTarget, out WorldNode? goal) || goal.Removing) continue;
+                target = new IkVector(WorldPose(goal)) - origin;
+            }
+            double distance = target.Length;
+            if (!double.IsFinite(distance)) continue;
+            IkVector direction = distance > 0 ? target / distance : new IkVector(1, 0, 0);
+            IkVector elbow, solvedEnd;
+            if (distance == 0 && upperLength == lowerLength)
+            {
+                elbow = hint;
+                solvedEnd = new IkVector(0, 0, 0);
+            }
+            else if (distance >= reach)
+            {
+                elbow = direction * upperLength;
+                solvedEnd = direction * reach;
+            }
+            else
+            {
+                IkVector pole = hint / upperLength;
+                pole -= direction * pole.Dot(direction);
+                double span = pole.Length;
+                if (span < 1e-8)
+                {
+                    IkVector alternative = Math.Abs(direction.Y) < 0.9 ? new IkVector(0, 1, 0) : new IkVector(1, 0, 0);
+                    pole = alternative - direction * alternative.Dot(direction);
+                    span = pole.Length;
+                }
+                pole /= span;
+                double used = Math.Max(distance, Math.Abs(upperLength - lowerLength));
+                double scale = Math.Max(upperLength, Math.Max(lowerLength, used));
+                double a = upperLength / scale, b = lowerLength / scale, d = used / scale;
+                if (a == 0) continue;
+                double cosine = d == 0 ? 0 : Math.Clamp(((a - b) * (a + b) / d + d) / (2 * a), -1, 1);
+                elbow = direction * (cosine * upperLength) +
+                    pole * (Math.Sqrt(Math.Max(0, 1 - cosine * cosine)) * upperLength);
+                solvedEnd = direction * used;
+            }
+            IkVector lowerLocal = IkLocalOffset(upper, upperPose, elbow);
+            IkVector endLocal = IkLocalOffset(lower, lowerPose, solvedEnd - elbow);
+            if (!lowerLocal.IsFinite || !endLocal.IsFinite) continue;
+            lower.Pose.X = lowerLocal.X; lower.Pose.Y = lowerLocal.Y; lower.Pose.Z = lowerLocal.Z;
+            end.Pose.X = endLocal.X; end.Pose.Y = endLocal.Y; end.Pose.Z = endLocal.Z;
+        }
+    }
+
+    static (double Position, double Velocity) FollowAxis(double current, double target, double dead,
+        double velocity, double smooth, double dt)
+    {
+        double delta = target - current;
+        double error = delta > dead ? delta - dead : delta < -dead ? delta + dead : 0;
+        double goal = current + error;
+        double omega = 2 / Math.Max(0.0001, smooth);
+        double x = omega * dt;
+        double decay = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
+        double change = current - goal;
+        double temp = (velocity + omega * change) * dt;
+        return (goal + (change + temp) * decay, (velocity - omega * temp) * decay);
+    }
+
+    internal void FinishFrame()
+    {
+        if (Paused) return;
+        StepTrails();
+        foreach (string id in order)
+        {
+            WorldNode node = nodes[id];
+            if (node.Removing || !Active(node)) continue;
+            GfxComponent? follow = node.Components.FirstOrDefault(part => part.Type == "follow" && part.Enabled);
+            if (follow == null || !nodes.TryGetValue(follow.FollowTarget, out WorldNode? target) || target.Removing) continue;
+            Pose pose = WorldPose(node), goal = WorldPose(target);
+            var x = FollowAxis(pose.X, goal.X, follow.FollowDeadX, follow.FollowVx, follow.FollowSmooth, FrameDt);
+            var y = FollowAxis(pose.Y, goal.Y, follow.FollowDeadY, follow.FollowVy, follow.FollowSmooth, FrameDt);
+            var z = FollowAxis(pose.Z, goal.Z, follow.FollowDeadZ, follow.FollowVz, follow.FollowSmooth, FrameDt);
+            if (node.ParentId.Length == 0) { node.Pose.X = x.Position; node.Pose.Y = y.Position; node.Pose.Z = z.Position; }
+            follow.FollowVx = x.Velocity; follow.FollowVy = y.Velocity; follow.FollowVz = z.Velocity;
+        }
+        UpdateAudio();
+    }
+
     readonly Dictionary<string, SpriteSample> spriteRects = new();
     readonly Dictionary<string, ClipAsset> clipAssets = new();
     readonly Dictionary<int, (string NodeId, int Index)> pointerGrabs = new();
@@ -183,23 +534,27 @@ sealed partial class GraphicsWorld
                 PlayClip(node, animator, state, FrameDt);
             }
         }
+        SolveIk();
+        ApplyParallax();
+        StepTimelines();
     }
 
-    internal void OfferPointer(string type, double x, double y, int pointerId)
+    internal bool OfferPointer(string type, double x, double y, int pointerId)
     {
+        if (OfferWidget(type, x, y, pointerId)) return true;
         if (type == "down")
         {
-            if (!HitControl(x, y, out WorldNode? node, out GfxComponent? part, out int index, out Pose? pose)) return;
+            if (!HitControl(x, y, out WorldNode? node, out GfxComponent? part, out int index, out Pose? pose)) return false;
             pointerGrabs[pointerId] = (node!.Id, index);
             DriveControl(part!, pose!, x, y);
-            return;
+            return true;
         }
-        if (!pointerGrabs.TryGetValue(pointerId, out var grab)) return;
+        if (!pointerGrabs.TryGetValue(pointerId, out var grab)) return false;
         if (!nodes.TryGetValue(grab.NodeId, out WorldNode? tracked) || tracked.Removing ||
             grab.Index < 0 || grab.Index >= tracked.Components.Count)
         {
             pointerGrabs.Remove(pointerId);
-            return;
+            return true;
         }
         GfxComponent component = tracked.Components[grab.Index];
         if (type is "up" or "cancel")
@@ -208,9 +563,10 @@ sealed partial class GraphicsWorld
             component.DriveX = 0;
             component.DriveY = 0;
             pointerGrabs.Remove(pointerId);
-            return;
+            return true;
         }
         if (type == "move") DriveControl(component, WorldPose(tracked), x, y);
+        return true;
     }
 
     internal List<string> ActionNames()
@@ -229,9 +585,19 @@ sealed partial class GraphicsWorld
         return names;
     }
 
-    internal bool TryActionReading(string name, out bool button, out double x, out double y, out double value)
+    internal string? PointerButtonAction(int pointerId)
+    {
+        if (!pointerGrabs.TryGetValue(pointerId, out var grab) ||
+            !nodes.TryGetValue(grab.NodeId, out WorldNode? node) ||
+            grab.Index < 0 || grab.Index >= node.Components.Count) return null;
+        GfxComponent component = node.Components[grab.Index];
+        return component.Type == "touchButton" ? component.ActionName : null;
+    }
+
+    internal bool TryActionReading(string name, out bool button, out bool active, out double x, out double y, out double value)
     {
         button = false;
+        active = false;
         x = 0;
         y = 0;
         value = 0;
@@ -251,6 +617,7 @@ sealed partial class GraphicsWorld
         }
         GfxComponent? chosen = driven ?? idle;
         if (chosen == null) return false;
+        active = driven != null;
         if (chosen.Type == "touchButton")
         {
             button = true;
@@ -367,16 +734,41 @@ sealed partial class GraphicsWorld
         {
             if (item is not RawObject source) throw Fail("a state must be an object.");
             string name = source.Has("name") ? ReadTextValue(source.Get("name"), "name") : "";
-            string clip = source.Has("clip") ? ReadTextValue(source.Get("clip"), "clip") : "";
+            string clip = source.TryGet("clip", out RawValue rawClip) && rawClip is RawString text ? text.Value : "";
             if (name.Length == 0) throw Fail("a state needs a name.");
-            if (clip.Length == 0) throw Fail("a state needs a clip.");
+            bool hasBlend = source.Has("blend") && source.Get("blend") is not (RawNull or RawUndefined);
+            if (clip.Length > 0 && hasBlend) throw Fail("a state cannot set clip and blend together.");
+            if (clip.Length == 0 && !hasBlend) throw Fail("a state needs a clip.");
             double speed = 1;
             if (source.Has("speed")) speed = Finite(source.Get("speed"), "speed");
             bool loop = true;
             if (source.Has("loop")) loop = ReadBool(source.Get("loop"), "loop");
-            stored.Add(new AnimState { Name = name, Clip = clip, Speed = speed, Loop = loop });
+            stored.Add(new AnimState { Name = name, Clip = clip, Speed = speed, Loop = loop,
+                Blend = hasBlend ? ReadAnimBlend(source.Get("blend")) : null });
         }
         return stored;
+    }
+
+    static AnimBlend ReadAnimBlend(RawValue value)
+    {
+        if (value is not RawObject source) throw Fail("blend must be an object.");
+        if (!source.TryGet("parameter", out RawValue parameter) || parameter is not RawString name || name.Value.Length == 0)
+            throw Fail("blend needs a parameter.");
+        if (!source.TryGet("clips", out RawValue rawClips) || rawClips is not RawArray clips || clips.Items.Count == 0)
+            throw Fail("blend needs clips.");
+        var result = new AnimBlend { Parameter = name.Value };
+        foreach (RawValue valueClip in clips.Items)
+        {
+            if (valueClip is not RawObject item) throw Fail("a blend clip must be an object.");
+            if (!item.TryGet("clip", out RawValue rawName) || rawName is not RawString clip || clip.Value.Length == 0)
+                throw Fail("a blend clip needs a clip.");
+            result.Clips.Add(new AnimBlendClip { Clip = clip.Value,
+                At = Finite(item.Has("at") ? item.Get("at") : new RawUndefined(), "at") });
+        }
+        result.Clips.Sort((a, b) => a.At.CompareTo(b.At));
+        for (int i = 1; i < result.Clips.Count; i++)
+            if (result.Clips[i].At == result.Clips[i - 1].At) throw Fail("blend thresholds must be unique.");
+        return result;
     }
 
     static List<AnimTransition> ReadAnimTransitions(RawValue value)
@@ -645,10 +1037,22 @@ sealed partial class GraphicsWorld
 
     void ApplySampled(WorldNode node, string path, object? value)
     {
+        if (path.StartsWith("bone:", StringComparison.Ordinal))
+        {
+            string bonePath = path.Substring("bone:".Length);
+            int boneDot = bonePath.LastIndexOf('.');
+            if (boneDot <= 0 || !nodes.TryGetValue(bonePath.Substring(0, boneDot), out WorldNode? bone) ||
+                !PoseKeys.Contains(bonePath.Substring(boneDot + 1)))
+                throw Fail($"clip path '{path}' is not a pose or component field.");
+            string field = bonePath.Substring(boneDot + 1);
+            if (value is not double number || !double.IsFinite(number)) throw Fail($"{field} must be a finite number.");
+            AssignPose(bone.Pose, field, ReadPoseValue(field, number));
+            return;
+        }
         if (PoseKeys.Contains(path))
         {
-            if (value is not double number) throw Fail($"{path} must be a finite number.");
-            AssignPose(node.Pose, path, number);
+            if (value is not double number || !double.IsFinite(number)) throw Fail($"{path} must be a finite number.");
+            AssignPose(node.Pose, path, ReadPoseValue(path, number));
             return;
         }
         int dot = path.IndexOf('.');
@@ -752,13 +1156,68 @@ sealed partial class GraphicsWorld
         return false;
     }
 
+    ClipAsset AnimatorClip(GfxComponent animator, string name)
+    {
+        if (!animator.AnimClips.TryGetValue(name, out string? path) || path.Length == 0)
+        {
+            throw Fail($"Unknown clip '{name}'.");
+        }
+        if (!clipAssets.TryGetValue(path, out ClipAsset? clip))
+        {
+            DefineClip(path, ReadText(path));
+            clip = clipAssets[path];
+        }
+        return clip;
+    }
+
+    static double BlendValue(GfxComponent animator, AnimBlend blend) =>
+        animator.AnimParameters.TryGetValue(blend.Parameter, out AnimParameter? parameter) && parameter.Kind == 0
+            ? parameter.Number : 0;
+
+    void ApplyBlend(WorldNode node, GfxComponent animator, AnimBlend blend, double time)
+    {
+        double value = BlendValue(animator, blend);
+        AnimBlendClip left = blend.Clips[0], right = blend.Clips[blend.Clips.Count - 1];
+        if (value <= left.At) right = left;
+        else if (value >= right.At) left = right;
+        else
+        {
+            for (int i = 0; i + 1 < blend.Clips.Count; i++)
+            {
+                if (value >= blend.Clips[i].At && value <= blend.Clips[i + 1].At)
+                {
+                    left = blend.Clips[i]; right = blend.Clips[i + 1];
+                    break;
+                }
+            }
+        }
+        double weight = left.At == right.At ? 0 : (value - left.At) / (right.At - left.At);
+        ClipAsset leftClip = AnimatorClip(animator, left.Clip);
+        ClipAsset rightClip = AnimatorClip(animator, right.Clip);
+        double leftTime = Math.Clamp(time, 0, leftClip.Length), rightTime = Math.Clamp(time, 0, rightClip.Length);
+        var rightWrites = new Dictionary<string, object?>();
+        foreach (ClipTrack track in rightClip.Tracks)
+            if (SampleTrack(track, rightTime, out object? sampled)) rightWrites[track.Path] = sampled;
+        foreach (ClipTrack track in leftClip.Tracks)
+        {
+            if (!SampleTrack(track, leftTime, out object? sampled)) continue;
+            if (sampled is double a && rightWrites.TryGetValue(track.Path, out object? other) && other is double b)
+                sampled = a + (b - a) * weight;
+            ApplySampled(node, track.Path, sampled);
+        }
+    }
+
     void PlayClip(WorldNode node, GfxComponent animator, AnimState state, double dt)
     {
-        if (!animator.AnimClips.TryGetValue(state.Clip, out string? path) || path.Length == 0)
+        string timing = state.Clip;
+        if (state.Blend is AnimBlend blend)
         {
-            throw Fail($"Unknown clip '{state.Clip}'.");
+            double value = BlendValue(animator, blend);
+            timing = blend.Clips[0].Clip;
+            foreach (AnimBlendClip candidate in blend.Clips)
+                if (candidate.At <= value) timing = candidate.Clip;
         }
-        if (!clipAssets.TryGetValue(path, out ClipAsset? clip)) throw Fail($"Clip '{path}' was not found.");
+        ClipAsset clip = AnimatorClip(animator, timing);
         bool loop = state.Loop;
         double time = animator.AnimTime;
         double left = dt * state.Speed;
@@ -820,7 +1279,8 @@ sealed partial class GraphicsWorld
             if (time >= clip.Length) time -= clip.Length;
         }
         animator.AnimTime = time;
-        ApplyTracks(node, clip, time);
+        if (state.Blend != null) ApplyBlend(node, animator, state.Blend, time);
+        else ApplyTracks(node, clip, time);
     }
 
     void FireEvents(WorldNode node, ClipAsset clip, double from, double to, bool forward)
@@ -864,6 +1324,7 @@ sealed partial class GraphicsWorld
         index = 0;
         pose = null;
         bool found = false;
+        double cameraMask = (Cameras().FirstOrDefault() ?? new CameraState()).Mask;
         foreach (string id in order)
         {
             if (!nodes.TryGetValue(id, out WorldNode? current) || current.Removing || !Active(current)) continue;
@@ -873,6 +1334,7 @@ sealed partial class GraphicsWorld
                 GfxComponent component = current.Components[partIndex];
                 if (!component.Enabled) continue;
                 if (component.Type is not ("stick" or "touchButton")) continue;
+                if (component.Space == "world" && !CameraLayerVisible(cameraMask, current.Layer)) continue;
                 if (component.Type == "stick" && component.Space == "world") continue;
                 double dx = x - currentPose.X;
                 double dy = y - currentPose.Y;

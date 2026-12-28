@@ -1361,15 +1361,32 @@ static char *realize(JsonObject *source, gboolean nested, const char *base_path,
 
 static char *realize_list(JsonArray *children, const char *base_path, const char *scene_path,
                           GPtrArray *stack, GHashTable *seen, GraphicsWorld *errors,
-                          GraphicsSceneRead read_text, gpointer user_data, GPtrArray *into)
+                          GraphicsSceneRead read_text, gpointer user_data, GPtrArray *into,
+                          JsonArray *removed)
 {
-    guint index;
+    guint index, removed_index;
     if (children == NULL) return NULL;
     for (index = 0; index < json_array_get_length(children); index++) {
         JsonNode *element = json_array_get_element(children, index);
         GraphicsPlacement *child = NULL;
         char *error;
         if (!JSON_NODE_HOLDS_OBJECT(element)) return g_strdup("A child object must be an object.");
+        if (removed != NULL) {
+            JsonObject *child_source = json_node_get_object(element);
+            JsonNode *id_node = json_object_get_member(child_source, "id");
+            if (id_node != NULL && JSON_NODE_HOLDS_VALUE(id_node) &&
+                json_node_get_value_type(id_node) == G_TYPE_STRING) {
+                const char *child_id = json_node_get_string(id_node);
+                gboolean skip = FALSE;
+                for (removed_index = 0; removed_index < json_array_get_length(removed); removed_index++) {
+                    if (g_strcmp0(child_id, json_array_get_string_element(removed, removed_index)) == 0) {
+                        skip = TRUE;
+                        break;
+                    }
+                }
+                if (skip) continue;
+            }
+        }
         error = realize(json_node_get_object(element), TRUE, base_path, scene_path, stack, seen,
                         errors, read_text, user_data, &child);
         if (error != NULL) {
@@ -1495,6 +1512,7 @@ static char *realize(JsonObject *source, gboolean nested, const char *base_path,
     JsonArray *inline_items = NULL;
     JsonArray *instance_children = NULL;
     JsonArray *defined_children = NULL;
+    JsonArray *removed = NULL;
     const char *component = NULL;
     const char *child_base;
     char *component_path = NULL;
@@ -1553,6 +1571,22 @@ static char *realize(JsonObject *source, gboolean nested, const char *base_path,
     if (error == NULL) error = read_tag(source, &node_tag, &tag_present);
     if (error == NULL) error = read_layer(source, &node_layer, &layer_present);
     if (error == NULL) error = read_persist(source, &node_persist);
+    if (error == NULL && json_object_has_member(source, "removed")) {
+        JsonNode *removed_node = json_object_get_member(source, "removed");
+        guint removed_index;
+        if (!JSON_NODE_HOLDS_ARRAY(removed_node)) {
+            error = g_strdup("removed must be an array of ids.");
+        } else {
+            removed = json_node_get_array(removed_node);
+            for (removed_index = 0; removed_index < json_array_get_length(removed); removed_index++) {
+                JsonNode *item = json_array_get_element(removed, removed_index);
+                if (!JSON_NODE_HOLDS_VALUE(item) || json_node_get_value_type(item) != G_TYPE_STRING) {
+                    error = g_strdup("removed must be an array of ids.");
+                    break;
+                }
+            }
+        }
+    }
     (void) tag_present;
     (void) layer_present;
     if (error == NULL) error = child_array(source, &instance_children);
@@ -1584,10 +1618,10 @@ static char *realize(JsonObject *source, gboolean nested, const char *base_path,
     if (error != NULL) goto cleanup;
     children = g_ptr_array_new_with_free_func(graphics_placement_free);
     error = realize_list(defined_children, child_base, scene_path, nested_stack, seen, errors,
-                         read_text, user_data, children);
+                         read_text, user_data, children, removed);
     if (error == NULL) {
         error = realize_list(instance_children, base_path, scene_path, stack, seen, errors,
-                             read_text, user_data, children);
+                             read_text, user_data, children, NULL);
     }
     if (error == NULL && look.look_mask != 0) {
         const char *look_error = graphics_world_apply_look(errors, parts, &look, TRUE);

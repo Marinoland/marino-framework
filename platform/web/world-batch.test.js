@@ -26,6 +26,7 @@ import {
 } from "./world-sim.js";
 import { bakeNav, graphicsScene, groupMeshCalls, navQuery } from "./world-sim.js";
 import { createWorld, loadScene } from "./world-model.js";
+import { GraphicsApi } from "./graphics-api.js";
 
 function near(actual, expected, limit = 1e-3) {
   assert.ok(Math.abs(actual - expected) <= limit, `${actual} is not near ${expected}`);
@@ -827,6 +828,35 @@ test("the web stage forwards move2d", () => {
   assert.match(source, /move2d\(id, dx, dy\) \{[^}]*this\.world\.move2d\(id, dx, dy\);/);
 });
 
+test("the live web stage exposes 2D queries and respects layer masks", () => {
+  const previousDocument = globalThis.document;
+  const previousCss = globalThis.CSS;
+  const gl = new Proxy({}, { get: () => () => ({}) });
+  const canvas = {
+    dataset: { graphicsId: "stage" },
+    addEventListener() {},
+    getContext() { return gl; },
+  };
+  globalThis.document = { querySelector: () => canvas };
+  globalThis.CSS = { escape: (value) => value };
+  try {
+    const api = new GraphicsApi();
+    api.schedule = () => {};
+    const stage = api.view("stage");
+    stage.world.place({
+      id: "target", layer: 2, pose: { x: 5 }, children: [],
+      components: [{ type: "body2d", motion: "static" }, { type: "circle2d", radius: 1 }],
+    });
+    assert.equal(stage.raycast2d(0, 0, 1, 0, 1 << 2).id, "target");
+    assert.equal(stage.raycast2d(0, 0, 1, 0, 1), null);
+    assert.deepEqual(stage.overlap2d(5, 0, 0.2, 1 << 2), ["target"]);
+    assert.deepEqual(stage.overlap2d(5, 0, 0.2, 1), []);
+  } finally {
+    globalThis.document = previousDocument;
+    globalThis.CSS = previousCss;
+  }
+});
+
 test("a pool reuses the released node", () => {
   const world = createWorld("view");
   world.defineTemplate("bullet.component", {
@@ -840,6 +870,56 @@ test("a pool reuses the released node", () => {
   assert.equal(world.node(first).enabled, false);
   const second = world.acquire(pool, 0, 0, 0);
   assert.equal(second, first);
+});
+
+test("the live stage loads pooled prefabs, including children and lifecycle callbacks", () => {
+  const previousDocument = globalThis.document;
+  const previousCss = globalThis.CSS;
+  const gl = new Proxy({}, { get: () => () => ({}) });
+  const canvas = {
+    dataset: { graphicsId: "stage" },
+    addEventListener() {},
+    getContext() { return gl; },
+  };
+  const files = {
+    "ui/shot.component": JSON.stringify({
+      components: [{ type: "sprite" }, {
+        type: "script", onEnable: { function: "enable" }, onDisable: { function: "disable" },
+      }],
+      children: [{ id: "glow", x: 2, components: [{ type: "sprite" }] }],
+    }),
+  };
+  globalThis.document = { querySelector: () => canvas };
+  globalThis.CSS = { escape: (value) => value };
+  try {
+    const api = new GraphicsApi({ listPaths: () => Object.keys(files), readText: (path) => {
+      if (!(path in files)) throw new Error(`Embedded resource '${path}' was not found.`);
+      return files[path];
+    } });
+    api.schedule = () => {};
+    const stage = api.view("stage");
+    const calls = [];
+    stage.scriptHost = (call) => calls.push(call.event.type);
+    const pool = stage.pool("ui/shot.component", 2);
+    assert.deepEqual(calls, []);
+    const first = stage.acquire(pool, 3, 4, 0);
+    const second = stage.acquire(pool, 5, 6, 0);
+    const child = stage.node(first).children[0];
+    assert.notEqual(child, stage.node(second).children[0]);
+    assert.equal(stage.node(child).worldX, 5);
+    assert.ok(stage.order.includes(first));
+    const nodeCount = stage.world.order.length;
+    assert.throws(() => stage.acquire(pool, NaN, 0, 0), /x must be a finite number/);
+    assert.equal(stage.world.order.length, nodeCount);
+    stage.release(first);
+    assert.equal(stage.node(child).active, false);
+    assert.equal(stage.order.includes(first), false);
+    assert.equal(stage.acquire(pool, 7, 8, 0), first);
+    assert.deepEqual(calls, ["onEnable", "onEnable", "onDisable", "onEnable"]);
+  } finally {
+    globalThis.document = previousDocument;
+    globalThis.CSS = previousCss;
+  }
 });
 
 test("a removed prefab child is absent", () => {

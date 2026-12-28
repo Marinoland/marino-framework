@@ -117,6 +117,27 @@ test("a stick dead zone maps 0.1 to 0 and 1 to 1", () => {
   assert.deepEqual(input.action("move"), { x: 0, y: -1 });
 });
 
+test("virtual button actions report press and release edges", () => {
+  const input = createInput();
+  input.load(play);
+  let active = false;
+  input.setProvider((name) => name === "jump"
+    ? { kind: "button", active, value: active ? 1 : 0 } : null);
+  input.beginFrame();
+  active = true;
+  input.prepareFrame();
+  input.beginFrame();
+  assert.equal(input.pressed("jump"), true);
+  assert.equal(input.action("jump").value, 1);
+  input.prepareFrame();
+  input.beginFrame();
+  assert.equal(input.pressed("jump"), false);
+  active = false;
+  input.prepareFrame();
+  input.beginFrame();
+  assert.equal(input.released("jump"), true);
+});
+
 test("an accelerometer binding divides by gravity and ignores an unavailable sensor", () => {
   const input = createInput();
   input.load({

@@ -6,6 +6,8 @@ namespace Marino.Windows;
 
 internal static class Program
 {
+    static SoundMixer? fixtureMixer;
+    static readonly Dictionary<string, SoundClip> audioClips = new();
     static int Main(string[] args)
     {
         if (args.Length != 1 || args[0].Length == 0)
@@ -73,6 +75,14 @@ internal static class Program
                 ? property.Value.GetString() ?? ""
                 : property.Value.GetRawText();
         }
+        var binaryFiles = new Dictionary<string, byte[]>();
+        if (fixture.TryGetProperty("binaryFiles", out JsonElement binaries))
+        {
+            foreach (JsonProperty property in binaries.EnumerateObject())
+                binaryFiles[property.Name] = Convert.FromBase64String(property.Value.GetString() ?? "");
+        }
+        GraphicsMeshAssets.ResourceBytes = path => binaryFiles.TryGetValue(path, out byte[]? bytes)
+            ? bytes : throw new FileNotFoundException($"Embedded resource '{path}' was not found.");
         GraphicsWorld.ResourceText = path =>
         {
             if (!files.TryGetValue(path, out string? text))
@@ -92,11 +102,35 @@ internal static class Program
             throw new InvalidOperationException("Fixture steps must be an array.");
         }
         var world = new GraphicsWorld("fixture");
+        if (fixture.TryGetProperty("audioClips", out JsonElement clips))
+        {
+            fixtureMixer = new SoundMixer();
+            audioClips.Clear();
+            foreach (JsonProperty clip in clips.EnumerateObject())
+            {
+                JsonElement definition = clip.Value;
+                float[] samples = definition.GetProperty("samples").EnumerateArray().Select(value => value.GetSingle()).ToArray();
+                int rate = definition.TryGetProperty("rate", out JsonElement rawRate) ? rawRate.GetInt32() : SoundMixer.Rate;
+                int channels = definition.TryGetProperty("channels", out JsonElement rawChannels) ? rawChannels.GetInt32() : 1;
+                audioClips[clip.Name] = new SoundClip(samples, rate, channels);
+            }
+            world.AudioPlay = (owner, id, clip, settings) => fixtureMixer.Play(owner, id, audioClips[clip], settings);
+            world.AudioStop = fixtureMixer.Stop;
+            world.AudioUpdate = fixtureMixer.Update;
+            world.AudioMix = fixtureMixer.Mix;
+        }
         var calls = new List<string>();
+        world.TimelineLog = message => calls.Add("timelineLog:" + message);
+        if (!fixture.TryGetProperty("timelineAudio", out JsonElement audioAvailable) ||
+            audioAvailable.ValueKind != JsonValueKind.False)
+            world.TimelineAudio = path => calls.Add("timelineAudio:" + path);
+        world.TimelineScene = path => calls.Add("timelineLoad:" + path);
         DefineSprites(world, fixture);
+        bool deferClips = fixture.TryGetProperty("deferClips", out JsonElement deferClipsElement) &&
+            deferClipsElement.ValueKind == JsonValueKind.True;
         foreach (KeyValuePair<string, string> file in files)
         {
-            if (file.Key.EndsWith(".clip.json", StringComparison.Ordinal)) world.DefineClip(file.Key, file.Value);
+            if (!deferClips && file.Key.EndsWith(".clip.json", StringComparison.Ordinal)) world.DefineClip(file.Key, file.Value);
         }
         LoadedScene loaded = GraphicsWorld.LoadText(sceneText, scenePath);
         PlaceLoaded(world, loaded, calls);
@@ -109,6 +143,7 @@ internal static class Program
                     throw new InvalidOperationException("A fixture step must be an object.");
                 }
                 ApplyStep(world, files, scenePath, step, calls);
+                world.UpdateAudio();
                 world.CheckSprites();
             }
         }
@@ -119,7 +154,7 @@ internal static class Program
             actions = new Dictionary<string, Dictionary<string, double>>();
             foreach (string name in world.ActionNames())
             {
-                if (!world.TryActionReading(name, out bool button, out double x, out double y, out double value)) continue;
+                if (!world.TryActionReading(name, out bool button, out _, out double x, out double y, out double value)) continue;
                 actions[name] = button
                     ? new Dictionary<string, double> { ["value"] = value }
                     : new Dictionary<string, double> { ["x"] = x, ["y"] = y };
@@ -174,7 +209,8 @@ internal static class Program
         {
             foreach (Realized placement in loaded.Placements) world.Place(placement);
             Drain(world, calls);
-            if (loaded.Camera != null) world.CommitCamera(world.PeekCamera(loaded.Camera));
+            if (loaded.Camera != null)
+                world.CommitCamera(world.PeekCamera(loaded.Camera, projection: loaded.CameraProjection));
         }
         catch
         {
@@ -209,6 +245,7 @@ internal static class Program
         Drain(world, calls);
         world.QueuePhase("lateUpdate");
         Drain(world, calls);
+        world.FinishFrame();
         world.StepTimers(call => calls.Add(FormatCall(call)));
     }
 
@@ -221,6 +258,272 @@ internal static class Program
         string op = opElement.GetString() ?? "";
         switch (op)
         {
+            case "project":
+            {
+                string target = StepString(step, "id");
+                VisualSnapshot visual = world.Visual(target);
+                CameraState camera = world.Cameras().First();
+                if (!step.TryGetProperty("width", out JsonElement projectWidth) || !projectWidth.TryGetDouble(out double width) ||
+                    !step.TryGetProperty("height", out JsonElement projectHeight) || !projectHeight.TryGetDouble(out double height))
+                    throw new InvalidOperationException("project requires viewport dimensions.");
+                var view = new float[16];
+                string? error = GraphicsProjection.LookAt(camera.X, camera.Y, camera.Z,
+                    camera.TargetX, camera.TargetY, camera.TargetZ, view);
+                if (error != null) throw new InvalidOperationException(error);
+                GraphicsProjection.Rectangle? projected = visual.Space == "world"
+                    ? GraphicsProjection.Sprite(view, camera.Projection, camera.Size, camera.Fov,
+                        visual.X, visual.Y, visual.Z, visual.Width, visual.Height, width, height, camera.Near, camera.Far)
+                    : new GraphicsProjection.Rectangle(visual.X, visual.Y, visual.Width, visual.Height);
+                if (projected == null) calls.Add($"project:{target}:hidden");
+                else
+                {
+                    GraphicsProjection.Rectangle rect = projected.Value;
+                    calls.Add($"project:{target}:{JsNumber(rect.X)}:{JsNumber(rect.Y)}:{JsNumber(rect.Width)}:{JsNumber(rect.Height)}");
+                }
+                return;
+            }
+            case "emit":
+                if (!step.TryGetProperty("count", out JsonElement emitCount) || !emitCount.TryGetDouble(out double amount))
+                    throw new InvalidOperationException("count must be a finite number.");
+                world.Emit(StepString(step, "id"), amount);
+                return;
+            case "capture":
+                calls.Add("capture:" + world.Capture());
+                return;
+            case "apply":
+                JsonElement snapshot = step.GetProperty("value");
+                world.ApplyCaptureJson(snapshot.ValueKind == JsonValueKind.String ? snapshot.GetString() ?? "" : snapshot.GetRawText());
+                return;
+            case "tryApply":
+                JsonElement candidate = step.GetProperty("value");
+                try { world.ApplyCaptureJson(candidate.ValueKind == JsonValueKind.String ? candidate.GetString() ?? "" : candidate.GetRawText()); }
+                catch (Exception error) { calls.Add("applyError:" + error.Message); }
+                return;
+            case "tile":
+                string tileId = StepString(step, "id");
+                calls.Add($"tile:{tileId}:{JsNumber(world.Tile(tileId, step.GetProperty("column").GetDouble(), step.GetProperty("row").GetDouble()))}");
+                return;
+            case "setTile":
+                world.SetTile(StepString(step, "id"), step.GetProperty("column").GetDouble(),
+                    step.GetProperty("row").GetDouble(), step.GetProperty("tile").GetDouble());
+                return;
+            case "path":
+                string mapId = StepString(step, "id");
+                var path = world.Path(mapId, step.GetProperty("fromColumn").GetDouble(), step.GetProperty("fromRow").GetDouble(),
+                    step.GetProperty("toColumn").GetDouble(), step.GetProperty("toRow").GetDouble());
+                calls.Add($"path:{mapId}:" + (path == null ? "null" :
+                    JsonSerializer.Serialize(path.Select(point => new { column = point.Column, row = point.Row }))));
+                return;
+            case "navPath":
+                string navPath = StepString(step, "path");
+                GraphicsWorld.NavPoint NavPoint(string name)
+                {
+                    JsonElement point = step.GetProperty(name);
+                    return new GraphicsWorld.NavPoint(point.GetProperty("x").GetDouble(),
+                        point.GetProperty("y").GetDouble(), point.GetProperty("z").GetDouble());
+                }
+                var navResult = world.NavPath(navPath, NavPoint("from"), NavPoint("to"));
+                calls.Add("navPath:" + (navResult == null ? "null" :
+                    JsonSerializer.Serialize(navResult.Select(point => new { x = point.X, y = point.Y, z = point.Z }))));
+                return;
+            case "navBlock":
+                world.NavBlock(StepString(step, "path"), step.GetProperty("x").GetDouble(),
+                    step.GetProperty("z").GetDouble(), step.GetProperty("radius").GetDouble());
+                return;
+            case "navClear":
+                world.NavClear(StepString(step, "path"));
+                return;
+            case "audio":
+                world.Audio(StepString(step, "id"), StepString(step, "action"));
+                return;
+            case "mix":
+                world.Mix(StepString(step, "group"), step.GetProperty("volume").GetDouble());
+                return;
+            case "legacyPlay":
+                fixtureMixer!.PlayLegacy(audioClips[StepString(step, "clip")]);
+                return;
+            case "decodeWav":
+                audioClips[StepString(step, "clip")] = SoundClip.FromWav(Convert.FromBase64String(StepString(step, "data")));
+                return;
+            case "legacyStop":
+                fixtureMixer!.StopLegacy();
+                return;
+            case "renderAudio":
+                var output = new short[step.GetProperty("frames").GetInt32() * 2];
+                fixtureMixer!.Render(output);
+                calls.Add("renderAudio:" + JsonSerializer.Serialize(output));
+                return;
+            case "tileDraw":
+                string drawnMap = StepString(step, "id");
+                foreach (VisualSnapshot cell in world.Visuals().Where(item => item.Id.StartsWith(drawnMap + "#", StringComparison.Ordinal)))
+                    calls.Add($"tileDraw:{cell.Id}:{JsNumber(cell.X)}:{JsNumber(cell.Y)}:{JsNumber(cell.Width)}:{JsNumber(cell.Height)}");
+                return;
+            case "viewport":
+                world.SetViewport(step.GetProperty("width").GetDouble(), step.GetProperty("height").GetDouble());
+                return;
+            case "layout":
+                string layoutId = StepString(step, "id");
+                var layout = world.LayoutOf(layoutId);
+                calls.Add(layout == null ? $"layout:{layoutId}:null" :
+                    $"layout:{layoutId}:{JsNumber(layout.Value.X)}:{JsNumber(layout.Value.Y)}:{JsNumber(layout.Value.Width)}:{JsNumber(layout.Value.Height)}");
+                return;
+            case "uiDraw":
+                string uiId = StepString(step, "id");
+                var uiVisual = world.Visuals().FirstOrDefault(item => item.Id == uiId);
+                calls.Add(uiVisual == null ? $"uiDraw:{uiId}:null" :
+                    $"uiDraw:{uiId}:{JsNumber(uiVisual.X)}:{JsNumber(uiVisual.Y)}:{JsNumber(uiVisual.Width)}:{JsNumber(uiVisual.Height)}:{JsNumber(uiVisual.AnchorX)}:{JsNumber(uiVisual.AnchorY)}");
+                return;
+            case "planeDraw":
+                string planeId = StepString(step, "id");
+                calls.Add("planeDraw:" + JsonSerializer.Serialize(world.Visuals()
+                    .Where(item => item.Id == planeId || item.Id.StartsWith(planeId + "#", StringComparison.Ordinal))
+                    .Select(item => new { id = item.Id, plane = item.Plane, x = item.X, y = item.Y, z = item.Z,
+                        right = new[] { item.RightX, item.RightY, item.RightZ },
+                        down = new[] { item.DownX, item.DownY, item.DownZ } })));
+                return;
+            case "ribbonDraw":
+                string ribbonId = StepString(step, "id");
+                calls.Add("ribbonDraw:" + JsonSerializer.Serialize(world.Visuals()
+                    .Where(item => item.Id.StartsWith(ribbonId + "#line", StringComparison.Ordinal) ||
+                                  item.Id.StartsWith(ribbonId + "#trail", StringComparison.Ordinal))
+                    .Select(item => new { id = item.Id, x = item.X, y = item.Y, z = item.Z,
+                        right = new[] { item.RightX, item.RightY, item.RightZ },
+                        down = new[] { item.DownX, item.DownY, item.DownZ },
+                        endDown = new[] { item.EndDownX, item.EndDownY, item.EndDownZ } })));
+                return;
+            case "meshDraw":
+                string meshId = StepString(step, "id");
+                VisualSnapshot meshVisual = world.Visual(meshId);
+                calls.Add("meshDraw:" + JsonSerializer.Serialize(new
+                {
+                    mesh = meshVisual.MeshPath, shape = meshVisual.Shape,
+                    vertices = meshVisual.MeshVertices, uvs = meshVisual.MeshUvs,
+                    materialPath = meshVisual.MaterialPath,
+                    material = meshVisual.Material == null ? null : new
+                    {
+                        shader = meshVisual.Material.Shader, color = meshVisual.Material.Color,
+                        albedo = meshVisual.Material.Albedo, cutoff = meshVisual.Material.Cutoff,
+                        blend = meshVisual.Material.Blend,
+                    },
+                }));
+                return;
+            case "primitiveMesh":
+                string shape = StepString(step, "shape");
+                calls.Add("primitiveMesh:" + JsonSerializer.Serialize(new
+                {
+                    vertices = GraphicsPrimitives.Get(shape), uvs = GraphicsPrimitives.GetUvs(shape),
+                }));
+                return;
+            case "trailSamples":
+                string trailId = StepString(step, "id");
+                var trail = world.ComponentsOf(trailId, "trail").First().Component;
+                calls.Add("trailSamples:" + JsonSerializer.Serialize(trail.RibbonSamples.Select(point =>
+                    new { x = point.X, y = point.Y, z = point.Z, age = point.Age })));
+                return;
+            case "textDraw":
+                string textId = StepString(step, "id");
+                foreach (VisualSnapshot glyph in world.Visuals().Where(item => item.Id.StartsWith(textId + "#glyph", StringComparison.Ordinal)))
+                    calls.Add($"textDraw:{glyph.Id}:{JsNumber(glyph.X)}:{JsNumber(glyph.Y)}:{JsNumber(glyph.Width)}:{JsNumber(glyph.Height)}:{glyph.Image}:{JsNumber(glyph.U0)}:{JsNumber(glyph.V0)}:{JsNumber(glyph.U1)}:{JsNumber(glyph.V1)}");
+                return;
+            case "drawIds":
+                calls.Add("drawIds:" + string.Join(",", world.Visuals().Select(item => item.Id)));
+                return;
+            case "widgetDraw":
+                string widgetDrawId = StepString(step, "id");
+                calls.Add("widgetDraw:" + JsonSerializer.Serialize(world.Visuals()
+                    .Where(item => item.Id.StartsWith(widgetDrawId + "#widget-", StringComparison.Ordinal))
+                    .Select(item => new { id = item.Id, x = item.X, y = item.Y, width = item.Width, height = item.Height,
+                        rotation = item.Rotation, color = item.Color, image = item.Image, u0 = item.U0, u1 = item.U1 })));
+                return;
+            case "textTransform":
+                string textTransformId = StepString(step, "id");
+                foreach (VisualSnapshot glyph in world.Visuals().Where(item => item.Id.StartsWith(textTransformId + "#glyph", StringComparison.Ordinal)))
+                    calls.Add($"textTransform:{glyph.Id}:{JsNumber(glyph.X)}:{JsNumber(glyph.Y)}:{JsNumber(glyph.Width)}:{JsNumber(glyph.Height)}:{JsNumber(glyph.Rotation)}");
+                return;
+            case "timeline":
+                world.Timeline(StepString(step, "id"), StepString(step, "action"));
+                return;
+            case "animator":
+                string actorId = StepString(step, "id");
+                var animator = world.ComponentsOf(actorId, "animator").FirstOrDefault();
+                if (animator.Component == null) throw new InvalidOperationException($"Graphics object '{actorId}' has no animator.");
+                calls.Add($"animator:{actorId}:{animator.Component.AnimStateName}");
+                return;
+            case "particles":
+                string emitterId = StepString(step, "id");
+                foreach (VisualSnapshot visual in world.Visuals().Where(item => item.Id.StartsWith(emitterId + "#particle", StringComparison.Ordinal)))
+                    calls.Add($"particle:{emitterId}:{JsNumber(visual.X)}:{JsNumber(visual.Y)}:{JsNumber(visual.Width)}");
+                return;
+            case "pool":
+                if (!step.TryGetProperty("count", out JsonElement countElement) ||
+                    !countElement.TryGetInt32(out int count))
+                    throw new InvalidOperationException("count must be from 1 through 200.");
+                string poolId = world.Pool(StepString(step, "path"), count);
+                Drain(world, calls);
+                calls.Add($"pool:{poolId}");
+                return;
+            case "acquire":
+            {
+                if (!step.TryGetProperty("x", out JsonElement acquireX) || !acquireX.TryGetDouble(out double x))
+                    throw new InvalidOperationException("x must be a finite number.");
+                if (!step.TryGetProperty("y", out JsonElement acquireY) || !acquireY.TryGetDouble(out double y))
+                    throw new InvalidOperationException("y must be a finite number.");
+                if (!step.TryGetProperty("z", out JsonElement zElement) || !zElement.TryGetDouble(out double z))
+                    throw new InvalidOperationException("z must be a finite number.");
+                string acquired = world.Acquire(StepString(step, "pool"), x, y, z);
+                Drain(world, calls);
+                calls.Add($"acquire:{acquired}");
+                return;
+            }
+            case "release":
+                world.Release(StepString(step, "id"));
+                Drain(world, calls);
+                return;
+            case "setGravity":
+                world.SetGravity2d(step.GetProperty("x").GetDouble(), step.GetProperty("y").GetDouble());
+                return;
+            case "setVelocity":
+                world.SetVelocity2d(StepString(step, "id"), step.GetProperty("vx").GetDouble(), step.GetProperty("vy").GetDouble());
+                return;
+            case "setPhysicsMatrix":
+                world.SetPhysicsMatrix2d(GraphicsWorld.JsonToRaw(step.GetProperty("matrix")));
+                return;
+            case "bodyState":
+                string bodyId = StepString(step, "id");
+                var body = world.BodyState2d(bodyId);
+                calls.Add($"bodyState:{bodyId}:" + JsonSerializer.Serialize(new
+                {
+                    x = body.X, y = body.Y, vx = body.Vx, vy = body.Vy, rotation = body.Rotation,
+                }));
+                return;
+            case "move3d":
+                string move3dId = StepString(step, "id");
+                var moved3d = world.Move3d(move3dId, step.GetProperty("dx").GetDouble(),
+                    step.GetProperty("dy").GetDouble(), step.GetProperty("dz").GetDouble());
+                calls.Add($"move3d:{move3dId}:{(moved3d.Grounded ? "true" : "false")}");
+                return;
+            case "raycast3d":
+                JsonElement origin = step.GetProperty("origin"), direction = step.GetProperty("direction");
+                uint mask = step.TryGetProperty("mask", out JsonElement maskElement) && maskElement.ValueKind != JsonValueKind.Null
+                    ? unchecked((uint)maskElement.GetInt64()) : uint.MaxValue;
+                var hit3d = world.Raycast3d(origin.GetProperty("x").GetDouble(), origin.GetProperty("y").GetDouble(),
+                    origin.GetProperty("z").GetDouble(), direction.GetProperty("x").GetDouble(),
+                    direction.GetProperty("y").GetDouble(), direction.GetProperty("z").GetDouble(), mask);
+                calls.Add("raycast3d:" + (hit3d == null ? "null" : JsonSerializer.Serialize(new
+                {
+                    id = hit3d.Value.Id, x = hit3d.Value.X, y = hit3d.Value.Y, z = hit3d.Value.Z,
+                    nx = hit3d.Value.Nx, ny = hit3d.Value.Ny, nz = hit3d.Value.Nz, distance = hit3d.Value.Distance,
+                })));
+                return;
+            case "move2d":
+                string moveId = StepString(step, "id");
+                if (!step.TryGetProperty("dx", out JsonElement dxElement) || !dxElement.TryGetDouble(out double dx))
+                    throw new InvalidOperationException("dx must be a finite number.");
+                if (!step.TryGetProperty("dy", out JsonElement dyElement) || !dyElement.TryGetDouble(out double dy))
+                    throw new InvalidOperationException("dy must be a finite number.");
+                GraphicsWorld.CharacterMove2d moved = world.Move2d(moveId, dx, dy);
+                calls.Add($"move2d:{moveId}:{JsNumber(moved.X)}:{JsNumber(moved.Y)}:{(moved.Grounded ? "true" : "false")}");
+                return;
             case "frame":
                 if (!step.TryGetProperty("dt", out JsonElement dtElement) || !dtElement.TryGetDouble(out double dt))
                 {
@@ -416,7 +719,10 @@ internal static class Program
                     ? rawX : 0;
                 double pointerY = step.TryGetProperty("y", out JsonElement yElement) && yElement.TryGetDouble(out double rawY)
                     ? rawY : 0;
-                world.OfferPointer(StepString(step, "type"), pointerX, pointerY, (int)pointerNumber);
+                bool consumed = world.OfferPointer(StepString(step, "type"), pointerX, pointerY, (int)pointerNumber);
+                if (step.TryGetProperty("record", out JsonElement recordPointer) && recordPointer.ValueKind == JsonValueKind.True)
+                    calls.Add("pointer:" + (consumed ? "true" : "false"));
+                Drain(world, calls);
                 return;
             default:
                 throw new InvalidOperationException($"Unknown fixture op '{op}'.");

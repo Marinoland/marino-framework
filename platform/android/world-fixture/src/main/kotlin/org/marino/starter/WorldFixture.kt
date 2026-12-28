@@ -28,7 +28,7 @@ private fun jsNumber(value: Double): String {
     if (value == Double.POSITIVE_INFINITY) return "Infinity"
     if (value == Double.NEGATIVE_INFINITY) return "-Infinity"
     if (value == 0.0) return "0"
-    return java.lang.Double.toString(value)
+    return java.lang.Double.toString(value).removeSuffix(".0")
 }
 
 private fun textFor(files: JSONObject, path: String): String {
@@ -52,9 +52,10 @@ private fun runFixture(fixture: JSONObject): JSONObject {
         textFor(files, path)
     }
     val world = GraphicsWorld("fixture")
+    world.clipResource = { path -> textFor(files, path) }
     val calls = ArrayList<String>()
     defineSprites(world, fixture)
-    defineFileClips(world, files)
+    if (fixture.opt("deferClips") != true) defineFileClips(world, files)
     placeLoaded(world, loaded, calls)
     if (steps != null) {
         for (index in 0 until steps.length()) {
@@ -182,6 +183,53 @@ private fun applyStep(
 ) {
     val op = step.opt("op") as? String ?: throw IllegalArgumentException("Unknown fixture op ''.")
     when (op) {
+        "project" -> {
+            val id = step.opt("id") as? String ?: ""
+            val visual = world.visual(id)
+            val camera = world.cameras().first()
+            val view = graphicsLookAt(camera.x, camera.y, camera.z, camera.targetX, camera.targetY, camera.targetZ)
+            val width = finite(step.opt("width"), "width")
+            val height = finite(step.opt("height"), "height")
+            val pixels = if (visual.space == "world") spritePixels(
+                view, camera.projection, camera.size, camera.fov, visual.x, visual.y, visual.z,
+                visual.width, visual.height, width, height,
+            ) else SpritePixels(visual.x, visual.y, visual.width, visual.height)
+            if (pixels == null) calls.add("project:$id:hidden")
+            else calls.add("project:$id:${jsNumber(pixels.x)}:${jsNumber(pixels.y)}:${jsNumber(pixels.width)}:${jsNumber(pixels.height)}")
+        }
+        "emit" -> world.emit(step.opt("id") as? String ?: "", finite(step.opt("count"), "count"))
+        "particles" -> {
+            val id = step.opt("id") as? String ?: ""
+            world.visuals().filter { it.id.startsWith("$id#particle") }.forEach {
+                calls.add("particle:$id:${jsNumber(it.x)}:${jsNumber(it.y)}:${jsNumber(it.width)}")
+            }
+        }
+        "pool" -> {
+            val path = step.opt("path") as? String ?: ""
+            val number = finite(step.opt("count"), "count")
+            if (number != kotlin.math.floor(number) || number < 1 || number > 200)
+                throw IllegalArgumentException("count must be from 1 through 200.")
+            val id = world.pool(path, number.toInt()) { textFor(files, it) }
+            drain(world, calls)
+            calls.add("pool:$id")
+        }
+        "acquire" -> {
+            val id = world.acquire(
+                step.opt("pool") as? String ?: "",
+                finite(step.opt("x"), "x"), finite(step.opt("y"), "y"), finite(step.opt("z"), "z"),
+            )
+            drain(world, calls)
+            calls.add("acquire:$id")
+        }
+        "release" -> {
+            world.release(step.opt("id") as? String ?: "")
+            drain(world, calls)
+        }
+        "move2d" -> {
+            val id = step.opt("id") as? String ?: ""
+            val moved = world.move2d(id, finite(step.opt("dx"), "dx"), finite(step.opt("dy"), "dy"))
+            calls.add("move2d:$id:${jsNumber(moved.x)}:${jsNumber(moved.y)}:${moved.grounded}")
+        }
         "frame" -> {
             if (!step.has("dt")) throw IllegalArgumentException("dt must be a finite number.")
             frame(world, step.getDouble("dt"), calls)

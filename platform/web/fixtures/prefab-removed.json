@@ -1,0 +1,36 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        {
+          "id": "instance",
+          "component": "prefab.component",
+          "removed": ["remove", "absent"],
+          "children": [
+            { "id": "remove", "components": [{ "type": "sprite" }], "x": 7 }
+          ]
+        }
+      ]
+    },
+    "ui/prefab.component": {
+      "components": [{ "type": "sprite" }],
+      "children": [
+        { "id": "keep", "components": [{ "type": "sprite" }], "x": 3 },
+        {
+          "id": "remove",
+          "components": [{ "type": "sprite" }],
+          "children": [{ "id": "grandchild", "components": [{ "type": "sprite" }] }]
+        }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "expect": {
+    "calls": [],
+    "nodes": [
+      { "id": "instance", "parent": "", "x": 0, "y": 0, "z": 0 },
+      { "id": "keep", "parent": "instance", "x": 3, "y": 0, "z": 0 },
+      { "id": "remove", "parent": "instance", "x": 7, "y": 0, "z": 0 }
+    ]
+  }
+}

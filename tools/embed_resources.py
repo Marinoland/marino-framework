@@ -254,7 +254,7 @@ def listed_scenes(files: list[tuple[str, bytes]]) -> set[str] | None:
 
 
 def with_reached(project_dir: Path, files: list[tuple[str, bytes]]) -> list[tuple[str, bytes]]:
-    """Embed files named by scene and component image and component fields."""
+    """Embed scene and component resources, including tilemap atlases."""
     root = project_dir.resolve()
     allowed = listed_scenes(files)
     if allowed is not None:
@@ -299,6 +299,30 @@ def with_reached(project_dir: Path, files: list[tuple[str, bytes]]) -> list[tupl
             image = node.get("image")
             if isinstance(image, str):
                 consider(resolve_inside("", image, "image"), "image", False)
+            material = node.get("material")
+            if isinstance(material, str) and material:
+                consider(resolve_inside("", material, "material"), "material", True)
+            albedo = node.get("albedo")
+            if ("shader" in node or current.endswith(".material.json")) and isinstance(albedo, str) and albedo:
+                consider(resolve_inside("", albedo, "material albedo"), "material albedo", False)
+            tileset = node.get("tileset")
+            if node.get("type") == "tilemap" and isinstance(tileset, str) and tileset:
+                consider(resolve_inside("", tileset, "tileset"), "tileset", True)
+            clip = node.get("clip")
+            if node.get("type") == "audio" and isinstance(clip, str) and clip.lower().endswith(".wav"):
+                consider(resolve_inside("", clip, "audio clip"), "audio clip", False)
+            font = node.get("font")
+            if node.get("type") in ("text", "button") and isinstance(font, str) and font:
+                font_path = resolve_inside("", font, "font")
+                if font_path.lower().endswith(".json"):
+                    consider(font_path, "font", False)
+                    consider(font_path[:-5] + ".png", "font atlas", False)
+                elif font_path.lower().endswith(".png"):
+                    consider(font_path, "font atlas", False)
+                    consider(font_path[:-4] + ".json", "font", False)
+            atlas = node.get("atlas")
+            if current.endswith((".tileset", ".tileset.json")) and isinstance(atlas, str) and atlas:
+                consider(resolve_inside("", atlas, "atlas"), "atlas", False)
             for key in ("children", "objects", "components"):
                 children = node.get(key)
                 if isinstance(children, list):
@@ -627,6 +651,34 @@ def self_test() -> None:
         reached = [name for name, _contents in with_reached(root, with_splash(root, collect(root)))]
         if "assets/hero.png" not in reached or "level.scene" not in reached:
             raise SystemExit(f"scene image was not embedded: {reached}")
+        (root / "assets" / "tiles.png").write_bytes(b"\x89PNG tiles")
+        (root / "ground.tileset.json").write_text(json.dumps({
+            "atlas": "assets/tiles.png", "tiles": [{"id": 1, "frame": "grass", "solid": True}],
+        }), encoding="utf-8")
+        (root / "level.scene").write_text(json.dumps({
+            "objects": [{"id": "map", "components": [{"type": "tilemap", "tileset": "ground.tileset.json"}]}],
+        }), encoding="utf-8")
+        reached = [name for name, _contents in with_reached(root, with_splash(root, collect(root)))]
+        if "assets/tiles.png" not in reached:
+            raise SystemExit(f"tileset atlas was not embedded: {reached}")
+        (root / "assets" / "sound.wav").write_bytes(b"RIFF audio")
+        (root / "level.scene").write_text(json.dumps({
+            "objects": [{"id": "speaker", "components": [{"type": "audio", "clip": "assets/sound.wav"}]}],
+        }), encoding="utf-8")
+        reached = [name for name, _contents in with_reached(root, with_splash(root, collect(root)))]
+        if "assets/sound.wav" not in reached:
+            raise SystemExit(f"component audio was not embedded: {reached}")
+        (root / "assets" / "ui.font.json").write_text(json.dumps({"glyphs": {}}), encoding="utf-8")
+        (root / "assets" / "ui.font.png").write_bytes(b"font atlas")
+        (root / "level.scene").write_text(json.dumps({
+            "objects": [{"id": "label", "components": [{"type": "text", "font": "assets/ui.font.json"}]}],
+        }), encoding="utf-8")
+        reached = [name for name, _contents in with_reached(root, with_splash(root, collect(root)))]
+        if "assets/ui.font.json" not in reached or "assets/ui.font.png" not in reached:
+            raise SystemExit(f"component font was not embedded: {reached}")
+        (root / "level.scene").write_text(json.dumps({
+            "objects": [{"id": "pawn", "components": [{"type": "sprite", "image": "assets/hero.png"}]}],
+        }), encoding="utf-8")
         (root / "sample.mfproj").write_text(json.dumps({
             "application": {"name": "Sample"},
             "resources": ["assets/hero.png"],

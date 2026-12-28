@@ -24,7 +24,6 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
-import kotlin.math.sqrt
 import kotlin.math.tan
 import java.io.FileNotFoundException
 import org.json.JSONException
@@ -182,43 +181,7 @@ private fun rotationZ(degrees: Float): FloatArray {
 private fun lookAt(
     eyeX: Double, eyeY: Double, eyeZ: Double,
     targetX: Double, targetY: Double, targetZ: Double
-): FloatArray {
-    var fx = targetX - eyeX
-    var fy = targetY - eyeY
-    var fz = targetZ - eyeZ
-    val length = sqrt(fx * fx + fy * fy + fz * fz)
-    if (length < 1e-8) throw IllegalArgumentException("The camera position and target must differ.")
-    fx /= length
-    fy /= length
-    fz /= length
-    var sx = fy * 0 - fz * 1
-    var sy = fz * 0 - fx * 0
-    var sz = fx * 1 - fy * 0
-    val side = sqrt(sx * sx + sy * sy + sz * sz)
-    if (side < 1e-6) {
-        throw IllegalArgumentException("The camera cannot look straight along the vertical axis.")
-    }
-    sx /= side
-    sy /= side
-    sz /= side
-    val ux = sy * fz - sz * fy
-    val uy = sz * fx - sx * fz
-    val uz = sx * fy - sy * fx
-    val out = identity()
-    out[0] = sx.toFloat()
-    out[1] = ux.toFloat()
-    out[2] = (-fx).toFloat()
-    out[4] = sy.toFloat()
-    out[5] = uy.toFloat()
-    out[6] = (-fy).toFloat()
-    out[8] = sz.toFloat()
-    out[9] = uz.toFloat()
-    out[10] = (-fz).toFloat()
-    out[12] = (-(sx * eyeX + sy * eyeY + sz * eyeZ)).toFloat()
-    out[13] = (-(ux * eyeX + uy * eyeY + uz * eyeZ)).toFloat()
-    out[14] = (fx * eyeX + fy * eyeY + fz * eyeZ).toFloat()
-    return out
-}
+): FloatArray = graphicsLookAt(eyeX, eyeY, eyeZ, targetX, targetY, targetZ)
 
 private fun perspective(fov: Double, aspect: Float): FloatArray {
     val f = (1.0 / tan(Math.toRadians(fov) / 2.0)).toFloat()
@@ -306,6 +269,7 @@ internal class DrawNode(
     val v0: Float,
     val u1: Float,
     val v1: Float,
+    val space: String,
 )
 
 private object SpriteImages {
@@ -465,6 +429,16 @@ class GraphicsApi(private val activity: MainActivity) : GraphicsHost {
         for (surface in open) surface.close()
     }
 
+    override fun controlReading(name: String): ControlActionReading? {
+        var idle: ControlActionReading? = null
+        for (surface in surfaces.values) {
+            val reading = surface.stage.controlReading(name) ?: continue
+            if (reading.active) return reading
+            if (idle == null) idle = reading
+        }
+        return idle
+    }
+
     fun view(id: Any?): GraphicsStage {
         val name = id as? String
         if (name.isNullOrEmpty()) {
@@ -498,6 +472,10 @@ class GraphicsApi(private val activity: MainActivity) : GraphicsHost {
         activity.beginInputFrame()
     }
 
+    internal fun noteControlPress(name: String) {
+        activity.noteControlPress(name)
+    }
+
     internal fun reportScript(source: String, message: String) {
         Log.e("marino", message)
         if (!scriptReports.add(source)) return
@@ -514,7 +492,7 @@ class GraphicsStage internal constructor(
     controlId: String,
     scenePath: String?,
 ) {
-    private val world = GraphicsWorld(controlId)
+    private val world = GraphicsWorld(controlId).also { it.clipResource = ::readResourceText }
     private val sceneBase = if (scenePath.isNullOrEmpty()) "app.scene" else scenePath
     private val behaviors = HashMap<String, Function>()
     private var frameHandler: Function? = null
@@ -624,6 +602,75 @@ class GraphicsStage internal constructor(
         surface.requestRender()
         refreshAnimation()
         return created
+    }
+
+    fun pool(path: Any?, count: Any?): String {
+        guard()
+        val number = (count as? Number)?.toDouble()
+        if (number == null || !number.isFinite() || number != kotlin.math.floor(number) || number < 1 || number > 200) {
+            throw IllegalArgumentException("count must be from 1 through 200.")
+        }
+        val componentPath = path as? String
+        if (componentPath.isNullOrEmpty()) throw IllegalArgumentException("pool requires a component path.")
+        val id = synchronized(surface.sceneLock) {
+            val created = world.pool(componentPath, number.toInt()) { readResourceText(it) }
+            world.drain { invokeCall(it) }
+            created
+        }
+        preloadImages()
+        refreshAnimation()
+        surface.requestRender()
+        return id
+    }
+
+    fun acquire(poolId: Any?, x: Any?, y: Any?, z: Any?): String {
+        guard()
+        val name = poolId as? String ?: throw IllegalArgumentException("acquire requires a pool id.")
+        val id = synchronized(surface.sceneLock) {
+            val created = world.acquire(name, (x as? Number)?.toDouble() ?: Double.NaN,
+                (y as? Number)?.toDouble() ?: Double.NaN, (z as? Number)?.toDouble() ?: Double.NaN)
+            world.drain { invokeCall(it) }
+            created
+        }
+        preloadImages()
+        refreshAnimation()
+        surface.requestRender()
+        return id
+    }
+
+    fun release(id: Any?) {
+        guard()
+        synchronized(surface.sceneLock) {
+            if (id is String) world.release(id)
+            world.drain { invokeCall(it) }
+        }
+        refreshAnimation()
+        surface.requestRender()
+    }
+
+    fun emit(id: Any?, count: Any?) {
+        guard()
+        val name = id as? String
+        if (name.isNullOrEmpty()) throw IllegalArgumentException("emit requires a graphics object id.")
+        synchronized(surface.sceneLock) { world.emit(name, (count as? Number)?.toDouble() ?: Double.NaN) }
+        preloadImages()
+        refreshAnimation()
+        surface.requestRender()
+    }
+
+    fun move2d(id: Any?, dx: Any?, dy: Any?): Scriptable {
+        guard()
+        val name = id as? String
+        if (name.isNullOrEmpty()) throw IllegalArgumentException("move2d requires a graphics object id.")
+        val moved = synchronized(surface.sceneLock) {
+            world.move2d(name, (dx as? Number)?.toDouble() ?: Double.NaN, (dy as? Number)?.toDouble() ?: Double.NaN)
+        }
+        surface.requestRender()
+        val result = newObject()
+        put(result, "x", moved.x)
+        put(result, "y", moved.y)
+        put(result, "grounded", moved.grounded)
+        return result
     }
 
     fun setComponentEnabled(id: Any?, index: Any?, enabled: Any?) {
@@ -978,6 +1025,13 @@ class GraphicsStage internal constructor(
     }
 
     internal fun deliverPointer(type: String, x: Float, y: Float, pointerId: Int) {
+        val (consumed, pressed) = synchronized(surface.sceneLock) {
+            val consumed = world.offerPointer(type, x.toDouble(), y.toDouble(), pointerId)
+            consumed to if (consumed && type == "down") world.pointerButtonAction(pointerId) else null
+        }
+        if (pressed != null) api.noteControlPress(pressed)
+        surface.requestRender()
+        if (consumed) return
         val handler = pointerHandler ?: return
         val context = enterJavaScript()
         try {
@@ -993,6 +1047,10 @@ class GraphicsStage internal constructor(
         } finally {
             Context.exit()
         }
+    }
+
+    internal fun controlReading(name: String): ControlActionReading? = synchronized(surface.sceneLock) {
+        world.actionReading(name)?.let { ControlActionReading(it.button, it.active, it.x, it.y, it.value) }
     }
 
     internal fun snapshot(): Array<DrawNode> = synchronized(surface.sceneLock) {
@@ -1019,7 +1077,7 @@ class GraphicsStage internal constructor(
                 visual.rotation.toFloat(), visual.rotationX.toFloat(), visual.rotationY.toFloat(),
                 visual.rotationZ.toFloat(), visual.anchorX.toFloat(), visual.anchorY.toFloat(),
                 visual.circle, colorFloats(visual.color), image,
-                uv.u0, uv.v0, uv.u1, uv.v1,
+                uv.u0, uv.v0, uv.u1, uv.v1, visual.space,
             )
         }
     }
@@ -1027,12 +1085,13 @@ class GraphicsStage internal constructor(
     internal fun cameraSnapshot(): FloatArray = synchronized(surface.sceneLock) {
         val camera = world.cameras().firstOrNull()
         if (camera == null) {
-            floatArrayOf(0f, 1.2f, 3.4f, 0f, 0f, 0f, 45f)
+            floatArrayOf(0f, 1.2f, 3.4f, 0f, 0f, 0f, 45f, 0f, 5f)
         } else {
             floatArrayOf(
                 camera.x.toFloat(), camera.y.toFloat(), camera.z.toFloat(),
                 camera.targetX.toFloat(), camera.targetY.toFloat(), camera.targetZ.toFloat(),
                 camera.fov.toFloat(),
+                if (camera.projection == "orthographic") 1f else 0f, camera.size.toFloat(),
             )
         }
     }
@@ -1317,6 +1376,44 @@ class GraphicsStage internal constructor(
                 put(result, "targetZ", component.targetZ)
                 put(result, "fov", component.fov)
             }
+            "body2d" -> {
+                put(result, "motion", component.physicsMotion)
+                put(result, "mass", component.physicsMass)
+                put(result, "gravityScale", component.physicsGravityScale)
+                put(result, "freezeRotation", component.physicsFreezeRotation)
+            }
+            "box2d" -> {
+                if (!component.physicsWidth.isNaN()) put(result, "width", component.physicsWidth)
+                if (!component.physicsHeight.isNaN()) put(result, "height", component.physicsHeight)
+                put(result, "trigger", component.physicsTrigger)
+            }
+            "circle2d" -> {
+                if (!component.physicsRadius.isNaN()) put(result, "radius", component.physicsRadius)
+                put(result, "trigger", component.physicsTrigger)
+            }
+            "character2d" -> {
+                put(result, "radius", component.physicsRadius)
+                put(result, "height", component.physicsHeight)
+                put(result, "step", component.physicsStep)
+                put(result, "slope", component.physicsSlope)
+            }
+            "particles" -> {
+                put(result, "image", component.image)
+                put(result, "frame", component.frame)
+                put(result, "rate", component.particleRate)
+                put(result, "life", component.particleLife)
+                put(result, "speed", component.particleSpeed)
+                put(result, "angle", component.particleAngle)
+                put(result, "spread", component.particleSpread)
+                put(result, "size", component.particleSize)
+                put(result, "sizeEnd", component.particleSizeEnd)
+                put(result, "color", component.color)
+                put(result, "colorEnd", component.particleColorEnd)
+                put(result, "max", component.particleMax)
+                put(result, "space", component.spaceName)
+                put(result, "sortingLayer", component.sortingLayer)
+                put(result, "order", component.order)
+            }
             "script" -> {
                 if (component.awake != null) put(result, "awake", component.awake)
                 if (component.start != null) put(result, "start", component.start)
@@ -1551,12 +1648,20 @@ internal class GraphicsSurface(
                     )
                 }
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val index = event.actionIndex
                 stage.deliverPointer(
                     "up", event.getX(index) / density, event.getY(index) / density,
                     event.getPointerId(index)
                 )
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                for (index in 0 until event.pointerCount) {
+                    stage.deliverPointer(
+                        "cancel", event.getX(index) / density, event.getY(index) / density,
+                        event.getPointerId(index)
+                    )
+                }
             }
         }
         return true
@@ -1756,7 +1861,8 @@ internal class GraphicsSurface(
             return
         }
         val aspect = width[0].toFloat() / height[0].toFloat()
-        val projection = perspective(camera[6].toDouble(), aspect)
+        val projection = if (camera[7] == 1f) orthographic(camera[8].toDouble(), aspect)
+            else perspective(camera[6].toDouble(), aspect)
         val viewProjection = multiply(projection, view)
         val nodes = stage.snapshot()
         GLES30.glUseProgram(meshProgram)
@@ -1796,7 +1902,15 @@ internal class GraphicsSurface(
         GLES30.glUniform1i(GLES30.glGetUniformLocation(spriteProgram, "u_image"), 0)
         for (node in nodes) {
             if (node.mesh) continue
-            GLES30.glUniform4f(rect, node.x, node.y, node.width, node.height)
+            val pixels = if (node.space == "world") spritePixels(
+                view, if (camera[7] == 1f) "orthographic" else "perspective",
+                camera[8].toDouble(), camera[6].toDouble(),
+                node.x.toDouble(), node.y.toDouble(), node.z.toDouble(),
+                node.width.toDouble(), node.height.toDouble(),
+                width[0] / density.toDouble(), height[0] / density.toDouble(),
+            ) else SpritePixels(node.x.toDouble(), node.y.toDouble(), node.width.toDouble(), node.height.toDouble())
+            if (pixels == null) continue
+            GLES30.glUniform4f(rect, pixels.x.toFloat(), pixels.y.toFloat(), pixels.width.toFloat(), pixels.height.toFloat())
             GLES30.glUniform2f(anchor, node.anchorX, node.anchorY)
             GLES30.glUniform1f(rotation, Math.toRadians(node.rotation.toDouble()).toFloat())
             GLES30.glUniform1f(circle, if (node.circle) 1f else 0f)

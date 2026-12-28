@@ -13,6 +13,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="world-fixture/**/*.cs" />
+    <Compile Remove="stage-fixture/**/*.cs" />
     <PackageReference Include="Jint" Version="4.2.0" />
     <MarinoProjectFiles Include="$(MarinoProjectDir)/**/*.mfproj"
                         Exclude="$(MarinoProjectDir)/build/**" />
@@ -34,6 +35,10 @@
                         Exclude="$(MarinoProjectDir)/build/**" />
     <MarinoProjectFiles Include="$(MarinoProjectDir)/**/*.gif"
                         Exclude="$(MarinoProjectDir)/build/**" />
+    <MarinoProjectFiles Include="$(MarinoProjectDir)/**/*.wav"
+                        Exclude="$(MarinoProjectDir)/build/**" />
+    <MarinoProjectFiles Include="$(MarinoProjectDir)/**/*.gltf;$(MarinoProjectDir)/**/*.bin"
+                        Exclude="$(MarinoProjectDir)/build/**;$(MarinoProjectDir)/imported/**;$(MarinoProjectDir)/imported.tmp/**" />
   </ItemGroup>
   <Target Name="ValidateMarinoProject" BeforeTargets="PrepareForBuild">
     <Error Condition="'$(MarinoProject)' == ''"
@@ -65,7 +70,7 @@
   </Target>
   <Target Name="GenerateEmbeddedResources"
           BeforeTargets="CoreCompile"
-          Inputs="$(MSBuildThisFileDirectory)../../tools/embed_resources.py;@(MarinoProjectFiles)"
+          Inputs="$(MSBuildThisFileDirectory)../../tools/embed_resources.py;$(MSBuildThisFileDirectory)../../tools/cook_assets.py;@(MarinoProjectFiles)"
           Outputs="$(IntermediateOutputPath)EmbeddedResourceData.$(MarinoProject).g.cs">
     <Exec Command="$(PythonExe) &quot;$(MSBuildThisFileDirectory)../../tools/embed_resources.py&quot; --platform csharp --project-dir &quot;$(MarinoProjectDir)&quot; --output &quot;$(IntermediateOutputPath)EmbeddedResourceData.$(MarinoProject).g.cs&quot;" />
   </Target>
@@ -110,11 +115,29 @@
       <Compile Remove="HttpClientApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('http'))" />
       <Compile Remove="OauthApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('oauth'))" />
       <Compile Remove="SoundApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('sound'))" />
+      <Compile Remove="SoundMixer.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('sound')) And !$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
+      <Compile Remove="SoundOutput.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('sound'))" />
       <Compile Remove="NetApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('net'))" />
       <Compile Remove="GraphicsApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
       <Compile Remove="GraphicsDevice.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
       <Compile Remove="GraphicsWorld.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
       <Compile Remove="GraphicsMotion.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
+      <Compile Remove="GraphicsPhysics2d.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
+      <Compile Remove="GraphicsDynamics2d.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
+      <Compile Remove="GraphicsPhysics3d.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
+      <Compile Remove="GraphicsPool.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
+      <Compile Remove="GraphicsParticles.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
+      <Compile Remove="GraphicsRibbons.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
+      <Compile Remove="GraphicsTilemap.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
+      <Compile Remove="GraphicsNavigation.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
+      <Compile Remove="GraphicsAudio.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
+      <Compile Remove="GraphicsCanvas.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
+      <Compile Remove="GraphicsText.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
+      <Compile Remove="GraphicsSnapshot.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
+      <Compile Remove="GraphicsProjection.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
+      <Compile Remove="GraphicsPrimitives.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
+      <Compile Remove="GraphicsMeshAssets.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
+      <Compile Remove="GraphicsMaterials.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
       <Compile Remove="WorkspaceApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('workspace'))" />
     </ItemGroup>
   </Target>

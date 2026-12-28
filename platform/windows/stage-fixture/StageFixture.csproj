@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <RollForward>LatestMajor</RollForward>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="neon-siege">
+      <HintPath>..\bin\Debug\net8.0-windows\neon-siege.dll</HintPath>
+    </Reference>
+    <Reference Include="Jint">
+      <HintPath>..\bin\Debug\net8.0-windows\Jint.dll</HintPath>
+    </Reference>
+    <Reference Include="Acornima">
+      <HintPath>..\bin\Debug\net8.0-windows\Acornima.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>
