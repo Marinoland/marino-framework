@@ -41,6 +41,16 @@ class SoundApi {
         }
     }
 
+    fun stop() {
+        val track = active ?: return
+        active = null
+        runCatching {
+            track.pause()
+            track.flush()
+            track.release()
+        }
+    }
+
     private class WavPcm(val samples: ShortArray, val rate: Int)
 
     private fun pcmFromWav(bytes: ByteArray): WavPcm {

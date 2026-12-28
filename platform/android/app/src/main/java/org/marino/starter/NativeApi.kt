@@ -23,6 +23,7 @@ open class NativeApi(private val activity: MainActivity) {
     private var nextIntervalId = 1
     private var intervalsClosed = false
     val clipboard = ClipboardApi()
+    internal val input = InputSnapshot()
 
     open fun attach(scope: Scriptable) {
         this.scope = scope
@@ -157,6 +158,10 @@ open class NativeApi(private val activity: MainActivity) {
 
     fun setBusy(message: Any?) {
         activity.setServerBusy(jsText(message).trim())
+    }
+
+    fun log(message: Any?) {
+        Log.i("marino", jsText(message).replace('\n', ' ').replace('\r', ' '))
     }
 
     fun messageBox(title: Any?) {

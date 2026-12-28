@@ -66,6 +66,7 @@ internal static class Program
             dom.DialogOwner = form;
             var actionRuntime = new JavaScriptActionRuntime(controls, dom);
             actionRuntime.AttachWindow(form);
+            LoadInputDocument(config, actionRuntime);
             actionRuntime.Prepare(menus);
 
             var controlRenderer = new ControlRenderer(
@@ -256,6 +257,7 @@ internal static class Program
             form.KeyPreview = true;
             form.KeyDown += (_, args) =>
             {
+                NoteSnapshotKey(form, dom, actionRuntime, args, true);
                 bool ctrl = args.Control && !args.Alt;
                 bool alt = args.Alt && !args.Control;
                 if (args.Alt && args.Control) return;
@@ -282,6 +284,7 @@ internal static class Program
                     args.Handled = true;
                 }
             };
+            form.KeyUp += (_, args) => NoteSnapshotKey(form, dom, actionRuntime, args, false);
             form.KeyPress += (_, args) =>
             {
                 if (args.KeyChar < ' ') return;
@@ -289,7 +292,7 @@ internal static class Program
                 if (!dom.ViKeys && !dom.HasPlainKeys(dom.focused())) return;
                 if (actionRuntime.DeliverKey(args.KeyChar.ToString())) args.Handled = true;
             };
-            Application.AddMessageFilter(new HistoryButtons(form, actionRuntime.DeliverKey));
+            Application.AddMessageFilter(new HistoryButtons(form, actionRuntime));
             actionRuntime.NotifyReady();
             PaintChrome(form, statusStrip, status, chrome);
             ShowSplash(form, ui, chrome);
@@ -307,24 +310,145 @@ internal static class Program
         }
     }
 
+    private static void LoadInputDocument(JsonObject config, JavaScriptActionRuntime runtime)
+    {
+        if (!config.TryGetPropertyValue("input", out JsonNode? node) || node is not JsonValue value) return;
+        if (!value.TryGetValue<string>(out string? path) || string.IsNullOrEmpty(path)) return;
+        runtime.LoadInput(EmbeddedResources.ReadText(path));
+    }
+
+    private static void NoteSnapshotKey(
+        Form form, UiDom dom, JavaScriptActionRuntime runtime, KeyEventArgs args, bool down)
+    {
+        string? code = SnapshotCode(args.KeyCode);
+        if (code == null) return;
+        runtime.NoteKey(code, down, SnapshotVisible(form, dom, args));
+    }
+
+    private static string? SnapshotCode(Keys key)
+    {
+        string? named = KeyName(key);
+        if (named != null) return named;
+        return key switch
+        {
+            Keys.Space => "Space",
+            Keys.Enter or Keys.Return => "Enter",
+            Keys.Tab => "Tab",
+            Keys.ShiftKey or Keys.LShiftKey or Keys.RShiftKey => "Shift",
+            Keys.ControlKey or Keys.LControlKey or Keys.RControlKey => "Control",
+            Keys.Menu or Keys.LMenu or Keys.RMenu => "Alt",
+            _ => null,
+        };
+    }
+
+    private static bool SnapshotVisible(Form form, UiDom dom, KeyEventArgs args)
+    {
+        bool typing = form.ActiveControl is TextBoxBase or ComboBox;
+        if (!typing) return true;
+        if (args.Control || args.Alt) return true;
+        if (form.ActiveControl is not TextBoxBase) return false;
+        if (!dom.ViKeys && !dom.HasPlainKeys(dom.focused())) return false;
+        if (EditorSpecial(args.KeyCode) != null) return true;
+        return PlainCharacter(args.KeyCode);
+    }
+
+    private static bool PlainCharacter(Keys key)
+    {
+        if (key is >= Keys.A and <= Keys.Z) return true;
+        if (key is >= Keys.D0 and <= Keys.D9) return true;
+        if (key is >= Keys.NumPad0 and <= Keys.NumPad9) return true;
+        if (key == Keys.Space) return true;
+        return key is >= Keys.OemSemicolon and <= Keys.Oem102;
+    }
+
     private sealed class HistoryButtons : IMessageFilter
     {
         private readonly Form form;
-        private readonly Func<string, bool> deliver;
+        private readonly JavaScriptActionRuntime runtime;
+        private MouseButtons held;
 
-        public HistoryButtons(Form form, Func<string, bool> deliver)
+        public HistoryButtons(Form form, JavaScriptActionRuntime runtime)
         {
             this.form = form;
-            this.deliver = deliver;
+            this.runtime = runtime;
         }
 
         public bool PreFilterMessage(ref Message message)
         {
-            if (message.Msg != 0x020B || Form.ActiveForm != form) return false;
+            if (Form.ActiveForm != form) return false;
+            switch (message.Msg)
+            {
+                case 0x0200:
+                    NotePointer(held != MouseButtons.None || Control.MouseButtons != MouseButtons.None);
+                    return false;
+                case 0x0201:
+                    NoteMouse("MouseLeft", MouseButtons.Left, true);
+                    return false;
+                case 0x0202:
+                    NoteMouse("MouseLeft", MouseButtons.Left, false);
+                    return false;
+                case 0x0207:
+                    NoteMouse("MouseMiddle", MouseButtons.Middle, true);
+                    return false;
+                case 0x0208:
+                    NoteMouse("MouseMiddle", MouseButtons.Middle, false);
+                    return false;
+                case 0x0204:
+                    NoteMouse("MouseRight", MouseButtons.Right, true);
+                    return false;
+                case 0x0205:
+                    NoteMouse("MouseRight", MouseButtons.Right, false);
+                    return false;
+                case 0x020A:
+                    NoteWheel(message);
+                    return false;
+                case 0x020B:
+                    return NoteXButton(message, true);
+                case 0x020C:
+                    NoteXButton(message, false);
+                    return false;
+                default:
+                    return false;
+            }
+        }
+
+        private bool NoteXButton(Message message, bool down)
+        {
             int button = (int)((message.WParam.ToInt64() >> 16) & 0xFFFF);
-            string? name = button == 1 ? "MouseBack" : button == 2 ? "MouseForward" : null;
-            if (name == null) return false;
-            return deliver(name);
+            if (button == 1) NoteMouse("MouseBack", MouseButtons.XButton1, down);
+            else if (button == 2) NoteMouse("MouseForward", MouseButtons.XButton2, down);
+            else return false;
+            if (!down) return false;
+            string name = button == 1 ? "MouseBack" : "MouseForward";
+            return runtime.DeliverKey(name);
+        }
+
+        private void NoteMouse(string name, MouseButtons button, bool down)
+        {
+            if (down) held |= button;
+            else held &= ~button;
+            runtime.NoteKey(name, down, true);
+            NotePointer(down);
+        }
+
+        private void NotePointer(bool down)
+        {
+            runtime.TryGraphicsPoint(Cursor.Position, out double x, out double y);
+            runtime.NotePointer(0, x, y, down);
+        }
+
+        /* Win32 delta is positive away from the user. Browser deltaY is positive
+         * toward the user, and the snapshot stores y = -browserDelta. One notch
+         * is 100 pixels when the system scrolls three lines, matching the browser. */
+        private void NoteWheel(Message message)
+        {
+            int raw = (short)((message.WParam.ToInt64() >> 16) & 0xFFFF);
+            int lines = SystemInformation.MouseWheelScrollLines;
+            if (lines < 0) lines = 1;
+            int unit = SystemInformation.MouseWheelScrollDelta;
+            if (unit == 0) unit = 120;
+            double away = raw / (double)unit * (100.0 / 3.0) * lines;
+            runtime.NoteWheel(0, away);
         }
     }
 

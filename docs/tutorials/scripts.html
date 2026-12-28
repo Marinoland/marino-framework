@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Scripts and events — Marino Framework</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header">
+    <p class="mark"><a href="index.html">Marino Framework</a></p>
+    <p class="series">Tutorials</p>
+  </header>
+  <div class="layout">
+    <nav class="contents" aria-label="Lessons">
+      <p>Lessons</p>
+      <ol>
+        <li><a href="index.html">Start</a></li>
+        <li><a href="first-application.html">A first application</a></li>
+        <li><a href="layout.html">Layout and controls</a></li>
+        <li><a href="scripts.html" aria-current="page">Scripts and events</a></li>
+        <li><a href="capabilities.html">Capabilities</a></li>
+        <li><a href="graphics.html">A graphics scene</a></li>
+        <li><a href="game-2d.html">A 2D game</a></li>
+        <li><a href="game-3d.html">A 3D room</a></li>
+        <li><a href="where-it-runs.html">Where it runs</a></li>
+      </ol>
+    </nav>
+    <main>
+      <h1>Scripts and events</h1>
+      <p class="lede">Application JavaScript is one shared program. Files are definitions. <code>api.onReady</code> is where the window gets wired.</p>
+
+      <h2>One global, ES5</h2>
+      <p>Linux, Windows, Android, and the web evaluate every embedded <code>.js</code> file in the same global, in sorted project-relative path order. There is no module system. A name you declare at the top of one file is visible to the others, so keep those names unique. A prefix such as <code>notes</code> or <code>counter</code> is enough for a small application.</p>
+      <p>Stay in ES5:</p>
+      <ul>
+        <li>Use <code>var</code> and <code>function</code>. Leave out <code>class</code>, <code>let</code>, <code>const</code>, arrow functions, template literals, destructuring, default parameters, and <code>import</code>.</li>
+        <li>Test an array with <code>Object.prototype.toString.call(value) === "[object Array]"</code>.</li>
+        <li>In a <code>for (key in obj)</code> loop, use <code>Object.prototype.hasOwnProperty.call(obj, key)</code>.</li>
+        <li>Call <code>api.setInterval</code> and <code>api.clearInterval</code>. The native engines have no timer on the global object.</li>
+      </ul>
+      <p>A named constructor keeps private state in the closure. Create the instance at the top level, and call it from <code>api.onReady</code> or from an action.</p>
+      <pre><code>function Notes(dom) {
+  var self = this;
+  var saved = "";
+
+  this.save = function() {
+    saved = dom.getValue("body");
+    dom.setStatus("Saved " + saved.length + " characters");
+  };
+
+  this.saved = function() {
+    return saved;
+  };
+}
+
+var notes = new Notes(dom);
+
+api.onReady(function() {
+  dom.setStatus("Ready");
+});</code></pre>
+      <p>An action statement names that method: <code>"function": "notes.save()"</code>. The host compiles the statement as a function of <code>event</code>, so the statement can also read <code>event</code> directly.</p>
+
+      <h2>Events</h2>
+      <p>The event object includes <code>type</code>, <code>targetId</code>, <code>text</code>, <code>value</code>, and <code>checked</code>.</p>
+      <table>
+        <thead>
+          <tr><th>Event</th><th>Controls</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>click</code></td><td>Buttons</td></tr>
+          <tr><td><code>change</code></td><td>Combo boxes, checkboxes, radio groups, lists, and tabs</td></tr>
+          <tr><td><code>input</code></td><td>Text fields, text areas, and sliders</td></tr>
+          <tr><td><code>enter</code></td><td>Text fields, when the user presses Enter</td></tr>
+        </tbody>
+      </table>
+      <p>Choosing a list row that is already selected runs <code>change</code> again. A button click shows <code>clickedText</code> in the status line when that line is shown. After the action returns, the button label becomes <code>clickedText</code> when that action did not call <code>dom.setText</code> on the button.</p>
+      <pre><code>"actions": {
+  "input": { "function": "notes.onTitle(event)" },
+  "enter": { "function": "notes.save()" }
+}</code></pre>
+      <pre><code>this.onTitle = function(event) {
+  dom.setStatus(event.targetId + ": " + event.value);
+};</code></pre>
+
+      <h2>Reading and writing controls</h2>
+      <p><code>dom.getText</code> and <code>dom.setText</code> address a label or a button. <code>dom.getValue</code> and <code>dom.setValue</code> address a text field, a text area, a slider, or a radio group. <code>dom.getChecked</code> and <code>dom.setChecked</code> address a checkbox. <code>dom.setOptions(id, options, selectedIndex)</code> replaces the options of a list or a combo box. <code>options</code> is an array of strings and may be empty.</p>
+      <p><code>dom.getSelectedIndex(id)</code> reads the selected tab. <code>dom.setSelectedIndex(id, index)</code> selects a page and does not run <code>change</code>.</p>
+      <p>When several <code>dom.setVisible</code> calls should land together, call <code>dom.suspendLayout()</code>, make the calls, and call <code>dom.resumeLayout()</code> in a <code>finally</code> block. Suspensions nest.</p>
+
+      <h2>Keys, timers, and dialogs</h2>
+      <p><code>api.onKey(handler)</code> receives <code>{ type: "key", key }</code> after the window is up. <code>key</code> is <code>0</code>–<code>9</code>, <code>ArrowLeft</code>, <code>ArrowRight</code>, <code>ArrowUp</code>, <code>ArrowDown</code>, <code>Backspace</code>, <code>Delete</code>, <code>Escape</code>, or <code>a</code>–<code>z</code>. A Ctrl combination uses a <code>ctrl+</code> prefix, for example <code>ctrl+s</code>. The host consumes the key when a handler returns <code>true</code>.</p>
+      <p>A text field with focus swallows a plain key. Ctrl and Alt combinations are still delivered. <code>plainKeys: true</code> on that field, or <code>dom.setPlainKeys(id, true)</code>, also delivers the typed character.</p>
+      <pre><code>api.onReady(function() {
+  api.onKey(function(event) {
+    if (event.key === "ctrl+s") {
+      notes.save();
+      return true;
+    }
+    return false;
+  });
+});</code></pre>
+      <p><code>api.setInterval(handler, milliseconds)</code> repeats a call. <code>milliseconds</code> is an integer of 100 or more. Ids start at 1. <code>api.clearInterval(id)</code> ignores an unknown id. A handler that throws is reported as <code>JavaScript action failed:</code> followed by the message.</p>
+      <pre><code>var ticks = api.setInterval(function() {
+  dom.setStatus("Still open");
+}, 5000);</code></pre>
+      <p><code>api.messageBox(title, message)</code> shows a native message box with an OK button. On the web it is a modal popup. One argument is the message, titled "Message". <code>api.quit()</code> closes the window. <code>api.platform()</code> returns <code>linux</code>, <code>windows</code>, <code>android</code>, or <code>web</code>.</p>
+      <p><code>api.clipboard.write(text)</code> and <code>api.clipboard.read()</code> are built in on every host. Both return a thenable. <code>read</code> resolves to the clipboard text, or <code>""</code> when it is empty.</p>
+
+      <nav class="pager" aria-label="Lessons">
+        <a href="layout.html">Layout and controls</a>
+        <a href="capabilities.html">Capabilities</a>
+      </nav>
+    </main>
+  </div>
+</body>
+</html>

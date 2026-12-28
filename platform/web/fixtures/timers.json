@@ -1,0 +1,28 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        { "id": "pawn", "components": [{ "type": "sprite" }] }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "steps": [
+    { "op": "after", "seconds": 0.05, "source": "once()" },
+    { "op": "every", "seconds": 0.05, "source": "again()" },
+    { "op": "frame", "dt": 0.016 },
+    { "op": "frame", "dt": 0.016 },
+    { "op": "frame", "dt": 0.016 },
+    { "op": "frame", "dt": 0.016 },
+    { "op": "frame", "dt": 0.016 },
+    { "op": "frame", "dt": 0.016 },
+    { "op": "pause", "paused": true },
+    { "op": "frame", "dt": 0.016 }
+  ],
+  "expect": {
+    "calls": [
+      "after::0.016",
+      "every::0.016"
+    ]
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        {
+          "id": "parent",
+          "enabled": false,
+          "components": [
+            {
+              "type": "script",
+              "awake": { "function": "parent.awake()" },
+              "start": { "function": "parent.start()" },
+              "update": { "function": "parent.update()" }
+            },
+            { "type": "sprite", "color": "#112233" }
+          ],
+          "children": [
+            {
+              "id": "child",
+              "components": [
+                {
+                  "type": "script",
+                  "awake": { "function": "child.awake()" },
+                  "start": { "function": "child.start()" }
+                },
+                { "type": "sprite", "color": "#445566" }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "steps": [
+    { "op": "frame", "dt": 0.05 },
+    { "op": "set", "id": "parent", "fields": { "enabled": true } },
+    { "op": "frame", "dt": 0.05 }
+  ],
+  "expect": {
+    "calls": [
+      "awake:parent:0",
+      "awake:child:0",
+      "start:parent:0",
+      "start:child:0",
+      "update:parent:0.05"
+    ],
+    "nodes": [
+      { "id": "parent", "parent": "", "enabled": true, "active": true },
+      { "id": "child", "parent": "parent", "enabled": true, "active": true }
+    ],
+    "draws": [
+      [],
+      [
+        { "id": "parent", "kind": "sprite", "color": "#112233" },
+        { "id": "child", "kind": "sprite", "color": "#445566" }
+      ],
+      [
+        { "id": "parent", "kind": "sprite", "color": "#112233" },
+        { "id": "child", "kind": "sprite", "color": "#445566" }
+      ]
+    ],
+    "draw": [
+      { "id": "parent", "kind": "sprite", "color": "#112233" },
+      { "id": "child", "kind": "sprite", "color": "#445566" }
+    ]
+  }
+}

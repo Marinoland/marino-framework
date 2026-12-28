@@ -1,0 +1,38 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "camera": { "x": 9, "y": 8, "z": 7 },
+      "objects": [
+        {
+          "id": "hud",
+          "x": 3,
+          "y": 4,
+          "components": [
+            { "type": "sprite", "space": "screen", "width": 8, "height": 8 }
+          ]
+        },
+        {
+          "id": "pawn",
+          "x": 1,
+          "y": 2,
+          "z": 0,
+          "components": [
+            { "type": "sprite", "space": "world", "width": 1, "height": 1 }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "expect": {
+    "calls": [],
+    "nodes": [
+      { "id": "hud", "x": 3, "y": 4, "z": 0, "parent": "" },
+      { "id": "pawn", "x": 1, "y": 2, "z": 0, "parent": "" }
+    ],
+    "draw": [
+      { "id": "hud", "x": 3, "y": 4, "space": "screen" },
+      { "id": "pawn", "x": 1, "y": 2, "z": 0, "space": "world" }
+    ]
+  }
+}

@@ -2,7 +2,8 @@
 
 Marino Framework is a small cross-platform UI starter. The project file is `<project>.mfproj`.
 Interface files use `.ui`. Both are JSON, and each platform builds that interface
-with native controls.
+with native controls. HTML tutorials for applications and games are in
+`docs/tutorials/`.
 
 ## Shared UI
 
@@ -249,7 +250,9 @@ the control stays blank and `api.graphics` throws. A sprite is a colored
 rectangle, or a circle when `circle` is true. `image` is an optional path,
 relative to the project, of a JPEG, PNG, or GIF file listed in `resources`.
 The image fills the sprite rectangle and is multiplied by the sprite color.
-Omitting `image` keeps the flat color. The other material is one lit mesh.
+Omitting `image` keeps the flat color. An image may name a sprite with
+`path#spriteName`. The draw uses that sprite's UV window. A missing name throws
+`Sprite '<name>' was not found in '<path>'.` The other material is one lit mesh.
 A graphics control is one world. It can be the only control in the window, or
 one panel among the others. Each control has its own scene, clock, and pause.
 A graphics control can name a starting picture with `scene`. The path is
@@ -276,20 +279,81 @@ called `stage.camera`. A script names lifecycle actions with the same
 graphics control, and `event.time` and `event.dt` are seconds. The other event
 fields match a control action and are empty. At least one lifecycle action is
 required. Awake runs before `view` returns, parents before children. Start runs
-on the next frame, then update, then lateUpdate. `onDestroy` runs children
-first. A node created during update starts on the following frame. One bad
-script reports `JavaScript action failed:` and the others still run.
+on the first frame the node is active, then update, then lateUpdate.
+`onDestroy` runs children first. A node created during update starts on the
+following frame. One bad script reports `JavaScript action failed:` and the
+others still run.
 
 `stage.instantiate(description)` adds a part from a component path or an inline
 `components` array and returns its id. `id` may be omitted. `stage.remove(id)`
-removes that node and its children. `stage.node(id)` returns the local
-transform, `parent`, `children`, `components`, and the world pose as
+removes that node and its children. `stage.node(id)` returns the local transform, `parent`, `children`,
+`components`, `enabled`, `active`, `tag`, `layer`, and the world pose as
 `worldX`, `worldY`, `worldZ`, `worldRotation`, `worldRotationX`,
 `worldRotationY`, `worldRotationZ`, `worldScaleX`, `worldScaleY`, and
 `worldScaleZ`. `stage.get(id)` still returns the drawn sprite or mesh.
 `stage.set` accepts `parent`, `scaleX`, `scaleY`, and `scaleZ` as well as the
-drawn fields. A parent change keeps the local numbers. A node cannot parent
+drawn fields. A parent change keeps the local numbers. `stage.set(id, { parent, keepWorld: true })`
+writes a new local pose that keeps the previous world pose. `keepWorld` without
+`parent` throws `keepWorld requires parent.` A parent rotation the solve cannot
+undo throws `keepWorld cannot undo that parent rotation.` A node cannot parent
 itself or one of its descendants.
+
+A scene object and any component may set `enabled` to false. It defaults to
+true. A disabled node does not draw, and neither do its children. It skips
+`start`, `update`, and `lateUpdate`. Awake still runs when the node is created,
+and `onDestroy` still runs on remove. Start runs once, on the first frame the
+node is active. `stage.set(id, { enabled: false })` toggles the node.
+`stage.setComponentEnabled(id, index, enabled)` toggles the component at that
+place in `stage.node(id).components`. A disabled sprite or mesh is left out of
+the draw list, a disabled script skips its lifecycle, and a disabled camera is
+skipped. `active` is true when the node and every ancestor are enabled. An
+inactive node can still be read by id.
+
+A scene object may set `tag` to a string. It defaults to `""`. It may set
+`layer` to an integer from 0 through 31. It defaults to 0. `stage.set` changes
+either one, and `stage.node` returns both. A layer outside that range throws
+`layer must be an integer from 0 through 31.` The project file may set
+`application.layers` to an array of up to 32 names. A missing name is `Layer0`
+through `Layer31`. The runtime stores the layer number.
+
+`stage.addComponent(id, component)` appends a component and returns its
+index. A script added this way runs `awake` before the call returns, and
+`start` on the next frame. `stage.removeComponent(id, index)` runs `onDestroy`
+for a script at that index and drops the component. The node stays.
+`stage.components(id, type)` returns copies of the components of that type.
+Each copy has `index`, its place in `stage.node(id).components`. An unknown
+type throws `Unknown component type` and the quoted type. `stage.get` still
+returns the first sprite or mesh. One sprite or mesh draws as `id`. Several
+draw as `id#0`, `id#1`, and so on, counting only sprites and meshes.
+
+A sprite may set `sortingLayer` and `order`. Both are integers and default to
+0. Meshes draw first. Sprites draw after them: a lower `sortingLayer` draws
+first, then a lower `order`, then scene order. The project file may set
+`application.sortingLayers` to an array of `{ "id", "name" }`. The runtime
+stores `id`. Studio shows `name`.
+
+A script may set `fields` to an object. Each value is a finite number, a
+string, a boolean, or an array of those. `event.fields` on a script call is a
+copy. Changing the copy leaves the component as it was. `stage.field(id, index, name)`
+returns the live value. `stage.setField(id, index, name, value)` replaces it
+and does not write the scene file. A missing name throws `script has no field`
+and the quoted name.
+
+A script may set `onEnable`, `onDisable`, and `fixedUpdate`. `onEnable` runs
+after `awake` when the node is active, and again when the node or the script
+becomes active. `onDisable` runs when either becomes inactive, and before
+`onDestroy` when an active script is removed. `order` is a number, default 0.
+A lower `order` on the same node runs first. The same `order` keeps component
+order. `fixedUpdate` is recorded here and stepped by the fixed timestep. The
+default step is 0.02 seconds. `stage.setFixedStep(seconds)` sets it. The value
+must be greater than 0 and at most 0.1. Anything else throws
+`fixed step must be greater than 0 and at most 0.1.` Each frame adds the scaled,
+capped `dt` to an accumulator. Each slice runs `fixedUpdate` with `event.dt`
+equal to the step times the time scale, and `event.time` at the end of that
+slice. At most 4 slices run in one frame. Leftover time stays. Pause and a time
+scale of 0 add nothing. `stage.alpha()` returns the leftover divided by that
+slice. A long frame can leave it at 1 or more. The slices run after `start` and
+before `update`.
 
 A child is drawn in its parent's frame. Sprite parents rotate that offset
 clockwise, with y down. A mesh anywhere above the parent rotates it
@@ -301,10 +365,472 @@ and `onFrame` do not run, and the paused gap is not added to the next `dt`.
 or more. A scale of 0 still calls the scripts with `dt` 0. `stage.time()`
 returns the scaled seconds. One frame contributes at most 0.1 seconds.
 
+`stage.find(id)` returns that id, or `""` when the node is missing.
+`stage.findTag(tag)` and `stage.findLayer(layer)` return new arrays of ids in
+scene order. They include inactive nodes. `stage.broadcast(name, extra)` queues
+that call on every active script that has the action. `name` is `update`,
+`lateUpdate`, `fixedUpdate`, or `on` plus an ASCII letter and then letters or
+digits, such as `onHit`. `event.type` is that name. `extra` may set `text`,
+`value`, `checked`, `from`, `index`, and `place`. Another key throws
+`broadcast field '<key>' is not an event field.` An unknown name throws
+`Unknown broadcast '<name>'.` The calls count toward the 10000 call budget.
+Past the budget while queuing throws `Too many script calls.` and does not add
+that call. `update`, `lateUpdate`, and `fixedUpdate` still wait until the
+script has started. A custom `on` name runs on an enabled script of an active
+node even when start has not run. A disabled script is skipped. Order is scene
+order, then script `order`, then component index.
+
+`stage.after(seconds, source)` and `stage.every(seconds, source)` return an
+integer id starting at 1. `source` is the function body string. `seconds` is a
+finite number greater than 0. `stage.cancel(id)` drops that timer. An unknown
+id does nothing. The timer runs after lateUpdate and before `onFrame`.
+`event.type` is `after` or `every`, `event.dt` is the scaled capped frame
+`dt`, and `event.targetId` is `""`. Pause and a time scale of 0 do not advance
+timers. `every` schedules the next fire from the scheduled time. One frame
+fires a timer at most 4 times. `stage.load` cancels timers.
+
+`stage.load(path)` runs `onDestroy` for every node that is not `persist`,
+cancels timers, then places that scene the way `view` does. The graphics
+control's `scene` property stays as it was written. `stage.loadAdditive(path)`
+adds that scene's objects. An id that already exists throws
+`A graphics object with id '<id>' already exists.` A scene object may set
+`persist` to true. It survives `stage.load` and does not survive `stage.remove`.
+`stage.unload(path)` removes the nodes that entered with that load, children
+first, then their `onDestroy`. A persistent node from the base scene stays. A
+load that throws removes only the nodes it added. `stage.node` includes
+`scene`. An empty path throws `load requires a scene path.`,
+`loadAdditive requires a scene path.`, or `unload requires a scene path.`
+On the Linux player, `find`, `findTag`, `findLayer`, `broadcast`, `after`,
+`every`, `cancel`, `load`, `loadAdditive`, `unload`, `audio`, `mix`,
+`raycast2d`, `overlap2d`, `move2d`, `safeArea`, `tile`, `setTile`, `emit`,
+`timeline`, `path`, `navPath`, `navBlock`, `navClear`, `capture`, `apply`,
+`stats`, `pool`, `acquire`, `release`, `move3d`, `raycast3d`, `replicate`,
+`remote`, and `interest` throw
+`The Linux stage keeps one drawable per id.`
+
 `stage.get(id)` returns the placed part, including `kind`, world position,
 size, rotation, `circle`, `color`, and `image`. Pointer behavior stays in the
 script. A component type the host does not know throws `Unknown component type`
 and the quoted type.
+
+Studio play, on the web build, runs the open scene in a same-origin sandbox
+iframe. The realm's `api` has graphics, sound, input, and file storage, plus
+accelerometer and http when the project lists them. It has no `workspace`.
+Stop drops that realm and reloads the editor world from the document. An
+unsaved edit made before play stays in the document. A player build outside
+Studio still reports a script error on the status line. In Studio the console
+row is `<id>: <message>` and the hierarchy selects that node when it exists.
+
+Beside a source file, `<file>.import.json` names the importer. `source` is a
+path relative to that file. The importers are `texture`, `atlas`, `audio`,
+`font`, and `mesh`. The build writes `imported/` and `imported/index.json`.
+Authors do not edit `imported/`. A missing source throws
+`Import source '<path>' was not found.`
+
+A texture import may set `filter` to `linear` or `nearest` (default `linear`),
+`wrap` to `clamp` or `repeat` (default `clamp`), `pixelsPerUnit` (default 1),
+and `sprites`. Each sprite is `{ name, x, y, width, height, pivotX, pivotY }`
+in pixels from the top left. The pivot defaults to 0.5, 0.5. An image with no
+import file stays linear and clamp.
+
+An atlas import sets `textures` to an array of texture imports or images,
+relative to the import file. `maxSize` is an integer power of two from 256 to
+4096 and defaults to 2048. `padding` is an integer from 0 through 8 and
+defaults to 1. The cooker packs the pictures onto one PNG. A picture that does
+not fit throws `Atlas '<path>' does not fit in <size>.` A sprite image of
+`atlas.png#hero` uses that table.
+
+An audio import cooks a PCM WAV into 16-bit frames. `api.sound.play` of a
+`.wav` still uses the one voice and still interrupts it. Workspace text reads
+and writes stay at 8 MB. Binary reads, writes, and imports allow 64 MB. A
+larger text file throws `File is larger than 8 MB.` A larger binary file throws
+`File is larger than 64 MB.`
+
+A font import cooks a `.ttf` or `.otf` into a PNG and JSON with `size`,
+`lineHeight`, and `glyphs`. `size` is a positive integer in pixels and defaults
+to 32. `characters` is a string and defaults to the printable ASCII from space
+through `~`. Each glyph records `u0`, `v0`, `u1`, `v1`, `width`, `height`,
+`advance`, `offsetX`, and `offsetY`. A missing glyph is omitted. A glyph with
+no ink, such as space, stays in the JSON with UV `0, 0, 0, 0`. `size` must be
+a positive integer. `characters` must be a string. The source must be a TTF or
+OTF, or the cooker throws `Font '<path>' must be a TTF or OTF.` A source that
+cannot be read throws `Font '<path>' could not be read.`
+
+A mesh import cooks a static glTF 2.0 file and its external `.bin`. The cooker
+reads `POSITION`, `NORMAL`, and `TEXCOORD_0`. Skins, animations, morphs, and
+extensions throw `Mesh import supports static glTF meshes.` The cooked file is
+little-endian `MMSH` version 1: vertex count, index count, flags, then
+`float32` positions, normals when flag bit 0 is set, then `u, v`, then
+`uint16` indices. A mesh over 65535 vertices throws
+`Mesh '<path>' exceeds 65535 vertices.` Axes are stored as authored. A sibling
+JSON records `{ min, max }` bounds and the albedo path when the first material
+has a base-color texture. A bad magic or version throws
+`Mesh '<path>' is not a Marino mesh.`
+
+`api.input.down(code)`, `pressed(code)`, and `released(code)` read the keys and
+mouse buttons for this frame. `pressed` is true on the frame the control went
+down. `released` is true on the frame it went up. The names are the ones
+`api.onKey` already delivers, plus `Space`, `Enter`, `Tab`, `Shift`, `Control`,
+and `Alt`. Mouse buttons are `MouseLeft`, `MouseRight`, `MouseMiddle`,
+`MouseBack`, and `MouseForward`. `api.input.pointer(index)` returns
+`{ x, y, down }` in graphics-control pixels. Index 0 is the mouse or the first
+touch. `api.input.wheel()` returns the frame's wheel delta in pixels, with y
+positive away from the user. `api.onKey` and `stage.onPointer` keep working. A
+text field with focus still swallows plain keys before the snapshot sees them,
+unless `dom.setPlainKeys` or `dom.setViKeys` is on.
+
+The project file may set `input` to an `.input.json` path. That file lists
+`maps`. Each map has `name` and `actions`. An action has `name`, `kind`
+(`button` or `axis2`), and `bindings`. A button binding has `code`. An axis
+binding has `negativeX`, `positiveX`, `negativeY`, and `positiveY`.
+`api.input.action(name)` returns `{ value }` for a button and `{ x, y }` for an
+axis. Two button bindings take the max. Two axis bindings add and then clamp
+to -1 through 1. `pressed(name)` and `released(name)` follow the button's
+edges. `api.input.map(name)` enables that map and disables the others. The
+first map starts enabled. A missing action throws `Unknown action '<name>'.`
+A binding may set `global` to true to read the key while a text field has
+focus.
+
+A sprite may set `frame` to a named rectangle from its texture or atlas. Empty
+keeps that image's own window, including `path#name`. `stage.set(id, { frame: "run-2" })`
+changes it. An unknown frame throws `Sprite '<name>' was not found in '<path>'.`
+`space` is `screen` or `world` and defaults to `screen`. A screen sprite ignores
+the camera. A world sprite is a camera-facing quad at the node's world
+`x, y, z`, using `rotationZ` and `width` and `height` as world size. Y is up,
+the same axis as meshes. `flipX` and `flipY` swap the UV window and leave the
+scale alone. `slice` is `{ left, right, top, bottom }` in texture pixels. When
+it is set, the sprite draws nine quads with the same node id and `part` 0
+through 8. Corner borders stay constant in pixels on a screen sprite and in
+world units on a world sprite, and they shrink when they would leave no center.
+`tile` repeats the UV across the rectangle. `tile` and `slice` together throw
+`sprite does not support tile and slice together.` A slice without a texture
+size throws `sprite slice needs a texture size.` The web draw list records the
+frame UV, the flip, the nine parts, tile repeat, and the world pose. Linux,
+Windows, and Android players sample UV from `image#name` and draw one quad per
+sprite node.
+
+A sprite may set `lit` to true. A lit world sprite multiplies its color by up
+to four point or spot lights, using the sprite's world position and that
+light's attenuation. A point light on the sprite with intensity 1 leaves the
+tint unchanged. At distance `range` the tint is half. Directional lights add
+color times intensity and do not count toward the four. Screen sprites ignore
+`lit`. Omitted `lit` stays unlit. Linux, Windows, and Android still draw the
+unlit sprite.
+
+A camera may set `projection` to `perspective` or `orthographic`. It defaults
+to `perspective`. Orthographic `size` is the vertical half-extent in world
+units and defaults to 5. The width follows the control's aspect.
+
+`api.input.gamepad()` returns `{ connected, name }`. With no device, that is
+`{ connected: false, name: "" }`. Button codes are `PadA`, `PadB`, `PadX`,
+`PadY`, `PadLeft`, `PadRight`, `PadUp`, `PadDown`, `PadStart`, `PadBack`,
+`PadLeftShoulder`, and `PadRightShoulder`. Axis codes are `PadLeftX`,
+`PadLeftY`, `PadRightX`, `PadRightY`, `PadLeftTrigger`, and `PadRightTrigger`.
+Sticks run from -1 to 1 with Y positive up. Triggers run from 0 to 1. A stick
+reading inside 0.15 is 0. Action bindings may use these codes. Web uses the
+Gamepad API, Windows uses XInput, Linux reads `/dev/input/js*` when that
+character device can be opened, and Android uses joystick motion and key
+events.
+
+A `stick` component draws a disc and a knob. `action` names an axis2 action.
+`radius` defaults to 64. `space` defaults to `screen`. `base` defaults to
+`#ffffff` and `knob` to `#222222`. Dragging inside the disc sets that action
+from -1 to 1, with Y positive up. Releasing clears the drive. A `touchButton`
+holds a button action while the pointer is down inside its disc. `radius`
+defaults to 48. The pointer id a control tracks does not reach
+`stage.onPointer`. Other pointer ids do. A captured stick supplies the action.
+While the stick is idle, the action map supplies it. A name that is absent
+from the map still returns the stick value, or `{ x: 0, y: 0 }` for an axis
+and `{ value: 0 }` for a button when nothing is driving it. A world-space
+stick draws and does not hit-test.
+
+An axis binding may set `sensor` to `accelerometer` and `axis` to `x`, `y`, or
+`z`. The reading is divided by 9.81 and clamped to -1 through 1. `x` and `z`
+add to the action's x. `y` adds to the action's y. `available: false`, or a
+host with no accelerometer, contributes 0. Any other sensor throws
+`a sensor binding must be accelerometer.` Any other axis throws
+`a sensor axis must be x, y, or z.`
+
+A `.clip.json` file has `length` and `tracks`. A track has `path` and `keys`.
+`path` is a pose field or `componentIndex.field`, such as `0.frame` or
+`1.fields.speed`. Keys are sorted by `time`. Numbers lerp. Booleans and strings
+hold the left key until the next key's time. Colors lerp per channel. `length`
+must be greater than 0. A key outside 0 through `length` throws
+`a clip key is outside 0 through the length.` Sampling runs after `update` and
+before `lateUpdate`. A frame contributes at most 0.1 seconds before that sample.
+
+A track path `bone:<name>.rotationX`, `rotationY`, `rotationZ`, `x`, `y`, or
+`z` writes that bone's local pose. Scale uses `scaleX`, `scaleY`, and
+`scaleZ`. The name is a node id. The skin palette runs after that sample.
+
+An `animator` component lists `clips`, `states`, `default`, `transitions`, and
+`parameters`. A state has `name`, `clip`, `speed`, and `loop` (default true).
+`speed` may be negative. A transition has `from`, `to`, `parameter`, `op`, and
+`duration`. `op` is `true`, `false`, `greater`, or `less`. One state plays at a
+time, and `duration` is stored on the transition. `stage.setParameter(id, index, name, value)`
+writes a number or a boolean. `stage.setTrigger(id, index, name)` sets a
+trigger. The animator clears that trigger after a transition fires.
+`stage.animator(id)` returns `{ state, time }` for the first animator. On the
+Linux player, `setParameter`, `setTrigger`, and `animator` throw
+`The Linux stage keeps one drawable per id.`
+
+A clip may include `events`. Each event has `time` and `function`. The function
+runs once when playback crosses that time, with `event.type` `clip`,
+`event.targetId` the node, and `event.value` the event time. A loop fires an
+event at time 0 on the frame that wraps. A negative speed fires when playback
+crosses that time backward. Events count toward the script call budget.
+
+An animator state may set `blend` instead of `clip`. `blend` names a number
+parameter and clips with `at` thresholds. Thresholds are sorted and unique.
+Number writes lerp between the surrounding clips. Strings and booleans stay
+with the clip on the left. A state that sets both throws
+`a state cannot set clip and blend together.`
+
+`api.sound.play` still uses one legacy voice and still interrupts it.
+`api.sound.stop()` stops that voice. Component `audio` voices are separate.
+`playOnAwake` starts the clip after awake when the node is active.
+`stage.audio(id, "play" | "stop")` starts or stops that node. `volume` and
+`spatial` are 0 through 1. `pitch` is greater than 0. `group` is `master`,
+`music`, or `sfx`. `stage.mix(group, volume)` sets one of those groups.
+Heard volume is the voice, its group, and master. The legacy voice uses
+master only. An unknown group throws `Unknown mix group '<name>'.`
+`spatial` of 1 at distance 10 with `reference` 5 has gain 0.5. The listener
+is the first active `listener` component, or the camera when none exists.
+
+A `body2d` is `static`, `kinematic`, or `dynamic`. It needs a `box2d` or a
+`circle2d`, or load throws `body2d '<id>' requires a box2d or circle2d.`
+Dynamic bodies use gravity `{ x: 0, y: 980 }` unless the world sets another
+value. `material2d` friction defaults to 0.2 and bounce to 0.
+`stage.raycast2d` and `stage.overlap2d` read the current pose and do not
+create contacts. `character2d` moves with `stage.move2d`. Overlap messages
+are `onCollisionEnter`, `onCollisionExit`, `onTriggerEnter`, and
+`onTriggerExit`. A trigger does not resolve. These solvers run in the web
+world. Linux, Windows, and Android players do not step them yet.
+
+`body3d` uses the same `static`, `kinematic`, and `dynamic` motions. It needs
+a `box3d`, `sphere3d`, `capsule3d`, `mesh3d`, or `terrain`, or that body is
+skipped. Gravity for those bodies is `{ x: 0, y: -9.81, z: 0 }`.
+`stage.setGravity` stays the 2D vector. A node with both `body2d` and
+`body3d` throws `Node '<id>' has both body2d and body3d.` `material3d`
+friction and bounce match `material2d`. `mesh3d` references a cooked mesh and
+requires a static body. A dynamic `mesh3d` throws
+`mesh3d requires a static body.` `stage.raycast3d(origin, direction)` returns
+the closest hit `{ id, x, y, z, nx, ny, nz, distance }` or null.
+`character3d` defaults are radius 0.4, height 2, step 0.4, slope 50, and
+`gravity` false. `stage.move3d` slides the capsule and returns `{ grounded }`.
+`gravity` true adds the 3D gravity each fixed step. The capsule does not
+rotate the node and pushes no dynamic body. These 3D solvers run in the web
+world. Linux, Windows, and Android players do not step them yet. On Linux,
+`move3d` and `raycast3d` throw the flat-stage sentence.
+
+An `ik2` component names `upper`, `lower`, and `end` node ids, and a `target`
+id or `{ x, y, z }`. After animation, the solver writes local positions so
+`end` reaches an in-reach target. Outside reach the arm points at the target
+and stays straight. The bend prefers the current elbow direction.
+
+A `canvas` lays out child sprites from `rect` anchors. Equal anchors use
+`width` and `height`. Differing anchors inset by `left`, `right`, `top`, and
+`bottom`. Overlay and camera canvases point y down. A world canvas points y
+up and ignores `safe`. `canvas.safe` insets overlay and camera canvases by
+`stage.safeArea()`. Desktop hosts return zeros. A `button` `click` runs on
+pointer down. The front widget wins. `blocks` defaults to true and consumes
+that pointer.
+
+A `text` component draws glyphs from a cooked font. `font` is that file's
+path. An empty path draws nothing. `size` is in pixels. Omitted `size` uses
+the font's cooked size. `align` is `left`, `center`, or `right`. `space` is
+`screen` or `world`. Omitted `anchorX` and `anchorY` follow the align.
+`stage.set(id, { text })` writes the string. A value that is not a string
+throws `text must be a string.` The web draw list records one sprite per
+glyph. Linux, Windows, and Android still draw one quad per sprite node.
+
+A camera component adds `near`, `far`, `rect`, `clear`, `mask`, and `depth`.
+`near` must be greater than 0 and less than `far`. Cameras draw in increasing
+`depth`. A camera skips a node whose layer bit is off in `mask`. When a
+camera component exists, `stage.camera` updates that first camera. An
+orthographic `size` of 5 at aspect 2 is 20 units wide.
+
+`shape` is `box`, `sphere`, `plane`, `quad`, `capsule`, or `cylinder`.
+Anything else throws
+`shape must be box, sphere, plane, quad, capsule, or cylinder.`
+`plane` faces +Y. A `mesh` path draws a cooked mesh and ignores `shape`.
+Scale still applies. A `.material.json` file sets `shader` to `lit` or
+`unlit`, plus `color`, `albedo`, and `cutoff`. An unknown shader throws
+`shader must be lit or unlit.` A mesh with no material keeps the lit
+color-only look.
+
+A `lod` component lists `levels` of `{ mesh, distance }`, sorted by increasing
+distance. The draw uses the first level whose distance is greater than the
+camera distance. The last level draws past the last distance. The web draw
+list records that mesh. The players still draw the node's own mesh.
+
+A `skin` component names a cooked mesh, a material, and `bones` as node ids.
+The cooker writes bone names, inverse bind matrices, and four joint weights
+that sum to 1. More than 64 bones throws `Skin '<path>' exceeds 64 bones.`
+A glTF morph or an extension still throws
+`Mesh import supports static glTF meshes.` The web palette test moves a
+weighted vertex. The players still draw the unskinned mesh.
+
+A `light` is `directional`, `point`, or `spot`. Intensity defaults to 1,
+range to 10, and spot `angle` to 30. A scene with no light keeps
+`normalize(0.4, 0.8, 0.5)`. Point attenuation at `distance == range` is 0.5.
+Extra lights past 4 are dropped and one log says `Light limit is 4.`
+`light.shadow` asks for one 1024 depth pass before the color pass.
+`application.quality.shadows` defaults to true. False skips that pass. A
+non-boolean throws. The web pass planner records the passes. The players
+still draw with the historical light.
+
+Scene `fog` is `{ color, mode, start, end }` or `mode` `exp` with `density`.
+Linear fog at the midpoint of `start` and `end` is 0.5. Omitted fog leaves
+meshes unchanged. Scene `sky` is `#RRGGBB` or six face paths. The graphics
+control background remains the fallback when `sky` is omitted.
+
+Consecutive sprites that share an image, filter, wrap, and shader batch.
+A sliced sprite stays in its own run. Batching does not change draw order.
+A `parallax` component adds the camera delta times `(1 - factor)` after
+animation. Factor 1 stays with the world. The first frame adds nothing.
+
+A material `blend` of `alpha` draws after opaque meshes, farther ones first,
+with depth write off and depth test on. `cutoff` stays in the opaque pass.
+The web draw list records that order. Linux, Windows, and Android draw each
+mesh in node order. Opaque unskinned meshes that share a mesh and a material
+group into one instanced call. A different mesh, material, or an alpha blend
+starts another group. Ten identical boxes are one call on the web. The
+players submit one draw per node.
+
+A `.tileset.json` file lists frames and which ids are solid. A `tilemap`
+stores `cell`, `columns`, `rows`, and row-major `data`. Empty cells are 0.
+Each filled cell draws a sprite at `column * cell`, `row * cell`.
+`stage.tile` and `stage.setTile` read and write a cell. A coordinate outside
+the map throws `Tile coordinate is outside the map.` A `tilemap` with
+`collision` true adds static boxes for solid tile ids. Those boxes are merged
+along a row.
+
+A `particles` component emits sprites in the fixed step. `max` is an integer
+from 1 through 1024. `stage.emit(id, count)` spawns that many immediately.
+Past `max`, the oldest dies. A particle with speed 0 stays on the node.
+`spread` fans the spawn angle across the cone in a fixed pattern. A `trail`
+records the node's world position each frame, up to `length` points, and
+drops a point older than `time`. A `line` needs at least two local points.
+Fewer throws `line needs at least two points.` Both draw as `ribbon` records
+that store the points.
+
+A `.timeline.json` document lists tracks with a `time`. A `timeline`
+component plays `source` when `playOnAwake` is true. Crossing a track time
+enters that animator state, plays a sound, or loads a scene. A missing
+handler logs `Timeline track '<kind>' is unavailable.`
+`stage.timeline(id, "play" | "pause" | "stop")` controls the clock. `stop`
+sets the clock to 0.
+
+`distance2d` holds two bodies between `min` and `max`. `hinge2d` pins
+`anchorX` and `anchorY` on the first body. `lower` and `upper` are optional
+degree limits. A missing other node throws
+`Joint '<id>' is missing '<other>'.` Joints, tile boxes, particles, trails,
+and timelines step in the web world. Linux, Windows, and Android leave those
+poses at the authored values. Linux also leaves the other component types in
+`graphics-components.json` unread when they are not a sprite, mesh, camera,
+script, stick, touch button, or animator. The rest of the scene still loads.
+A type outside that list throws `Unknown component type` and the quoted type.
+
+`stage.path` runs A* on a tilemap. Cardinal steps cost 1. A diagonal costs
+1.414 when both adjacent cardinals are open. Solid tiles block. The result
+includes the start and the goal, or null. The search stops after
+`columns * rows` expansions.
+
+A mesh import may set `nav` to `{ walkable, cell, height, radius, slope, step }`.
+`walkable` true writes `imported/<path>.nav` as polygons of indices,
+neighbors, and a center. `stage.navPath` returns a polyline of those centers.
+A point farther than `2 * cell` from the mesh returns null. `stage.navBlock`
+and `stage.navClear` change later queries. The web baker answers the query. Linux rejects `navPath`, `navBlock`, and
+`navClear`. Windows and Android keep the call off this build.
+
+`stage.capture()` returns JSON for living nodes: pose and component fields.
+Mesh buffers, particle state, and timer ids are omitted. `stage.apply(json)`
+writes those onto matching ids. An unknown id is skipped. A bad script field
+throws and changes nothing. The game stores the string with `api.file`.
+
+`stage.stats()` returns `frameMs`, `scriptMs`, `fixedSteps`, `nodes`,
+`drawCalls`, and `batches` for the previous frame. `batches` is the grouped
+sprite count. Studio play writes `frame <ms> ms  batches <n>` on the scene
+toolbar once a second.
+
+`api.log(message)` writes one line. Newlines become spaces. In Studio play
+the line is a console row. A player writes it to the platform log. Studio
+setting `pauseOnError` defaults to false. When it is true, a thrown update
+pauses play.
+
+An `.mfproj` may set `player` to `{ scene, width, height, quality }`.
+`quality` is `{ shadows, msaa, grade }`. `width` and `height` are positive
+integers. A graphics control with its own `scene` uses that path. When the
+control scene is empty, `player.scene` is the startup scene. Studio's Player
+page edits these fields. The web helper chooses that path. Native controls
+read the control's `scene` property.
+
+`player.scenes` is an array of scene paths. When it is present, the build
+embeds those scenes and the assets they reach, and `player.scene` must be in
+the list. When it is absent, every `.scene` is embedded. In a player,
+`stage.load` of a path outside the list throws
+`Scene '<path>' is not in the build.` Studio play can load any scene in the
+project. An empty path still throws `load requires a scene path.`
+
+`quality.msaa` is 1, 2, or 4. Anything else throws `msaa must be 1, 2, or 4.`
+The default is 1. WebGL2, D3D11, and GLES request that count. If the device
+refuses, the renderer uses 1 and logs `MSAA <n> is unavailable.`
+
+`quality.grade` true enables a color matrix. `player.grade` is
+`{ contrast, brightness, saturate }`. Contrast and saturate are positive.
+Brightness is -1 through 1. Contrast 1, brightness 0, and saturate 1 leave a
+color unchanged. Brightness 1 pushes a mid-gray channel to 1. The web math
+covers that matrix. The full-control pass is not running on a device.
+
+A `follow` component moves its node toward `target` after lateUpdate.
+`smooth` defaults to 0.15 seconds. `deadX`, `deadY`, and `deadZ` default to
+0. A missing target leaves the node where it is. After 0.15 seconds of 0.05
+second frames, a 10 unit jump moves the camera between 4 and 8 units.
+
+`stage.pool(path, count)` builds inactive copies of a prefab. `count` is an
+integer from 1 through 200. `stage.acquire` turns one on at a root position
+and runs `onEnable`. `stage.release` turns it off and runs `onDisable`. A
+later acquire returns that same id. Past `count * 2` copies, acquire throws
+`Pool '<id>' is exhausted.` `stage.load` clears pools.
+
+When the project lists `net`, the host exposes `api.net`. `host(port)` listens
+and `join(url)` connects. The URL is `ws://host:port`. `send(jsonString)`
+writes one JSON text frame. A non-string throws
+`Net message must be a string.` A message over 64 KB throws
+`Net message exceeds 64 KB.` `onMessage` receives the string. `onClose` runs
+when the socket closes. The size check is in place on web, Linux, Windows,
+and Android. This build does not open a live socket.
+
+`stage.replicate(path)` marks a prefab. `acquire` or `instantiate` on the host
+sends `{ kind: "spawn", id, path, x, y, z }`. Each fixed step the host sends
+`{ kind: "state", nodes }` for replicated nodes whose pose or fields changed.
+Peers apply that state and do not simulate physics on a replicated dynamic
+body. `stage.release` or `remove` on the host sends `{ kind: "remove", id }`.
+`stage.remote(id, name, value)` sends `{ kind: "call", id, name, value }`.
+`value` is a number, string, boolean, or null. The host accepts a call from
+the owner of that node. Other callers are dropped. The host may call any
+replicated node. `stage.interest(id, radius)` sets a sphere. Peers whose owned
+node is outside it do not receive state for that id. Spawn and remove still go
+to every peer. Radius 0 means everyone. On Linux those calls throw the
+flat-stage sentence.
+
+A heightmap import reads a PNG. `size` is the world width, `height` is the
+world height of a white pixel, and `columns` is an integer from 2 through
+256. The cooker writes a mesh and a `.mesh3d` sidecar for a static collider.
+Heights use linear filtering. A `terrain` component references that cooked
+mesh and is a static body. Painting heights in Studio is separate.
+
+Opening a texture import shows a Grid button. A 64 by 64 image sliced into
+32 by 32 cells writes four sprites in one history action. A tile stroke
+writes each painted index in one history action. Erase writes 0. Several
+selected nodes move by the same world delta in one history action.
+
+A prefab instance may list `removed` child ids. The web loader skips those
+children. Apply copies an overridden field onto the prefab and clears it on
+the instance. Linux, Windows, and Android loaders place every prefab child.
+
+Scenes, sprites, meshes, cameras, and scripts are the game surface, and `framework/game_engine.md` is the plan for the rest of that surface.
 
 Scripts also have global `dom` and `api` objects. `dom` is access to UI
 elements: `getText`/`setText`, `getValue`/`setValue`, `getChecked`/`setChecked`,
@@ -330,7 +856,7 @@ states, call `dom.suspendLayout()`, make the `setVisible` calls, and always call
 are applied when the outermost suspension is resumed.
 `dom.setBackground(id, color)` and `dom.setForeground(id, color)` change a rendered control's colors. `color` is `#RRGGBB`, or `""` to restore the color applied when the control was drawn. Any other value throws. `dom.setImage(id, data)` sets the picture on an `image` control. `data` is base64 or a `data:` URL of a JPEG, PNG, or GIF, and `""` clears it. Any other value throws `image must be a JPEG, PNG, or GIF file.` A control that is not an image throws. `dom.setIcon(id, name)` changes the icon of a button or a group. `name` is a button icon name. An empty name clears a group's icon.
 `api` is the host object for native code. `api.platform()` returns `linux`, `windows`,
-`android`, or `web`. `api.onKey(handler)` receives keyboard events as `{ type: "key", key }` after the window is up. `key` is `0`–`9` (the number pad uses the same names), `ArrowLeft`, `ArrowRight`, `ArrowUp`, `ArrowDown`, `Backspace`, `Delete`, `Escape`, or `a`–`z`. A Ctrl combination uses that same name with a `ctrl+` prefix, or `ctrl+shift+` when Shift is also held, for example `ctrl+s`. Ctrl and Alt combinations are delivered even while a text field, text area, or combo box has focus. An Alt combination uses an `alt+` prefix, or `alt+shift+` when Shift is also held, for example `alt+ArrowLeft`. Other keys are not delivered while one of those controls has focus, unless a script has called `dom.setViKeys(true)`, or `dom.setPlainKeys(id, true)` for the focused text field or text area. Then a plain key with no Ctrl, Alt, or Super is delivered too, as the typed character (`j`, `J`, `$`) or as `Enter` or `Tab`. The editor still receives that key when every handler returns false. Super is ignored, and so is Alt together with Ctrl. The host consumes a key only when a handler returns `true`. A mouse back button is delivered as `MouseBack` and a mouse forward button as `MouseForward`, including while a text field has focus. When the entry lists `sound`, `api.sound.play(name)` plays a short synthesized sound. The names are `tap`, `place`, `conflict`, `clear`, `solved`, `new`, and `denied`. A name that ends in `.wav` plays that embedded WAV from `resources` instead. An unknown name throws. A missing clip throws the embedded-resource error. If the device cannot play audio, the call stays silent.
+`android`, or `web`. `api.onKey(handler)` receives keyboard events as `{ type: "key", key }` after the window is up. `key` is `0`–`9` (the number pad uses the same names), `ArrowLeft`, `ArrowRight`, `ArrowUp`, `ArrowDown`, `Backspace`, `Delete`, `Escape`, or `a`–`z`. A Ctrl combination uses that same name with a `ctrl+` prefix, or `ctrl+shift+` when Shift is also held, for example `ctrl+s`. Ctrl and Alt combinations are delivered even while a text field, text area, or combo box has focus. An Alt combination uses an `alt+` prefix, or `alt+shift+` when Shift is also held, for example `alt+ArrowLeft`. Other keys are not delivered while one of those controls has focus, unless a script has called `dom.setViKeys(true)`, or `dom.setPlainKeys(id, true)` for the focused text field or text area. Then a plain key with no Ctrl, Alt, or Super is delivered too, as the typed character (`j`, `J`, `$`) or as `Enter` or `Tab`. The editor still receives that key when every handler returns false. Super is ignored, and so is Alt together with Ctrl. The host consumes a key only when a handler returns `true`. A mouse back button is delivered as `MouseBack` and a mouse forward button as `MouseForward`, including while a text field has focus. When the entry lists `sound`, `api.sound.play(name)` plays a short synthesized sound. The names are `tap`, `place`, `conflict`, `clear`, `solved`, `new`, and `denied`. A name that ends in `.wav` plays that embedded WAV from `resources` instead. An unknown name throws. A missing clip throws the embedded-resource error. If the device cannot play audio, the call stays silent. `api.sound.stop()` stops that legacy voice and leaves an `audio` component voice running.
 `api.clipboard.write(text)` and `api.clipboard.read()` are built in on every host, not a component. Both return a thenable. `write` requires a string, and an empty string is allowed. `read` resolves to the clipboard text, or `""` when it is empty. A host that cannot use the clipboard rejects with `clipboard.write is unavailable.` or `clipboard.read is unavailable.`
 `api.setInterval(handler, milliseconds)` and `api.clearInterval(id)` are built in. The native script engines do not provide a timer of their own, so a repeating action calls these instead of `setInterval` on the global object. `milliseconds` is an integer of 100 or more. Ids start at 1. `clearInterval` ignores an unknown id, and clearing the same id twice does nothing. A handler that throws is reported as `JavaScript action failed:` followed by the message.
 When the entry lists `accelerometer`, Android and web install

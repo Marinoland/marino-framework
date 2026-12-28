@@ -360,6 +360,8 @@ action_build() {
 
   cd "$root_dir"
 
+  python3 "$root_dir/tools/cook_assets.py" --project-dir "$project_dir"
+
   case "$platform" in
     linux)
       if [[ "$release" -eq 1 ]]; then
@@ -413,6 +415,8 @@ action_build() {
         [[ -f "$file" && "$name" != "server.js" ]] || continue
         cp "$file" "$web_dir/"
       done
+      cp graphics-components.json "$web_dir/graphics-components.json"
+      sed -i 's|../../graphics-components.json|./graphics-components.json|g' "$web_dir/world-model.js"
       python3 tools/capabilities.py \
         --project-dir "$project_dir" \
         --web-dir "${web_dir}"

@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Capabilities — Marino Framework</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header">
+    <p class="mark"><a href="index.html">Marino Framework</a></p>
+    <p class="series">Tutorials</p>
+  </header>
+  <div class="layout">
+    <nav class="contents" aria-label="Lessons">
+      <p>Lessons</p>
+      <ol>
+        <li><a href="index.html">Start</a></li>
+        <li><a href="first-application.html">A first application</a></li>
+        <li><a href="layout.html">Layout and controls</a></li>
+        <li><a href="scripts.html">Scripts and events</a></li>
+        <li><a href="capabilities.html" aria-current="page">Capabilities</a></li>
+        <li><a href="graphics.html">A graphics scene</a></li>
+        <li><a href="game-2d.html">A 2D game</a></li>
+        <li><a href="game-3d.html">A 3D room</a></li>
+        <li><a href="where-it-runs.html">Where it runs</a></li>
+      </ol>
+    </nav>
+    <main>
+      <h1>Capabilities</h1>
+      <p class="lede">The entry file decides which native components are compiled. A name that is left out is not linked, and the script does not see that object.</p>
+
+      <h2>List them on the entry file</h2>
+      <p><code>components</code> belongs on the <code>.mfproj</code> file only. An included <code>.ui</code> file cannot list it. Omitting the array builds none of these components. Clipboard, timers, <code>messageBox</code>, and <code>quit</code> are part of <code>api</code> on every host and are not in this list.</p>
+      <pre><code>"components": ["sound", "file", "http"]</code></pre>
+      <table>
+        <thead>
+          <tr><th>Name</th><th>Installed object</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>sound</code></td><td><code>api.sound</code></td></tr>
+          <tr><td><code>file</code></td><td><code>api.file</code></td></tr>
+          <tr><td><code>http</code></td><td><code>api.http</code></td></tr>
+          <tr><td><code>crypto</code></td><td><code>api.crypto</code>, also <code>api.encrypt</code> and <code>api.decrypt</code></td></tr>
+          <tr><td><code>oauth</code></td><td>Google sign-in</td></tr>
+          <tr><td><code>graphics</code></td><td><code>api.graphics</code> and the graphics control</td></tr>
+          <tr><td><code>workspace</code></td><td><code>api.workspace</code>, for tools that edit projects</td></tr>
+          <tr><td><code>accelerometer</code></td><td><code>api.accelerometer</code> on Android and the web</td></tr>
+          <tr><td><code>ads</code></td><td><code>api.ads</code> on Android and the web</td></tr>
+          <tr><td><code>net</code></td><td><code>api.net</code></td></tr>
+        </tbody>
+      </table>
+      <p>Linux and Windows accept <code>accelerometer</code> and <code>ads</code> and leave those objects unset. Check <code>api.platform()</code>, and check that the object exists, before calling them.</p>
+
+      <h2>Sound</h2>
+      <p><code>api.sound.play(name)</code> plays a short synthesized sound. The names are <code>tap</code>, <code>place</code>, <code>conflict</code>, <code>clear</code>, <code>solved</code>, <code>new</code>, and <code>denied</code>. A name that ends in <code>.wav</code> plays that embedded WAV. An unknown name throws. If the device cannot play audio, the call stays silent. <code>api.sound.stop()</code> stops that voice.</p>
+      <p>This voice is one voice, and a new <code>play</code> interrupts it. A scene <code>audio</code> component, described with graphics, uses a separate voice.</p>
+      <pre><code>api.sound.play("tap");</code></pre>
+
+      <h2>Files</h2>
+      <p><code>api.file.open(options)</code>, <code>api.file.save(options)</code>, and <code>api.file.saveAs(options)</code> show a native picker. Each returns a thenable. <code>open</code> resolves to <code>{ ok, canceled, name, content, path, handle }</code>. The save calls resolve to <code>{ ok, canceled, name, path, handle }</code>. On the web the picker uses the File System Access API, and falls back to upload and download elements.</p>
+      <p><code>api.file.storage</code> is sandboxed storage with no dialog: <code>read</code>, <code>write</code>, <code>delete</code>, <code>exists</code>, and <code>list</code>. The same methods are also on <code>api.file</code>. Native storage is application data. The web uses the origin private file system, with localStorage as a fallback.</p>
+      <pre><code>api.file.storage.write("notes/today.txt", "Hello").then(function() {
+  return api.file.storage.read("notes/today.txt");
+}).then(function(text) {
+  dom.setValue("body", text);
+});</code></pre>
+      <p><code>resources</code> on the entry file embeds JPEG, PNG, GIF, and WAV paths. A file that is not listed there, and is not <code>splash.image</code>, is left out of that embed. Scene files and the assets a graphics build reaches are embedded with the graphics cooker, which the graphics lesson covers.</p>
+
+      <h2>HTTP</h2>
+      <p><code>api.http</code> has <code>get</code>, <code>post</code>, <code>put</code>, <code>patch</code>, <code>delete</code>, <code>head</code>, <code>options</code>, and <code>request(method, url, options)</code>. Each returns a thenable. Options may set <code>headers</code>, <code>body</code>, and <code>timeout</code> in milliseconds. The timeout defaults to 30000. A resolved response is <code>{ ok, status, statusText, headers, body, url }</code>. An HTTP error status still resolves. A transport failure rejects with a string. Only absolute <code>http</code> and <code>https</code> URLs are accepted.</p>
+      <pre><code>api.http.get("https://example.com/").then(function(response) {
+  dom.setText("result", String(response.status));
+});</code></pre>
+
+      <h2>The other names</h2>
+      <p><code>crypto</code> is AES-256-GCM with PBKDF2-HMAC-SHA256, on every platform. When the entry lists <code>oauth</code>, Linux, Windows, and a web page on localhost finish Google sign-in through a loopback address. Android returns through the application.</p>
+      <p><code>workspace</code> lists, reads, and writes projects under <code>MARINO_APPS</code>, which defaults to <code>~/code/marino_apps</code>. Studio uses it. A game does not need it. Text reads and writes stay at 8 MB. Binary reads and writes allow 64 MB.</p>
+      <p><code>api.accelerometer.reading()</code> returns <code>{ x, y, z, available }</code> in meters per second squared, including gravity. <code>available</code> stays false until a real sample arrives. <code>api.ads.banner()</code> anchors one banner. Call it from <code>api.onReady</code>. The entry's <code>ads</code> object supplies the unit ids. Replace the sample ids before publishing.</p>
+      <p><code>api.net</code> exposes <code>host(port)</code>, <code>join(url)</code>, <code>send</code>, <code>onMessage</code>, and <code>onClose</code>. The URL is <code>ws://host:port</code>. <code>send</code> takes a JSON string. A value that is not a string throws <code>Net message must be a string.</code> A message over 64 KB throws <code>Net message exceeds 64 KB.</code> This build checks that size and does not open a live socket.</p>
+
+      <nav class="pager" aria-label="Lessons">
+        <a href="scripts.html">Scripts and events</a>
+        <a href="graphics.html">A graphics scene</a>
+      </nav>
+    </main>
+  </div>
+</body>
+</html>

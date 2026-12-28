@@ -1,0 +1,52 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        {
+          "id": "pawn",
+          "components": [
+            { "type": "sprite", "color": "#112233" },
+            {
+              "type": "script",
+              "order": 10,
+              "fields": { "name": "late" },
+              "fixedUpdate": { "function": "pawn.late()" }
+            },
+            {
+              "type": "script",
+              "fields": { "name": "mid" },
+              "fixedUpdate": { "function": "pawn.mid()" }
+            },
+            {
+              "type": "script",
+              "order": -10,
+              "fields": { "name": "early" },
+              "fixedUpdate": { "function": "pawn.early()" }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "steps": [
+    { "op": "frame", "dt": 0.05 },
+    { "op": "phase", "type": "fixedUpdate" }
+  ],
+  "expect": {
+    "calls": [
+      "fixedUpdate:pawn:0.02:{\"name\":\"early\"}",
+      "fixedUpdate:pawn:0.02:{\"name\":\"mid\"}",
+      "fixedUpdate:pawn:0.02:{\"name\":\"late\"}",
+      "fixedUpdate:pawn:0.02:{\"name\":\"early\"}",
+      "fixedUpdate:pawn:0.02:{\"name\":\"mid\"}",
+      "fixedUpdate:pawn:0.02:{\"name\":\"late\"}",
+      "fixedUpdate:pawn:0.02:{\"name\":\"early\"}",
+      "fixedUpdate:pawn:0.02:{\"name\":\"mid\"}",
+      "fixedUpdate:pawn:0.02:{\"name\":\"late\"}"
+    ],
+    "nodes": [
+      { "id": "pawn", "parent": "", "x": 0, "y": 0, "z": 0 }
+    ]
+  }
+}

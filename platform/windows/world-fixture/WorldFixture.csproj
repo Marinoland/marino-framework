@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RollForward>LatestMajor</RollForward>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>world-fixture</AssemblyName>
+    <RootNamespace>Marino.Windows</RootNamespace>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <OutputPath>bin/</OutputPath>
+    <UseAppHost>true</UseAppHost>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Jint" Version="4.2.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\GraphicsWorld.cs" />
+    <Compile Include="..\GraphicsMotion.cs" />
+    <Compile Include="..\EmbeddedResources.cs" />
+  </ItemGroup>
+  <Target Name="CopyFixtureHost" AfterTargets="Build">
+    <PropertyGroup>
+      <FixtureHost>$(TargetDir)world-fixture</FixtureHost>
+      <FixtureHost Condition="'$(OS)' == 'Windows_NT'">$(TargetDir)world-fixture.exe</FixtureHost>
+    </PropertyGroup>
+    <Copy SourceFiles="$(FixtureHost)"
+          DestinationFiles="$(TargetDir)world-fixture.exe"
+          SkipUnchangedFiles="false"
+          Condition="'$(FixtureHost)' != '$(TargetDir)world-fixture.exe'" />
+    <Exec Command="chmod +x &quot;$(TargetDir)world-fixture.exe&quot;" Condition="'$(OS)' != 'Windows_NT'" />
+  </Target>
+</Project>

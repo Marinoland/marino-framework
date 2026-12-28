@@ -1,0 +1,67 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        {
+          "id": "actor",
+          "components": [
+            { "type": "sprite", "width": 8, "height": 8 },
+            {
+              "type": "animator",
+              "clips": {
+                "idle": "clips/idle.clip.json",
+                "run": "clips/run.clip.json"
+              },
+              "states": [
+                { "name": "idle", "clip": "idle", "speed": 1, "loop": true },
+                { "name": "run", "clip": "run", "speed": 1, "loop": true }
+              ],
+              "default": "idle",
+              "transitions": [
+                { "from": "idle", "to": "run", "parameter": "speed", "op": "greater", "value": 1 }
+              ],
+              "parameters": {
+                "speed": { "kind": "number", "value": 0 }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "clips/idle.clip.json": {
+      "length": 1,
+      "tracks": [
+        {
+          "path": "x",
+          "keys": [
+            { "time": 0, "value": 0 },
+            { "time": 1, "value": 0 }
+          ]
+        }
+      ]
+    },
+    "clips/run.clip.json": {
+      "length": 1,
+      "tracks": [
+        {
+          "path": "x",
+          "keys": [
+            { "time": 0, "value": 0 },
+            { "time": 1, "value": 10 }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "steps": [
+    { "op": "setParameter", "id": "actor", "index": 1, "name": "speed", "value": 2 },
+    { "op": "frame", "dt": 0.016 }
+  ],
+  "expect": {
+    "calls": [],
+    "nodes": [
+      { "id": "actor", "x": 0.16, "y": 0, "z": 0, "parent": "" }
+    ]
+  }
+}

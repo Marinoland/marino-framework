@@ -1,0 +1,36 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        {
+          "id": "arm",
+          "rotationY": 90,
+          "components": [{ "type": "mesh", "shape": "box", "width": 1, "height": 1, "depth": 1 }],
+          "children": [
+            {
+              "id": "hand",
+              "x": 2,
+              "components": [{ "type": "mesh", "shape": "box", "width": 1, "height": 1, "depth": 1 }]
+            }
+          ]
+        },
+        {
+          "id": "stand",
+          "x": 1,
+          "components": [{ "type": "mesh", "shape": "box", "width": 1, "height": 1, "depth": 1 }]
+        }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "steps": [
+    { "op": "set", "id": "hand", "fields": { "parent": "stand", "keepWorld": true } }
+  ],
+  "expect": {
+    "nodes": [
+      { "id": "arm", "parent": "", "x": 0, "y": 0, "z": 0 },
+      { "id": "stand", "parent": "", "x": 1, "y": 0, "z": 0 },
+      { "id": "hand", "parent": "stand", "x": 0, "y": 0, "z": -2 }
+    ]
+  }
+}

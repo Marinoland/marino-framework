@@ -1,0 +1,37 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        {
+          "id": "hero",
+          "tag": "player",
+          "layer": 3,
+          "components": [
+            { "type": "sprite", "color": "#112233" }
+          ]
+        },
+        {
+          "id": "crate",
+          "components": [
+            { "type": "sprite", "color": "#445566" }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "steps": [
+    { "op": "set", "id": "crate", "fields": { "tag": "prop", "layer": 8 } }
+  ],
+  "expect": {
+    "calls": [],
+    "nodes": [
+      { "id": "hero", "x": 0, "y": 0, "z": 0, "parent": "", "tag": "player", "layer": 3 },
+      { "id": "crate", "x": 0, "y": 0, "z": 0, "parent": "", "tag": "prop", "layer": 8 }
+    ],
+    "draw": [
+      { "id": "hero" },
+      { "id": "crate" }
+    ]
+  }
+}

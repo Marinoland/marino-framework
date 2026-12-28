@@ -1,0 +1,29 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        { "id": "late", "component": "red.component", "sortingLayer": 1, "order": 0 },
+        { "id": "high", "component": "blue.component", "order": 1 },
+        {
+          "id": "parent",
+          "component": "red.component",
+          "order": 2,
+          "children": [
+            { "id": "child", "component": "blue.component", "order": 0 }
+          ]
+        }
+      ]
+    },
+    "ui/red.component": { "kind": "sprite", "color": "#ff0000" },
+    "ui/blue.component": { "kind": "sprite", "color": "#0000ff" }
+  },
+  "scene": "ui/play.scene",
+  "expect": {
+    "draw": [
+      { "id": "child", "kind": "sprite" },
+      { "id": "high", "kind": "sprite" },
+      { "id": "parent", "kind": "sprite" },
+      { "id": "late", "kind": "sprite" }
+    ]
+  }
+}

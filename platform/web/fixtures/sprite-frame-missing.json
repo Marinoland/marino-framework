@@ -1,0 +1,21 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        {
+          "id": "pawn",
+          "components": [
+            { "type": "sprite", "image": "hero.png", "frame": "missing" }
+          ]
+        }
+      ]
+    }
+  },
+  "sprites": {
+    "hero.png#run": { "u0": 0, "v0": 0, "u1": 1, "v1": 1 }
+  },
+  "scene": "ui/play.scene",
+  "expect": {
+    "error": "Sprite 'missing' was not found in 'hero.png'."
+  }
+}

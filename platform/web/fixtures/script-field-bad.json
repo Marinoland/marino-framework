@@ -1,0 +1,22 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        {
+          "id": "hero",
+          "components": [
+            {
+              "type": "script",
+              "update": { "function": "hero.update()" },
+              "fields": { "speed": { "x": 1 } }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "expect": {
+    "error": "script field 'speed' must be a number, string, boolean, or an array of those."
+  }
+}

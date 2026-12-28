@@ -1,0 +1,58 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        { "id": "player", "component": "player.component" }
+      ]
+    },
+    "ui/player.component": {
+      "components": [
+        {
+          "type": "script",
+          "awake": { "function": "player.awake()" },
+          "start": { "function": "player.start()" },
+          "update": { "function": "player.update()" },
+          "lateUpdate": { "function": "player.lateUpdate()" }
+        },
+        { "type": "sprite", "width": 8, "height": 8 }
+      ],
+      "children": [
+        { "id": "shadow", "component": "shadow.component" }
+      ]
+    },
+    "ui/shadow.component": {
+      "components": [
+        {
+          "type": "script",
+          "awake": { "function": "shadow.awake()" },
+          "start": { "function": "shadow.start()" },
+          "update": { "function": "shadow.update()" },
+          "lateUpdate": { "function": "shadow.lateUpdate()" }
+        },
+        { "type": "sprite", "width": 4, "height": 2 }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "steps": [
+    { "op": "frame", "dt": 0.05 },
+    { "op": "pause", "paused": true },
+    { "op": "frame", "dt": 2 }
+  ],
+  "expect": {
+    "calls": [
+      "awake:player:0",
+      "awake:shadow:0",
+      "start:player:0",
+      "start:shadow:0",
+      "update:player:0.05",
+      "update:shadow:0.05",
+      "lateUpdate:player:0.05",
+      "lateUpdate:shadow:0.05"
+    ],
+    "nodes": [
+      { "id": "player", "parent": "" },
+      { "id": "shadow", "parent": "player" }
+    ]
+  }
+}

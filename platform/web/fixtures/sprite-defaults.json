@@ -1,0 +1,46 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        { "id": "mark", "component": "mark.component" }
+      ]
+    },
+    "ui/mark.component": {
+      "kind": "sprite",
+      "color": "#ff8800"
+    }
+  },
+  "scene": "ui/play.scene",
+  "expect": {
+    "nodes": [
+      {
+        "id": "mark",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": "",
+        "components": [
+          {
+            "type": "sprite",
+            "width": 32,
+            "height": 32,
+            "anchorX": 0.5,
+            "anchorY": 0.5,
+            "circle": false,
+            "color": "#ff8800",
+            "image": "",
+            "frame": "",
+            "space": "screen",
+            "flipX": false,
+            "flipY": false,
+            "tile": false,
+            "sortingLayer": 0,
+            "order": 0,
+            "camera": "",
+            "enabled": true
+          }
+        ]
+      }
+    ]
+  }
+}

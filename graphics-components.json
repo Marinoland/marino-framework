@@ -1,0 +1,455 @@
+{
+  "types": [
+    {
+      "type": "sprite",
+      "fields": [
+        { "name": "width", "kind": "positive", "default": 32 },
+        { "name": "height", "kind": "positive", "default": 32 },
+        { "name": "anchorX", "kind": "number", "default": 0.5 },
+        { "name": "anchorY", "kind": "number", "default": 0.5 },
+        { "name": "circle", "kind": "boolean", "default": false },
+        { "name": "color", "kind": "color", "default": "#ffffff" },
+        { "name": "image", "kind": "string", "default": "" },
+        { "name": "frame", "kind": "string", "default": "" },
+        { "name": "space", "kind": "enum", "values": ["screen", "world"], "default": "screen" },
+        { "name": "flipX", "kind": "boolean", "default": false },
+        { "name": "flipY", "kind": "boolean", "default": false },
+        { "name": "tile", "kind": "boolean", "default": false },
+        { "name": "slice", "kind": "object" },
+        { "name": "sortingLayer", "kind": "integer", "default": 0 },
+        { "name": "order", "kind": "integer", "default": 0 },
+        { "name": "camera", "kind": "string", "default": "" },
+        { "name": "lit", "kind": "boolean" },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "mesh",
+      "fields": [
+        { "name": "shape", "kind": "enum", "values": ["box", "sphere", "plane", "quad", "capsule", "cylinder"], "default": "box" },
+        { "name": "width", "kind": "positive", "default": 1 },
+        { "name": "height", "kind": "positive", "default": 1 },
+        { "name": "depth", "kind": "positive", "default": 1 },
+        { "name": "color", "kind": "color", "default": "#ffffff" },
+        { "name": "mesh", "kind": "string", "default": "" },
+        { "name": "material", "kind": "string", "default": "" },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "camera",
+      "fields": [
+        { "name": "targetX", "kind": "number", "default": 0 },
+        { "name": "targetY", "kind": "number", "default": 0 },
+        { "name": "targetZ", "kind": "number", "default": 0 },
+        { "name": "fov", "kind": "angle", "default": 45 },
+        { "name": "projection", "kind": "enum", "values": ["perspective", "orthographic"], "default": "perspective" },
+        { "name": "size", "kind": "positive", "default": 5 },
+        { "name": "near", "kind": "positive", "default": 0.1 },
+        { "name": "far", "kind": "positive", "default": 100 },
+        { "name": "rect", "kind": "object" },
+        { "name": "clear", "kind": "enum", "values": ["sky", "none"], "default": "sky" },
+        { "name": "mask", "kind": "integer", "default": 4294967295 },
+        { "name": "depth", "kind": "integer", "default": 0 },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "script",
+      "fields": [
+        { "name": "awake", "kind": "action" },
+        { "name": "start", "kind": "action" },
+        { "name": "update", "kind": "action" },
+        { "name": "fixedUpdate", "kind": "action" },
+        { "name": "lateUpdate", "kind": "action" },
+        { "name": "onEnable", "kind": "action" },
+        { "name": "onDisable", "kind": "action" },
+        { "name": "onDestroy", "kind": "action" },
+        { "name": "fields", "kind": "fields" },
+        { "name": "order", "kind": "number", "default": 0 },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "stick",
+      "fields": [
+        { "name": "action", "kind": "string", "default": "" },
+        { "name": "radius", "kind": "positive", "default": 64 },
+        { "name": "space", "kind": "enum", "values": ["screen", "world"], "default": "screen" },
+        { "name": "base", "kind": "color", "default": "#ffffff" },
+        { "name": "knob", "kind": "color", "default": "#222222" },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "touchButton",
+      "fields": [
+        { "name": "action", "kind": "string", "default": "" },
+        { "name": "radius", "kind": "positive", "default": 48 },
+        { "name": "base", "kind": "color", "default": "#ffffff" },
+        { "name": "knob", "kind": "color", "default": "#222222" },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "animator",
+      "fields": [
+        { "name": "clips", "kind": "object", "default": {} },
+        { "name": "states", "kind": "list", "default": [] },
+        { "name": "default", "kind": "string", "default": "" },
+        { "name": "transitions", "kind": "list", "default": [] },
+        { "name": "parameters", "kind": "object", "default": {} },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "audio",
+      "fields": [
+        { "name": "clip", "kind": "string", "default": "" },
+        { "name": "loop", "kind": "boolean", "default": false },
+        { "name": "volume", "kind": "number", "default": 1 },
+        { "name": "pitch", "kind": "positive", "default": 1 },
+        { "name": "playOnAwake", "kind": "boolean", "default": false },
+        { "name": "group", "kind": "enum", "values": ["master", "music", "sfx"], "default": "sfx" },
+        { "name": "spatial", "kind": "number", "default": 0 },
+        { "name": "reference", "kind": "positive", "default": 5 },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "listener",
+      "fields": [
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "body2d",
+      "fields": [
+        { "name": "motion", "kind": "enum", "values": ["static", "kinematic", "dynamic"], "default": "dynamic" },
+        { "name": "mass", "kind": "positive", "default": 1 },
+        { "name": "gravityScale", "kind": "number", "default": 1 },
+        { "name": "freezeRotation", "kind": "boolean", "default": false },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "box2d",
+      "fields": [
+        { "name": "width", "kind": "positive" },
+        { "name": "height", "kind": "positive" },
+        { "name": "trigger", "kind": "boolean", "default": false },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "circle2d",
+      "fields": [
+        { "name": "radius", "kind": "positive" },
+        { "name": "trigger", "kind": "boolean", "default": false },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "material2d",
+      "fields": [
+        { "name": "friction", "kind": "number", "default": 0.2 },
+        { "name": "bounce", "kind": "number", "default": 0 },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "character2d",
+      "fields": [
+        { "name": "radius", "kind": "positive", "default": 0.5 },
+        { "name": "height", "kind": "positive", "default": 1 },
+        { "name": "step", "kind": "number", "default": 0.4 },
+        { "name": "slope", "kind": "number", "default": 50 },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "canvas",
+      "fields": [
+        { "name": "mode", "kind": "enum", "values": ["overlay", "camera", "world"], "default": "overlay" },
+        { "name": "camera", "kind": "string", "default": "" },
+        { "name": "size", "kind": "object" },
+        { "name": "safe", "kind": "boolean", "default": false },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "rect",
+      "fields": [
+        { "name": "anchorMin", "kind": "object" },
+        { "name": "anchorMax", "kind": "object" },
+        { "name": "pivot", "kind": "object" },
+        { "name": "left", "kind": "number", "default": 0 },
+        { "name": "right", "kind": "number", "default": 0 },
+        { "name": "top", "kind": "number", "default": 0 },
+        { "name": "bottom", "kind": "number", "default": 0 },
+        { "name": "width", "kind": "positive", "default": 100 },
+        { "name": "height", "kind": "positive", "default": 100 },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "button",
+      "fields": [
+        { "name": "text", "kind": "string", "default": "" },
+        { "name": "font", "kind": "string", "default": "" },
+        { "name": "color", "kind": "color", "default": "#ffffff" },
+        { "name": "background", "kind": "color", "default": "#3d4856" },
+        { "name": "click", "kind": "action" },
+        { "name": "blocks", "kind": "boolean", "default": true },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "slider",
+      "fields": [
+        { "name": "min", "kind": "number", "default": 0 },
+        { "name": "max", "kind": "number", "default": 1 },
+        { "name": "value", "kind": "number", "default": 0 },
+        { "name": "change", "kind": "action" },
+        { "name": "blocks", "kind": "boolean", "default": true },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "toggle",
+      "fields": [
+        { "name": "checked", "kind": "boolean", "default": false },
+        { "name": "change", "kind": "action" },
+        { "name": "blocks", "kind": "boolean", "default": true },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "parallax",
+      "fields": [
+        { "name": "factorX", "kind": "number", "default": 1 },
+        { "name": "factorY", "kind": "number", "default": 1 },
+        { "name": "factorZ", "kind": "number", "default": 1 },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "light",
+      "fields": [
+        { "name": "kind", "kind": "enum", "values": ["directional", "point", "spot"], "default": "directional" },
+        { "name": "color", "kind": "color", "default": "#ffffff" },
+        { "name": "intensity", "kind": "number", "default": 1 },
+        { "name": "range", "kind": "positive", "default": 10 },
+        { "name": "angle", "kind": "angle", "default": 30 },
+        { "name": "shadow", "kind": "boolean", "default": false },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "tilemap",
+      "fields": [
+        { "name": "tileset", "kind": "string", "default": "" },
+        { "name": "cell", "kind": "positive", "default": 32 },
+        { "name": "columns", "kind": "integer", "default": 1 },
+        { "name": "rows", "kind": "integer", "default": 1 },
+        { "name": "data", "kind": "list", "default": [] },
+        { "name": "dataFile", "kind": "string", "default": "" },
+        { "name": "collision", "kind": "boolean", "default": false },
+        { "name": "sortingLayer", "kind": "integer", "default": 0 },
+        { "name": "order", "kind": "integer", "default": 0 },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "particles",
+      "fields": [
+        { "name": "image", "kind": "string", "default": "" },
+        { "name": "frame", "kind": "string", "default": "" },
+        { "name": "rate", "kind": "number", "default": 0 },
+        { "name": "life", "kind": "positive", "default": 1 },
+        { "name": "speed", "kind": "number", "default": 0 },
+        { "name": "angle", "kind": "number", "default": 0 },
+        { "name": "spread", "kind": "number", "default": 0 },
+        { "name": "size", "kind": "positive", "default": 8 },
+        { "name": "sizeEnd", "kind": "number", "default": 8 },
+        { "name": "color", "kind": "color", "default": "#ffffff" },
+        { "name": "colorEnd", "kind": "color", "default": "#ffffff" },
+        { "name": "max", "kind": "integer", "default": 128 },
+        { "name": "space", "kind": "enum", "values": ["screen", "world"], "default": "world" },
+        { "name": "sortingLayer", "kind": "integer", "default": 0 },
+        { "name": "order", "kind": "integer", "default": 0 },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "trail",
+      "fields": [
+        { "name": "length", "kind": "integer", "default": 16 },
+        { "name": "width", "kind": "positive", "default": 4 },
+        { "name": "color", "kind": "color", "default": "#ffffff" },
+        { "name": "time", "kind": "positive", "default": 0.5 },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "line",
+      "fields": [
+        { "name": "points", "kind": "list" },
+        { "name": "width", "kind": "positive", "default": 2 },
+        { "name": "color", "kind": "color", "default": "#ffffff" },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "timeline",
+      "fields": [
+        { "name": "source", "kind": "string", "default": "" },
+        { "name": "playOnAwake", "kind": "boolean", "default": true },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "distance2d",
+      "fields": [
+        { "name": "other", "kind": "string", "default": "" },
+        { "name": "min", "kind": "number", "default": 0 },
+        { "name": "max", "kind": "number", "default": 1 },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "hinge2d",
+      "fields": [
+        { "name": "other", "kind": "string", "default": "" },
+        { "name": "anchorX", "kind": "number", "default": 0 },
+        { "name": "anchorY", "kind": "number", "default": 0 },
+        { "name": "lower", "kind": "number" },
+        { "name": "upper", "kind": "number" },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "follow",
+      "fields": [
+        { "name": "target", "kind": "string", "default": "" },
+        { "name": "smooth", "kind": "number", "default": 0.15 },
+        { "name": "deadX", "kind": "number", "default": 0 },
+        { "name": "deadY", "kind": "number", "default": 0 },
+        { "name": "deadZ", "kind": "number", "default": 0 },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "text",
+      "fields": [
+        { "name": "font", "kind": "string", "default": "" },
+        { "name": "text", "kind": "string", "default": "" },
+        { "name": "size", "kind": "positive" },
+        { "name": "color", "kind": "color", "default": "#ffffff" },
+        { "name": "align", "kind": "enum", "values": ["left", "center", "right"], "default": "left" },
+        { "name": "space", "kind": "enum", "values": ["screen", "world"], "default": "screen" },
+        { "name": "sortingLayer", "kind": "integer", "default": 0 },
+        { "name": "order", "kind": "integer", "default": 0 },
+        { "name": "anchorX", "kind": "number" },
+        { "name": "anchorY", "kind": "number" },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "skin",
+      "fields": [
+        { "name": "mesh", "kind": "string", "default": "" },
+        { "name": "material", "kind": "string", "default": "" },
+        { "name": "bones", "kind": "list", "default": [] },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "character3d",
+      "fields": [
+        { "name": "radius", "kind": "positive", "default": 0.4 },
+        { "name": "height", "kind": "positive", "default": 2 },
+        { "name": "step", "kind": "number", "default": 0.4 },
+        { "name": "slope", "kind": "number", "default": 50 },
+        { "name": "gravity", "kind": "boolean", "default": false },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "ik2",
+      "fields": [
+        { "name": "upper", "kind": "string", "default": "" },
+        { "name": "lower", "kind": "string", "default": "" },
+        { "name": "end", "kind": "string", "default": "" },
+        { "name": "target", "kind": "string", "default": "" },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "body3d",
+      "fields": [
+        { "name": "motion", "kind": "enum", "values": ["static", "kinematic", "dynamic"], "default": "dynamic" },
+        { "name": "mass", "kind": "positive", "default": 1 },
+        { "name": "gravityScale", "kind": "number", "default": 1 },
+        { "name": "freezeRotation", "kind": "boolean", "default": false },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "box3d",
+      "fields": [
+        { "name": "width", "kind": "positive", "default": 1 },
+        { "name": "height", "kind": "positive", "default": 1 },
+        { "name": "depth", "kind": "positive", "default": 1 },
+        { "name": "trigger", "kind": "boolean", "default": false },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "sphere3d",
+      "fields": [
+        { "name": "radius", "kind": "positive", "default": 0.5 },
+        { "name": "trigger", "kind": "boolean", "default": false },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "capsule3d",
+      "fields": [
+        { "name": "radius", "kind": "positive", "default": 0.4 },
+        { "name": "height", "kind": "positive", "default": 2 },
+        { "name": "trigger", "kind": "boolean", "default": false },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "material3d",
+      "fields": [
+        { "name": "friction", "kind": "number", "default": 0.2 },
+        { "name": "bounce", "kind": "number", "default": 0 },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "mesh3d",
+      "fields": [
+        { "name": "mesh", "kind": "string", "default": "" },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "lod",
+      "fields": [
+        { "name": "levels", "kind": "list", "default": [] },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    },
+    {
+      "type": "terrain",
+      "fields": [
+        { "name": "mesh", "kind": "string", "default": "" },
+        { "name": "enabled", "kind": "boolean", "default": true }
+      ]
+    }
+  ]
+}

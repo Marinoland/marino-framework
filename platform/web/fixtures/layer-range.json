@@ -1,0 +1,19 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        {
+          "id": "mark",
+          "layer": 32,
+          "components": [
+            { "type": "sprite", "color": "#ff8800" }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "expect": {
+    "error": "layer must be an integer from 0 through 31."
+  }
+}

@@ -27,6 +27,9 @@ public sealed class NativeApi
 #if MARINO_CAP_SOUND
     public SoundApi sound { get; }
 #endif
+#if MARINO_CAP_NET
+    public NetApi net { get; }
+#endif
 #if MARINO_CAP_GRAPHICS
     public GraphicsApi graphics { get; }
 #endif
@@ -34,6 +37,7 @@ public sealed class NativeApi
     public WorkspaceApi workspace { get; }
 #endif
     public ClipboardApi clipboard { get; }
+    public InputSnapshot input { get; }
     internal List<JsValue> KeyHandlers { get; } = new();
     internal Action<string>? ReportFailure { get; set; }
     private readonly Dictionary<int, IntervalSlot> intervals = new();
@@ -43,6 +47,7 @@ public sealed class NativeApi
     {
         this.engine = engine;
         clipboard = new ClipboardApi(engine);
+        input = new InputSnapshot(engine);
 #if MARINO_CAP_HTTP
         http = new HttpClientApi(engine);
 #endif
@@ -58,8 +63,11 @@ public sealed class NativeApi
 #if MARINO_CAP_SOUND
         sound = new SoundApi();
 #endif
+#if MARINO_CAP_NET
+        net = new NetApi();
+#endif
 #if MARINO_CAP_GRAPHICS
-        graphics = new GraphicsApi(engine);
+        graphics = new GraphicsApi(engine, input);
 #endif
 #if MARINO_CAP_WORKSPACE
         workspace = new WorkspaceApi(engine);
@@ -457,6 +465,12 @@ public sealed class NativeApi
                 : MessageBox.Show(owner, body, caption, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
             return result == DialogResult.OK;
         }
+    }
+
+    public void log(JsValue message)
+    {
+        string line = DisplayText(message).Replace('\n', ' ').Replace('\r', ' ');
+        Console.WriteLine(line);
     }
 
     public void messageBox(JsValue message) => ShowMessageBox(null, message);

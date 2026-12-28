@@ -1,0 +1,25 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        { "id": "back", "component": "back.component" },
+        { "id": "front", "component": "front.component" }
+      ]
+    },
+    "ui/back.component": {
+      "kind": "sprite",
+      "color": "#224466"
+    },
+    "ui/front.component": {
+      "kind": "sprite",
+      "color": "#88aacc"
+    }
+  },
+  "scene": "ui/play.scene",
+  "expect": {
+    "draw": [
+      { "id": "back", "kind": "sprite", "color": "#224466" },
+      { "id": "front", "kind": "sprite", "color": "#88aacc" }
+    ]
+  }
+}

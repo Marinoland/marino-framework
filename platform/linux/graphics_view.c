@@ -1,11 +1,28 @@
 #include <epoxy/gl.h>
 
 #include "graphics_view.h"
+#include "graphics_scene.h"
+#include "graphics_world.h"
 #include "embedded_resources.h"
+#include "input_snapshot.h"
+
+#include <stdlib.h>
 
 #include <gdk/gdktexturedownloader.h>
+#include <json-glib/json-glib.h>
 #include <math.h>
 #include <string.h>
+
+static gboolean shape_known(const char *shape)
+{
+    return shape != NULL && (
+        g_str_equal(shape, "box") ||
+        g_str_equal(shape, "sphere") ||
+        g_str_equal(shape, "plane") ||
+        g_str_equal(shape, "quad") ||
+        g_str_equal(shape, "capsule") ||
+        g_str_equal(shape, "cylinder"));
+}
 
 typedef struct {
     char *id;
@@ -15,8 +32,12 @@ typedef struct {
     double rotation, rotation_x, rotation_y, rotation_z;
     double anchor_x, anchor_y;
     gboolean circle;
+    gboolean enabled;
+    char *tag;
+    int layer;
     float color[4];
     char *image;
+    float u0, v0, u1, v1;
 } GraphicsNode;
 
 typedef struct {
@@ -24,6 +45,8 @@ typedef struct {
     int height;
     guint8 *pixels;
     GLuint texture;
+    gboolean nearest;
+    gboolean repeat;
 } SpriteImage;
 
 struct _GraphicsView {
@@ -62,6 +85,7 @@ struct _GraphicsView {
     GLint sprite_color;
     GLint sprite_circle;
     GLint sprite_image;
+    GLint sprite_uv;
     GLuint white_texture;
     GHashTable *images;
     GLint mesh_mvp;
@@ -79,7 +103,9 @@ static const char *SPRITE_VS_GL =
     "uniform vec2 u_anchor;\n"
     "uniform float u_rotation;\n"
     "uniform float u_scale;\n"
+    "uniform vec4 u_uv;\n"
     "out vec2 v_uv;\n"
+    "out vec2 v_local;\n"
     "void main() {\n"
     "  vec2 local = (a_corner - u_anchor) * u_rect.zw;\n"
     "  float c = cos(u_rotation);\n"
@@ -89,7 +115,8 @@ static const char *SPRITE_VS_GL =
     "  vec2 clip = vec2(pixel.x / u_resolution.x * 2.0 - 1.0,\n"
     "                   1.0 - pixel.y / u_resolution.y * 2.0);\n"
     "  gl_Position = vec4(clip, 0.0, 1.0);\n"
-    "  v_uv = a_corner;\n"
+    "  v_local = a_corner;\n"
+    "  v_uv = mix(u_uv.xy, u_uv.zw, a_corner);\n"
     "}\n";
 
 static const char *SPRITE_FS_GL =
@@ -98,10 +125,11 @@ static const char *SPRITE_FS_GL =
     "uniform vec4 u_color;\n"
     "uniform float u_circle;\n"
     "in vec2 v_uv;\n"
+    "in vec2 v_local;\n"
     "out vec4 fragColor;\n"
     "void main() {\n"
     "  if (u_circle > 0.5) {\n"
-    "    vec2 d = v_uv - vec2(0.5);\n"
+    "    vec2 d = v_local - vec2(0.5);\n"
     "    if (dot(d, d) > 0.25) discard;\n"
     "  }\n"
     "  fragColor = u_color * texture(u_image, v_uv);\n"
@@ -124,6 +152,9 @@ static const char *MESH_FS_GL =
     "uniform vec4 u_color;\n"
     "in vec3 v_normal;\n"
     "out vec4 fragColor;\n"
+    "float marinoPointAttenuation(float distance, float range) {\n"
+    "  return 1.0 / (1.0 + (distance * distance) / (range * range));\n"
+    "}\n"
     "void main() {\n"
     "  vec3 normal = normalize(v_normal);\n"
     "  vec3 light = normalize(vec3(0.4, 0.8, 0.5));\n"
@@ -139,7 +170,9 @@ static const char *SPRITE_VS_ES =
     "uniform vec2 u_anchor;\n"
     "uniform float u_rotation;\n"
     "uniform float u_scale;\n"
+    "uniform vec4 u_uv;\n"
     "out vec2 v_uv;\n"
+    "out vec2 v_local;\n"
     "void main() {\n"
     "  vec2 local = (a_corner - u_anchor) * u_rect.zw;\n"
     "  float c = cos(u_rotation);\n"
@@ -149,7 +182,8 @@ static const char *SPRITE_VS_ES =
     "  vec2 clip = vec2(pixel.x / u_resolution.x * 2.0 - 1.0,\n"
     "                   1.0 - pixel.y / u_resolution.y * 2.0);\n"
     "  gl_Position = vec4(clip, 0.0, 1.0);\n"
-    "  v_uv = a_corner;\n"
+    "  v_local = a_corner;\n"
+    "  v_uv = mix(u_uv.xy, u_uv.zw, a_corner);\n"
     "}\n";
 
 static const char *SPRITE_FS_ES =
@@ -159,10 +193,11 @@ static const char *SPRITE_FS_ES =
     "uniform vec4 u_color;\n"
     "uniform float u_circle;\n"
     "in vec2 v_uv;\n"
+    "in vec2 v_local;\n"
     "out vec4 fragColor;\n"
     "void main() {\n"
     "  if (u_circle > 0.5) {\n"
-    "    vec2 d = v_uv - vec2(0.5);\n"
+    "    vec2 d = v_local - vec2(0.5);\n"
     "    if (dot(d, d) > 0.25) discard;\n"
     "  }\n"
     "  fragColor = u_color * texture(u_image, v_uv);\n"
@@ -186,6 +221,9 @@ static const char *MESH_FS_ES =
     "uniform vec4 u_color;\n"
     "in vec3 v_normal;\n"
     "out vec4 fragColor;\n"
+    "float marinoPointAttenuation(float distance, float range) {\n"
+    "  return 1.0 / (1.0 + (distance * distance) / (range * range));\n"
+    "}\n"
     "void main() {\n"
     "  vec3 normal = normalize(v_normal);\n"
     "  vec3 light = normalize(vec3(0.4, 0.8, 0.5));\n"
@@ -433,52 +471,251 @@ static SpriteImage *decode_image(const char *path, const char **error)
     return image;
 }
 
-static const char *ensure_image(GraphicsView *view, const char *raw, char **owned_path)
+static char *sprite_error = NULL;
+
+static const char *sprite_missing(const char *name, const char *path)
+{
+    g_free(sprite_error);
+    sprite_error = g_strdup_printf("Sprite '%s' was not found in '%s'.",
+                                   name != NULL ? name : "",
+                                   path != NULL ? path : "");
+    return sprite_error;
+}
+
+static gboolean json_string_member(JsonObject *object, const char *name, const char **value)
+{
+    JsonNode *node;
+    if (object == NULL || !json_object_has_member(object, name)) return FALSE;
+    node = json_object_get_member(object, name);
+    if (node == NULL || !JSON_NODE_HOLDS_VALUE(node) ||
+        json_node_get_value_type(node) != G_TYPE_STRING) {
+        return FALSE;
+    }
+    *value = json_node_get_string(node);
+    return *value != NULL;
+}
+
+static gboolean json_finite_number(JsonObject *object, const char *name, double *value)
+{
+    JsonNode *node;
+    GType type;
+    if (object == NULL || !json_object_has_member(object, name)) return FALSE;
+    node = json_object_get_member(object, name);
+    if (node == NULL || !JSON_NODE_HOLDS_VALUE(node)) return FALSE;
+    type = json_node_get_value_type(node);
+    if (type != G_TYPE_DOUBLE && type != G_TYPE_INT64) return FALSE;
+    *value = json_node_get_double(node);
+    return isfinite(*value);
+}
+
+static JsonObject *import_document(const char *normalized)
+{
+    char *path;
+    char *text;
+    GError *error = NULL;
+    JsonParser *parser;
+    JsonNode *root;
+    JsonObject *object;
+    path = g_strdup_printf("imported/%s.json", normalized);
+    text = marino_resource_read(path, NULL, &error);
+    g_free(path);
+    if (text == NULL) {
+        g_clear_error(&error);
+        return NULL;
+    }
+    parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, text, -1, NULL)) {
+        g_free(text);
+        g_object_unref(parser);
+        return NULL;
+    }
+    g_free(text);
+    root = json_parser_get_root(parser);
+    if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root)) {
+        g_object_unref(parser);
+        return NULL;
+    }
+    object = json_object_ref(json_node_get_object(root));
+    g_object_unref(parser);
+    return object;
+}
+
+static void sampling_from_json(JsonObject *document, gboolean *nearest, gboolean *repeat)
+{
+    const char *filter = NULL;
+    const char *wrap = NULL;
+    *nearest = FALSE;
+    *repeat = FALSE;
+    if (document == NULL) return;
+    if (json_string_member(document, "filter", &filter) && g_str_equal(filter, "nearest")) {
+        *nearest = TRUE;
+    }
+    if (json_string_member(document, "wrap", &wrap) && g_str_equal(wrap, "repeat")) {
+        *repeat = TRUE;
+    }
+}
+
+static gboolean object_rect(JsonObject *object, float *u0, float *v0, float *u1, float *v1)
+{
+    double a, b, c, d;
+    if (!json_finite_number(object, "u0", &a) || !json_finite_number(object, "v0", &b) ||
+        !json_finite_number(object, "u1", &c) || !json_finite_number(object, "v1", &d)) {
+        return FALSE;
+    }
+    *u0 = (float) a;
+    *v0 = (float) b;
+    *u1 = (float) c;
+    *v1 = (float) d;
+    return TRUE;
+}
+
+static gboolean table_rect(JsonObject *table, const char *key, float *u0, float *v0,
+                           float *u1, float *v1)
+{
+    JsonNode *node;
+    if (table == NULL || key == NULL || key[0] == '\0' || !json_object_has_member(table, key)) {
+        return FALSE;
+    }
+    node = json_object_get_member(table, key);
+    if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) return FALSE;
+    return object_rect(json_node_get_object(node), u0, v0, u1, v1);
+}
+
+static gboolean lookup_sprite(JsonObject *document, const char *raw_key, const char *normalized_key,
+                              const char *name, float *u0, float *v0, float *u1, float *v1)
+{
+    gboolean found = FALSE;
+    if (document == NULL || name == NULL) return FALSE;
+    if (json_object_has_member(document, "sprites")) {
+        JsonNode *node = json_object_get_member(document, "sprites");
+        if (node != NULL && JSON_NODE_HOLDS_ARRAY(node)) {
+            JsonArray *sprites = json_node_get_array(node);
+            guint index;
+            for (index = 0; index < json_array_get_length(sprites); index++) {
+                JsonNode *item = json_array_get_element(sprites, index);
+                JsonObject *sprite;
+                const char *sprite_name = NULL;
+                float a, b, c, d;
+                if (item == NULL || !JSON_NODE_HOLDS_OBJECT(item)) continue;
+                sprite = json_node_get_object(item);
+                if (!json_string_member(sprite, "name", &sprite_name) ||
+                    !g_str_equal(sprite_name, name)) {
+                    continue;
+                }
+                if (!object_rect(sprite, &a, &b, &c, &d)) continue;
+                *u0 = a;
+                *v0 = b;
+                *u1 = c;
+                *v1 = d;
+                found = TRUE;
+            }
+        }
+    }
+    if (found) return TRUE;
+    if (json_object_has_member(document, "table")) {
+        JsonNode *node = json_object_get_member(document, "table");
+        JsonObject *table;
+        if (node != NULL && JSON_NODE_HOLDS_OBJECT(node)) {
+            table = json_node_get_object(node);
+            if (table_rect(table, raw_key, u0, v0, u1, v1)) return TRUE;
+            if (normalized_key != NULL &&
+                (raw_key == NULL || !g_str_equal(raw_key, normalized_key)) &&
+                table_rect(table, normalized_key, u0, v0, u1, v1)) {
+                return TRUE;
+            }
+        }
+    }
+    return FALSE;
+}
+
+static const char *ensure_image(GraphicsView *view, const char *raw, char **owned_path,
+                                float *u0, float *v0, float *u1, float *v1)
 {
     GError *gerror = NULL;
-    char *normalized;
+    const char *hash;
+    char *file_raw = NULL;
+    const char *sprite_name = NULL;
+    char *normalized = NULL;
     const char *error = NULL;
     SpriteImage *image;
+    JsonObject *document = NULL;
+    char *normalized_key = NULL;
     *owned_path = NULL;
+    *u0 = 0.0f;
+    *v0 = 0.0f;
+    *u1 = 1.0f;
+    *v1 = 1.0f;
     if (raw == NULL || raw[0] == '\0') return NULL;
-    normalized = marino_resource_normalize(raw, &gerror);
+    hash = strchr(raw, '#');
+    if (hash != NULL) {
+        file_raw = g_strndup(raw, (gsize) (hash - raw));
+        sprite_name = hash + 1;
+    } else {
+        file_raw = g_strdup(raw);
+    }
+    normalized = marino_resource_normalize(file_raw, &gerror);
     if (normalized == NULL) {
         error = image_failure(gerror != NULL ? gerror->message : NULL);
         g_clear_error(&gerror);
+        g_free(file_raw);
         return error;
     }
     if (!image_extension(normalized)) {
         g_free(normalized);
+        g_free(file_raw);
         return "image must be a JPEG, PNG, or GIF file.";
     }
     if (!g_hash_table_contains(view->images, normalized)) {
         image = decode_image(normalized, &error);
         if (image == NULL) {
             g_free(normalized);
+            g_free(file_raw);
             return error;
         }
         g_hash_table_insert(view->images, g_strdup(normalized), image);
     }
+    image = g_hash_table_lookup(view->images, normalized);
+    document = import_document(normalized);
+    if (image != NULL && image->texture == 0) {
+        sampling_from_json(document, &image->nearest, &image->repeat);
+    }
+    if (sprite_name != NULL) {
+        normalized_key = g_strdup_printf("%s#%s", normalized, sprite_name);
+        if (!lookup_sprite(document, raw, normalized_key, sprite_name, u0, v0, u1, v1)) {
+            error = sprite_missing(sprite_name, file_raw);
+            g_free(normalized_key);
+            g_free(normalized);
+            g_free(file_raw);
+            if (document != NULL) json_object_unref(document);
+            return error;
+        }
+        g_free(normalized_key);
+    }
+    if (document != NULL) json_object_unref(document);
+    g_free(file_raw);
     *owned_path = normalized;
     return NULL;
 }
 
-static void texture_params(void)
+static void texture_params(gboolean nearest, gboolean repeat)
 {
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    GLenum sampling = nearest ? GL_NEAREST : GL_LINEAR;
+    GLenum edge = repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, sampling);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, sampling);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, edge);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, edge);
 }
 
-static GLuint upload_texture(const guint8 *pixels, int width, int height)
+static GLuint upload_texture(const guint8 *pixels, int width, int height,
+                             gboolean nearest, gboolean repeat)
 {
     GLuint texture = 0;
     glGenTextures(1, &texture);
     glBindTexture(GL_TEXTURE_2D, texture);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-    texture_params();
+    texture_params(nearest, repeat);
     return texture;
 }
 
@@ -489,7 +726,8 @@ static GLuint sprite_texture(GraphicsView *view, const char *path)
     image = g_hash_table_lookup(view->images, path);
     if (image == NULL) return view->white_texture;
     if (image->texture == 0) {
-        image->texture = upload_texture(image->pixels, image->width, image->height);
+        image->texture = upload_texture(image->pixels, image->width, image->height,
+                                         image->nearest, image->repeat);
     }
     return image->texture;
 }
@@ -498,6 +736,7 @@ static void free_node(gpointer data)
 {
     GraphicsNode *node = data;
     g_free(node->id);
+    g_free(node->tag);
     g_free(node->image);
     g_free(node);
 }
@@ -567,10 +806,16 @@ const char *graphics_view_sprite(GraphicsView *view, const GraphicsDesc *desc)
     node->anchor_x = desc->anchor_x;
     node->anchor_y = desc->anchor_y;
     node->circle = desc->circle;
+    node->enabled = (desc->fields & GRAPHICS_ENABLED) ? desc->enabled : TRUE;
+    node->tag = g_strdup((desc->fields & GRAPHICS_TAG) && desc->tag != NULL ? desc->tag : "");
+    node->layer = (desc->fields & GRAPHICS_LAYER) ? desc->layer : 0;
+    node->u1 = 1.0f;
+    node->v1 = 1.0f;
     memcpy(node->color, desc->color, sizeof node->color);
-    error = ensure_image(view, desc->image, &node->image);
+    error = ensure_image(view, desc->image, &node->image, &node->u0, &node->v0, &node->u1, &node->v1);
     if (error != NULL) {
         g_free(node->id);
+        g_free(node->tag);
         g_free(node);
         return error;
     }
@@ -585,8 +830,8 @@ const char *graphics_view_mesh(GraphicsView *view, const GraphicsDesc *desc)
     const char *error;
     GraphicsNode *node;
     if (view == NULL || view->dead || view->failed) return "Graphics is unavailable.";
-    if (desc->shape != NULL && !g_str_equal(desc->shape, "box")) {
-        return "shape must be \"box\".";
+    if (desc->shape != NULL && !shape_known(desc->shape)) {
+        return "shape must be box, sphere, plane, quad, capsule, or cylinder.";
     }
     error = duplicate_id(view, desc->id);
     if (error != NULL) return error;
@@ -606,6 +851,11 @@ const char *graphics_view_mesh(GraphicsView *view, const GraphicsDesc *desc)
     node->rotation_x = desc->rotation_x;
     node->rotation_y = desc->rotation_y;
     node->rotation_z = desc->rotation_z;
+    node->enabled = (desc->fields & GRAPHICS_ENABLED) ? desc->enabled : TRUE;
+    node->tag = g_strdup((desc->fields & GRAPHICS_TAG) && desc->tag != NULL ? desc->tag : "");
+    node->layer = (desc->fields & GRAPHICS_LAYER) ? desc->layer : 0;
+    node->u1 = 1.0f;
+    node->v1 = 1.0f;
     memcpy(node->color, desc->color, sizeof node->color);
     g_hash_table_insert(view->nodes, node->id, node);
     g_ptr_array_add(view->order, node);
@@ -657,10 +907,18 @@ const char *graphics_view_set(GraphicsView *view, const char *id, const Graphics
     if (error != NULL) return error;
     if (!node->mesh && (desc->fields & GRAPHICS_IMAGE)) {
         char *image_path = NULL;
-        error = ensure_image(view, desc->image, &image_path);
+        float u0 = 0.0f;
+        float v0 = 0.0f;
+        float u1 = 1.0f;
+        float v1 = 1.0f;
+        error = ensure_image(view, desc->image, &image_path, &u0, &v0, &u1, &v1);
         if (error != NULL) return error;
         g_free(node->image);
         node->image = image_path;
+        node->u0 = u0;
+        node->v0 = v0;
+        node->u1 = u1;
+        node->v1 = v1;
     }
     if (!node->mesh) {
         if (desc->fields & GRAPHICS_X) node->x = desc->x;
@@ -685,6 +943,24 @@ const char *graphics_view_set(GraphicsView *view, const char *id, const Graphics
     if (desc->fields & GRAPHICS_COLOR) {
         memcpy(node->color, desc->color, sizeof node->color);
     }
+    if (desc->fields & GRAPHICS_ENABLED) node->enabled = desc->enabled;
+    if (desc->fields & GRAPHICS_TAG) {
+        g_free(node->tag);
+        node->tag = g_strdup(desc->tag != NULL ? desc->tag : "");
+    }
+    if (desc->fields & GRAPHICS_LAYER) node->layer = desc->layer;
+    invalidate(view);
+    return NULL;
+}
+
+const char *graphics_view_set_enabled(GraphicsView *view, const char *id, gboolean enabled)
+{
+    GraphicsNode *node;
+    const char *error = NULL;
+    if (view == NULL || view->dead || view->failed) return "Graphics is unavailable.";
+    node = require_node(view, id, &error);
+    if (node == NULL) return error;
+    node->enabled = enabled;
     invalidate(view);
     return NULL;
 }
@@ -876,9 +1152,10 @@ static gboolean prepare_gl(GraphicsView *view)
     view->sprite_color = glGetUniformLocation(view->sprite_program, "u_color");
     view->sprite_circle = glGetUniformLocation(view->sprite_program, "u_circle");
     view->sprite_image = glGetUniformLocation(view->sprite_program, "u_image");
+    view->sprite_uv = glGetUniformLocation(view->sprite_program, "u_uv");
     {
         guint8 white[4] = { 255, 255, 255, 255 };
-        view->white_texture = upload_texture(white, 1, 1);
+        view->white_texture = upload_texture(white, 1, 1, FALSE, FALSE);
     }
     view->mesh_mvp = glGetUniformLocation(view->mesh_program, "u_mvp");
     view->mesh_model = glGetUniformLocation(view->mesh_program, "u_model");
@@ -916,7 +1193,7 @@ static void draw_scene(GraphicsView *view, int width, int height, float scale)
         GraphicsNode *node = g_ptr_array_index(view->order, index);
         float t[16], rz[16], ry[16], rx[16], s[16], model[16], mvp[16];
         float a[16], b[16], c[16];
-        if (!node->mesh) continue;
+        if (!node->mesh || !node->enabled) continue;
         translation(t, node->x, node->y, node->z);
         rotation_z(rz, node->rotation_z);
         rotation_y(ry, node->rotation_y);
@@ -944,18 +1221,39 @@ static void draw_scene(GraphicsView *view, int width, int height, float scale)
     glActiveTexture(GL_TEXTURE0);
     for (index = 0; index < view->order->len; index++) {
         GraphicsNode *node = g_ptr_array_index(view->order, index);
-        if (node->mesh) continue;
+        if (node->mesh || !node->enabled) continue;
         glUniform4f(view->sprite_rect, (float) node->x, (float) node->y,
                     (float) node->width, (float) node->height);
         glUniform2f(view->sprite_anchor, (float) node->anchor_x, (float) node->anchor_y);
         glUniform1f(view->sprite_rotation, (float) (node->rotation * G_PI / 180.0));
         glUniform1f(view->sprite_circle, node->circle ? 1.0f : 0.0f);
         glUniform4fv(view->sprite_color, 1, node->color);
+        {
+            float u0 = node->u0;
+            float v0 = node->v0;
+            float u1 = node->u1;
+            float v1 = node->v1;
+            if (u0 == 0.0f && v0 == 0.0f && u1 == 0.0f && v1 == 0.0f) {
+                u1 = 1.0f;
+                v1 = 1.0f;
+            }
+            glUniform4f(view->sprite_uv, u0, v0, u1, v1);
+        }
         glBindTexture(GL_TEXTURE_2D, sprite_texture(view, node->image));
         glDrawArrays(GL_TRIANGLES, 0, 6);
     }
     glDisable(GL_BLEND);
     glBindVertexArray(0);
+}
+
+static void begin_input_frame(GtkWidget *widget, GdkFrameClock *clock)
+{
+    if (clock == NULL && widget != NULL) clock = gtk_widget_get_frame_clock(widget);
+    if (clock != NULL) {
+        input_snapshot_begin_frame(gdk_frame_clock_get_frame_counter(clock));
+        return;
+    }
+    input_snapshot_begin_frame(g_get_monotonic_time());
 }
 
 static gboolean on_render(GtkGLArea *area, GdkGLContext *context, gpointer user_data)
@@ -967,6 +1265,8 @@ static gboolean on_render(GtkGLArea *area, GdkGLContext *context, gpointer user_
     GError *error;
     (void) context;
     if (view->dead) return TRUE;
+    /* Same frame serial as on_tick, so a second call does not clear edges. */
+    begin_input_frame(GTK_WIDGET(area), NULL);
     error = gtk_gl_area_get_error(area);
     if (error != NULL) {
         mark_failed(view, "Graphics is unavailable.");
@@ -986,8 +1286,8 @@ static gboolean on_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer user_d
     GraphicsView *view = user_data;
     int width;
     int height;
-    (void) clock;
     if (view->dead || view->failed) return G_SOURCE_REMOVE;
+    begin_input_frame(widget, clock);
     width = gtk_widget_get_width(widget);
     height = gtk_widget_get_height(widget);
     if (view->animating && view->frame != NULL && width > 0 && height > 0) {
@@ -1103,6 +1403,150 @@ void graphics_view_set_scene_loaded(GraphicsView *view, gboolean loaded)
     if (view != NULL) view->scene_loaded = loaded;
 }
 
+static char *read_embedded_text(const char *path, gpointer user_data, char **error)
+{
+    GError *gerror = NULL;
+    gsize length = 0;
+    char *text;
+    (void) user_data;
+    text = marino_resource_read(path, &length, &gerror);
+    if (text == NULL) {
+        *error = g_strdup(gerror != NULL ? gerror->message : "Embedded resource was not found.");
+        g_clear_error(&gerror);
+        return NULL;
+    }
+    return text;
+}
+
+static void color_from_text(const char *text, float color[4])
+{
+    unsigned long value;
+    char *end = NULL;
+    size_t length;
+    color[0] = color[1] = color[2] = color[3] = 1.0f;
+    if (text == NULL || text[0] != '#') return;
+    length = strlen(text);
+    if (length != 7 && length != 9) return;
+    value = strtoul(text + 1, &end, 16);
+    if (end == NULL || *end != '\0') return;
+    if (length == 7) {
+        color[0] = ((value >> 16) & 255) / 255.0f;
+        color[1] = ((value >> 8) & 255) / 255.0f;
+        color[2] = (value & 255) / 255.0f;
+        return;
+    }
+    color[0] = ((value >> 24) & 255) / 255.0f;
+    color[1] = ((value >> 16) & 255) / 255.0f;
+    color[2] = ((value >> 8) & 255) / 255.0f;
+    color[3] = (value & 255) / 255.0f;
+}
+
+char *graphics_view_apply_scene(GraphicsView *view)
+{
+    GraphicsLoadedScene loaded;
+    GraphicsWorld *world = NULL;
+    GPtrArray *visuals = NULL;
+    GPtrArray *added = NULL;
+    GraphicsCamera camera;
+    char *error = NULL;
+    guint index;
+    if (view == NULL || view->dead || view->failed) return g_strdup("Graphics is unavailable.");
+    if (view->scene == NULL || view->scene[0] == '\0') {
+        view->scene_loaded = TRUE;
+        return NULL;
+    }
+    memset(&loaded, 0, sizeof loaded);
+    error = graphics_scene_load_path(view->scene, read_embedded_text, NULL, &loaded);
+    if (error != NULL) return error;
+    world = graphics_world_new(view->id);
+    for (index = 0; loaded.placements != NULL && index < loaded.placements->len; index++) {
+        error = g_strdup(graphics_world_place(world, g_ptr_array_index(loaded.placements, index)));
+        if (error != NULL && error[0] == '\0') {
+            g_free(error);
+            error = NULL;
+        }
+        if (error != NULL) break;
+    }
+    if (error == NULL && loaded.camera.present) {
+        memset(&camera, 0, sizeof camera);
+        camera.y = 1.2;
+        camera.z = 3.4;
+        camera.fov = 45.0;
+        if (loaded.camera.fields & GRAPHICS_CAMERA_X) camera.x = loaded.camera.camera.x;
+        if (loaded.camera.fields & GRAPHICS_CAMERA_Y) camera.y = loaded.camera.camera.y;
+        if (loaded.camera.fields & GRAPHICS_CAMERA_Z) camera.z = loaded.camera.camera.z;
+        if (loaded.camera.fields & GRAPHICS_CAMERA_TARGET_X) camera.target_x = loaded.camera.camera.target_x;
+        if (loaded.camera.fields & GRAPHICS_CAMERA_TARGET_Y) camera.target_y = loaded.camera.camera.target_y;
+        if (loaded.camera.fields & GRAPHICS_CAMERA_TARGET_Z) camera.target_z = loaded.camera.camera.target_z;
+        if (loaded.camera.fields & GRAPHICS_CAMERA_FOV) camera.fov = loaded.camera.camera.fov;
+        {
+            const char *camera_error = graphics_world_set_camera(world, &camera);
+            if (camera_error != NULL) error = g_strdup(camera_error);
+        }
+    }
+    if (error == NULL) {
+        const char *drain_error = graphics_world_drain(world, NULL, NULL);
+        if (drain_error != NULL) error = g_strdup(drain_error);
+    }
+    if (error == NULL && graphics_world_effective_camera(world, &camera)) {
+        view->camera_x = camera.x;
+        view->camera_y = camera.y;
+        view->camera_z = camera.z;
+        view->target_x = camera.target_x;
+        view->target_y = camera.target_y;
+        view->target_z = camera.target_z;
+        view->fov = camera.fov;
+    }
+    visuals = error == NULL ? graphics_world_visuals(world) : NULL;
+    added = g_ptr_array_new();
+    for (index = 0; error == NULL && visuals != NULL && index < visuals->len; index++) {
+        GraphicsVisual *visual = g_ptr_array_index(visuals, index);
+        GraphicsDesc desc;
+        const char *place_error;
+        memset(&desc, 0, sizeof desc);
+        desc.id = visual->id;
+        desc.shape = visual->shape;
+        desc.x = visual->x;
+        desc.y = visual->y;
+        desc.z = visual->z;
+        desc.width = visual->width;
+        desc.height = visual->height;
+        desc.depth = visual->depth;
+        desc.rotation = visual->rotation;
+        desc.rotation_x = visual->rotation_x;
+        desc.rotation_y = visual->rotation_y;
+        desc.rotation_z = visual->rotation_z;
+        desc.anchor_x = visual->anchor_x;
+        desc.anchor_y = visual->anchor_y;
+        desc.circle = visual->circle;
+        desc.image = visual->image;
+        desc.tag = visual->tag != NULL ? visual->tag : "";
+        desc.layer = visual->layer;
+        desc.fields |= GRAPHICS_TAG | GRAPHICS_LAYER;
+        color_from_text(visual->color, desc.color);
+        place_error = visual->kind == GRAPHICS_PART_MESH
+            ? graphics_view_mesh(view, &desc)
+            : graphics_view_sprite(view, &desc);
+        if (place_error != NULL) {
+            error = g_strdup(place_error);
+            break;
+        }
+        g_ptr_array_add(added, (gpointer) visual->id);
+    }
+    if (error != NULL) {
+        for (index = 0; index < added->len; index++) {
+            graphics_view_remove(view, g_ptr_array_index(added, index));
+        }
+    } else {
+        view->scene_loaded = TRUE;
+    }
+    g_ptr_array_free(added, TRUE);
+    if (visuals != NULL) g_ptr_array_free(visuals, TRUE);
+    graphics_world_free(world);
+    graphics_loaded_scene_clear(&loaded);
+    return error;
+}
+
 const char *graphics_view_describe(GraphicsView *view, const char *id, GraphicsNodeInfo *info)
 {
     GraphicsNode *node;
@@ -1128,6 +1572,59 @@ const char *graphics_view_describe(GraphicsView *view, const char *id, GraphicsN
     memcpy(info->color, node->color, sizeof info->color);
     info->image = g_strdup(node->image != NULL ? node->image : "");
     return NULL;
+}
+
+static GraphicsView *graphics_view_from_widget(GtkWidget *widget)
+{
+    GraphicsView *view;
+    if (widget == NULL) return NULL;
+    view = g_object_get_data(G_OBJECT(widget), "marino-graphics-view");
+    if (view != NULL && !view->dead && view->area != NULL) return view;
+    return NULL;
+}
+
+static GraphicsView *first_graphics_view(GtkWidget *widget)
+{
+    GtkWidget *child;
+    GraphicsView *view;
+    if (widget == NULL) return NULL;
+    view = graphics_view_from_widget(widget);
+    if (view != NULL) return view;
+    for (child = gtk_widget_get_first_child(widget);
+         child != NULL;
+         child = gtk_widget_get_next_sibling(child)) {
+        view = first_graphics_view(child);
+        if (view != NULL) return view;
+    }
+    return NULL;
+}
+
+gboolean graphics_view_control_point(GtkWidget *window, double x, double y,
+                                     double *out_x, double *out_y)
+{
+    GtkWidget *picked;
+    GraphicsView *view;
+    graphene_point_t point;
+    graphene_point_t converted;
+    if (out_x == NULL || out_y == NULL) return FALSE;
+    *out_x = x;
+    *out_y = y;
+    if (window == NULL) return FALSE;
+    picked = gtk_widget_pick(window, x, y, GTK_PICK_DEFAULT);
+    view = NULL;
+    while (picked != NULL) {
+        view = graphics_view_from_widget(picked);
+        if (view != NULL) break;
+        picked = gtk_widget_get_parent(picked);
+    }
+    if (view == NULL) view = first_graphics_view(window);
+    if (view == NULL || view->area == NULL) return FALSE;
+    point.x = (float) x;
+    point.y = (float) y;
+    if (!gtk_widget_compute_point(window, view->area, &point, &converted)) return FALSE;
+    *out_x = converted.x;
+    *out_y = converted.y;
+    return TRUE;
 }
 
 GraphicsView *graphics_view_lookup(const char *id)

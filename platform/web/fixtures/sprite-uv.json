@@ -1,0 +1,27 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        {
+          "id": "pawn",
+          "components": [
+            { "type": "sprite", "image": "hero.png#head", "width": 32, "height": 32 }
+          ]
+        }
+      ]
+    }
+  },
+  "sprites": {
+    "hero.png#head": { "u0": 0, "v0": 0, "u1": 0.5, "v1": 0.5 }
+  },
+  "scene": "ui/play.scene",
+  "expect": {
+    "calls": [],
+    "nodes": [
+      { "id": "pawn", "x": 0, "y": 0, "z": 0, "parent": "" }
+    ],
+    "draw": [
+      { "id": "pawn", "image": "hero.png#head", "u0": 0, "v0": 0, "u1": 0.5, "v1": 0.5 }
+    ]
+  }
+}

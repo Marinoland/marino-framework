@@ -139,6 +139,9 @@ endif()
 if(MARINO_CAP_SOUND)
   list(APPEND MARINO_CAPABILITY_SOURCES sound_player.c)
 endif()
+if(MARINO_CAP_NET)
+  list(APPEND MARINO_CAPABILITY_SOURCES net_client.c)
+endif()
 if(MARINO_CAP_GRAPHICS)
   list(APPEND MARINO_CAPABILITY_SOURCES graphics_view.c graphics_world.c graphics_scene.c graphics_api.c)
 endif()
@@ -153,6 +156,7 @@ add_executable(marino-linux
   menu_renderer.c
   ui_config.c
   action_runtime.c
+  input_snapshot.c
   embedded_resources.c
   window_icon.c
   application_desktop.c

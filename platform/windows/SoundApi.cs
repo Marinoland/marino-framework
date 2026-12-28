@@ -16,6 +16,9 @@ public sealed class SoundApi
     [DllImport("winmm.dll", EntryPoint = "PlaySound")]
     private static extern bool PlaySound(byte[] sound, IntPtr module, uint flags);
 
+    [DllImport("winmm.dll", EntryPoint = "PlaySound", CharSet = CharSet.Unicode)]
+    private static extern bool PlaySoundStop(string? sound, IntPtr module, uint flags);
+
     public void play(JsValue name)
     {
         if (!name.IsString() || name.AsString().Length == 0)
@@ -70,6 +73,12 @@ public sealed class SoundApi
                 warned = true;
             }
         }
+    }
+
+    public void stop()
+    {
+        PlaySoundStop(null, IntPtr.Zero, 0x40);
+        current = null;
     }
 
     private static (double Frequency, int Milliseconds)[]? Notes(string name) => name switch

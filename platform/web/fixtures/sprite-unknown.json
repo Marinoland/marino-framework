@@ -1,0 +1,18 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        {
+          "id": "mark",
+          "components": [
+            { "type": "sprite", "color": "#ff8800", "spin": 1 }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "expect": {
+    "error": "sprite does not support 'spin'."
+  }
+}

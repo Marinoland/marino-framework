@@ -1,0 +1,16 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        { "id": "b", "components": [{ "type": "sprite" }] }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "steps": [
+    { "op": "set", "id": "b", "fields": { "keepWorld": true } }
+  ],
+  "expect": {
+    "error": "keepWorld requires parent."
+  }
+}

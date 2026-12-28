@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>A graphics scene — Marino Framework</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header">
+    <p class="mark"><a href="index.html">Marino Framework</a></p>
+    <p class="series">Tutorials</p>
+  </header>
+  <div class="layout">
+    <nav class="contents" aria-label="Lessons">
+      <p>Lessons</p>
+      <ol>
+        <li><a href="index.html">Start</a></li>
+        <li><a href="first-application.html">A first application</a></li>
+        <li><a href="layout.html">Layout and controls</a></li>
+        <li><a href="scripts.html">Scripts and events</a></li>
+        <li><a href="capabilities.html">Capabilities</a></li>
+        <li><a href="graphics.html" aria-current="page">A graphics scene</a></li>
+        <li><a href="game-2d.html">A 2D game</a></li>
+        <li><a href="game-3d.html">A 3D room</a></li>
+        <li><a href="where-it-runs.html">Where it runs</a></li>
+      </ol>
+    </nav>
+    <main>
+      <h1>A graphics scene</h1>
+      <p class="lede">A graphics control is one world: its own scene, clock, and pause. List <code>graphics</code> on the entry file, then ask for the stage from <code>api.onReady</code>.</p>
+
+      <h2>The project</h2>
+      <p>Use a new directory, <code>~/code/marino_apps/marker/</code>. The entry file lists the component and the interface. Included files cannot list <code>components</code>.</p>
+      <pre><code>{
+  "application": {
+    "name": "Marker",
+    "id": "org.marino.marker"
+  },
+  "components": ["graphics"],
+  "includes": ["ui/ui/ui.ui"]
+}</code></pre>
+      <p>The control uses the same <code>width</code>, <code>height</code>, and <code>aspectRatio</code> as any other control. <code>aspectRatio</code> is width divided by height. <code>scene</code> is a path relative to the project. <code>backgroundColor</code> clears the surface, or <code>#101418</code> when it is omitted.</p>
+      <pre><code>{
+  "ui": {
+    "window": {
+      "title": "Marker",
+      "width": 960,
+      "height": 640,
+      "status": false,
+      "backgroundColor": "#101418",
+      "foregroundColor": "#e8eef5",
+      "layout": {
+        "type": "vertical",
+        "spread": false,
+        "children": [
+          {
+            "id": "stage",
+            "type": "graphics",
+            "width": "100%",
+            "aspectRatio": 1.6,
+            "backgroundColor": "#101418",
+            "scene": "ui/ui/mark.scene"
+          },
+          {
+            "id": "caption",
+            "type": "label",
+            "text": "Click the surface.",
+            "center": true,
+            "margin": 8,
+            "fontSize": "16px",
+            "foregroundColor": "#e8eef5"
+          }
+        ]
+      }
+    },
+    "menus": []
+  }
+}</code></pre>
+
+      <h2>The scene</h2>
+      <p>A <code>.scene</code> file is JSON. <code>objects</code> lists the placed parts. Each part has an <code>id</code> and either a <code>component</code> path, relative to the scene file, or a <code>components</code> array. <code>children</code> lists parts in that part's frame. <code>parent</code> names an id already in the scene. Fields on the scene part replace the same fields from a component file. An empty scene is legal.</p>
+      <pre><code>{
+  "objects": [
+    {
+      "id": "mark",
+      "x": 120,
+      "y": 80,
+      "components": [
+        {
+          "type": "sprite",
+          "width": 48,
+          "height": 48,
+          "circle": true,
+          "color": "#e8c56b"
+        }
+      ]
+    }
+  ]
+}</code></pre>
+      <p>A sprite is a colored rectangle, or a circle when <code>circle</code> is true. Flat drawing uses the top-left corner as the origin and points y down. The sprite's <code>x</code> and <code>y</code> are its anchor, which defaults to the center. Rotation is degrees clockwise. Colors are <code>#RRGGBB</code> or <code>#RRGGBBAA</code>.</p>
+      <p><code>space</code> is <code>screen</code> or <code>world</code> and defaults to <code>screen</code>. A screen sprite ignores the camera. A world sprite is a camera-facing quad. Its y points up, the same axis as a mesh. The next two lessons use world space. This marker stays on the screen.</p>
+      <p><code>image</code> is an optional JPEG, PNG, or GIF path, relative to the project. The image fills the rectangle and is multiplied by the sprite color. <code>path#spriteName</code> uses that sprite's UV window from a texture import. A missing name throws <code>Sprite '&lt;name&gt;' was not found in '&lt;path&gt;'.</code></p>
+
+      <h2>Ask for the stage after the window is up</h2>
+      <p><code>api.graphics.view(id)</code> returns the stage for that control. The first call reads the scene file before it returns. Call it from <code>api.onReady</code>, or from a later frame. A scene script's <code>awake</code> runs before <code>view</code> returns, so <code>awake</code> must not call <code>view</code>.</p>
+      <pre><code>var marker = new function() {
+  this.start = function() {
+    var stage = api.graphics.view("stage");
+    stage.onFrame(function(frame) {
+      var mark;
+      if (frame.width &lt; 1) return;
+      mark = stage.get("mark");
+      dom.setText("caption", "Mark x " + Math.round(mark.x) + ".");
+    });
+    stage.onPointer(function(pointer) {
+      if (pointer.type !== "down") return;
+      stage.set("mark", { x: pointer.x, y: pointer.y });
+    });
+  };
+}();
+
+api.onReady(function() {
+  marker.start();
+});</code></pre>
+      <p><code>onFrame</code> receives <code>{ time, width, height }</code> in seconds and layout pixels. <code>onPointer</code> receives <code>{ type, x, y, pointerId }</code>. <code>type</code> is <code>down</code>, <code>move</code>, or <code>up</code>. <code>stage.get(id)</code> returns the placed part, including position, size, and color. <code>stage.set</code> writes those drawn fields.</p>
+      <p><code>stage.setPause(paused)</code> freezes that control. While it is paused, its scripts and <code>onFrame</code> do not run. <code>stage.setTimeScale(scale)</code> multiplies <code>dt</code>. The scale is a finite number of 0 or more. One frame contributes at most 0.1 seconds.</p>
+
+      <h2>Scene scripts</h2>
+      <p>A component with <code>type</code> <code>script</code> names lifecycle actions with the same <code>{ "function" }</code> shape as a button. The names are <code>awake</code>, <code>start</code>, <code>update</code>, <code>lateUpdate</code>, and <code>onDestroy</code>. At least one is required. The function body receives <code>event</code>. <code>event.type</code> is that name, <code>event.targetId</code> is the node, <code>event.view</code> is the graphics control's id, and <code>event.time</code> and <code>event.dt</code> are seconds.</p>
+      <p>Awake runs before <code>view</code> returns, parents before children. Start runs on the first frame the node is active, then update, then lateUpdate. <code>onDestroy</code> runs children first. A node created during update starts on the following frame. One bad script reports <code>JavaScript action failed:</code> and the others still run.</p>
+      <p>Linux does not run these scene scripts. Windows and Android do. The motion lessons put the walk in <code>update</code> because that is where <code>event.dt</code> arrives, and they say which host steps it.</p>
+      <p>A script may set <code>fields</code>. Each value is a finite number, a string, a boolean, or an array of those. <code>event.fields</code> is a copy. <code>stage.field(id, index, name)</code> returns the live value. <code>stage.setField(id, index, name, value)</code> replaces it. The index is that script's place in the node's <code>components</code>.</p>
+
+      <h2>A component file</h2>
+      <p>A <code>.component</code> file is either one drawable or a prefab. A drawable sets <code>kind</code> to <code>sprite</code> or <code>mesh</code>. A prefab sets <code>components</code> to an array and may set <code>children</code>. A scene part can point at the file with <code>component</code> instead of inlining the array.</p>
+      <pre><code>{
+  "kind": "sprite",
+  "width": 48,
+  "height": 48,
+  "circle": true,
+  "color": "#e8c56b"
+}</code></pre>
+      <p>The built-in mesh shape is <code>box</code>. Further shapes are <code>sphere</code>, <code>plane</code>, <code>quad</code>, <code>capsule</code>, and <code>cylinder</code>. Anything else throws <code>shape must be box, sphere, plane, quad, capsule, or cylinder.</code> Solid drawing is right-handed with y up. A <code>mesh</code> path draws a cooked glTF mesh and ignores <code>shape</code>.</p>
+      <p><code>stage.instantiate</code> adds a part from a component path or an inline <code>components</code> array and returns its id. <code>stage.remove(id)</code> removes that node and its children. <code>stage.load(path)</code> replaces the live scene. The control's <code>scene</code> property stays as it was written. An empty path throws <code>load requires a scene path.</code></p>
+      <div class="note">
+        <p>When the entry sets <code>player.scenes</code>, a player build embeds those scenes, and <code>player.scene</code> must be in the list. <code>stage.load</code> of any other path throws <code>Scene '&lt;path&gt;' is not in the build.</code> When <code>player.scenes</code> is absent, every <code>.scene</code> file is embedded. Studio play can load any scene in the project.</p>
+      </div>
+
+      <nav class="pager" aria-label="Lessons">
+        <a href="capabilities.html">Capabilities</a>
+        <a href="game-2d.html">A 2D game</a>
+      </nav>
+    </main>
+  </div>
+</body>
+</html>

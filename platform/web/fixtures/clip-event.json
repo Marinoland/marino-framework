@@ -1,0 +1,58 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        {
+          "id": "actor",
+          "components": [
+            { "type": "sprite", "image": "hero.png", "width": 32, "height": 32 },
+            {
+              "type": "animator",
+              "clips": { "walk": "clips/walk.clip.json" },
+              "states": [
+                { "name": "walk", "clip": "walk", "speed": 1, "loop": true }
+              ],
+              "default": "walk",
+              "transitions": [],
+              "parameters": {}
+            }
+          ]
+        }
+      ]
+    },
+    "clips/walk.clip.json": {
+      "length": 0.15,
+      "tracks": [
+        {
+          "path": "0.frame",
+          "keys": [
+            { "time": 0, "value": "idle" },
+            { "time": 0.08, "value": "run" }
+          ]
+        }
+      ],
+      "events": [
+        { "time": 0, "function": "foot.step()" }
+      ]
+    }
+  },
+  "sprites": {
+    "hero.png#idle": { "u0": 0, "v0": 0, "u1": 0.5, "v1": 1 },
+    "hero.png#run": { "u0": 0.5, "v0": 0, "u1": 1, "v1": 1 }
+  },
+  "scene": "ui/play.scene",
+  "steps": [
+    { "op": "frame", "dt": 0.1 },
+    { "op": "frame", "dt": 0.1 }
+  ],
+  "expect": {
+    "calls": ["clip:actor:0:{\"value\":0}"],
+    "nodes": [
+      { "id": "actor", "x": 0, "y": 0, "z": 0, "parent": "" }
+    ],
+    "draws": [
+      [{ "id": "actor", "u0": 0.5, "v0": 0, "u1": 1, "v1": 1 }],
+      [{ "id": "actor", "u0": 0, "v0": 0, "u1": 0.5, "v1": 1 }]
+    ]
+  }
+}

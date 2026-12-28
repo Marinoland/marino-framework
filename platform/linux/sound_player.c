@@ -4,6 +4,7 @@
 
 #include <gio/gio.h>
 #include <math.h>
+#include <signal.h>
 #include <string.h>
 
 #define SOUND_RATE 22050
@@ -122,21 +123,37 @@ cached_wav(const char *name, const SoundNote *notes, gsize count, GError **error
     return path;
 }
 
+static GPid legacy_pid = 0;
+
+static void
+stop_legacy_player(void)
+{
+    if (legacy_pid == 0) return;
+    kill((pid_t) legacy_pid, SIGTERM);
+    g_spawn_close_pid(legacy_pid);
+    legacy_pid = 0;
+}
+
 static gboolean
 spawn_player(const char *path)
 {
     const char *players[] = { "pw-play", "paplay", "aplay", NULL };
     guint index;
+    stop_legacy_player();
     for (index = 0; players[index] != NULL; index++) {
         char *program = g_find_program_in_path(players[index]);
         if (program == NULL) continue;
         char *argv[] = { program, (char *) path, NULL };
+        GPid pid = 0;
         gboolean spawned = g_spawn_async(
             NULL, argv, NULL,
             G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
-            NULL, NULL, NULL, NULL);
+            NULL, NULL, &pid, NULL);
         g_free(program);
-        if (spawned) return TRUE;
+        if (spawned) {
+            legacy_pid = pid;
+            return TRUE;
+        }
     }
     return FALSE;
 }
@@ -227,4 +244,10 @@ marino_sound_play(const char *name, GError **error)
     }
     g_free(path);
     return TRUE;
+}
+
+void
+marino_sound_stop(void)
+{
+    stop_legacy_player();
 }

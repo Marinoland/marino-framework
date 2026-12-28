@@ -1,0 +1,45 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        {
+          "id": "root",
+          "components": [
+            { "type": "sprite", "color": "#112233" }
+          ],
+          "children": [
+            {
+              "id": "pawn",
+              "components": [
+                { "type": "sprite", "color": "#445566" },
+                {
+                  "type": "script",
+                  "awake": { "function": "pawn.awake()" },
+                  "onEnable": { "function": "pawn.onEnable()" },
+                  "onDisable": { "function": "pawn.onDisable()" }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "steps": [
+    { "op": "set", "id": "root", "fields": { "enabled": false } },
+    { "op": "set", "id": "root", "fields": { "enabled": true } }
+  ],
+  "expect": {
+    "calls": [
+      "awake:pawn:0",
+      "onEnable:pawn:0",
+      "onDisable:pawn:0",
+      "onEnable:pawn:0"
+    ],
+    "nodes": [
+      { "id": "root", "parent": "", "x": 0, "y": 0, "z": 0 },
+      { "id": "pawn", "parent": "root", "x": 0, "y": 0, "z": 0 }
+    ]
+  }
+}

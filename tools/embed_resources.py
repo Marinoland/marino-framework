@@ -209,6 +209,141 @@ def with_splash(project_dir: Path, files: list[tuple[str, bytes]]) -> list[tuple
     return files
 
 
+def resolve_inside(base_dir: str, raw: str, label: str) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        raise SystemExit(f"{label} must be a non-empty path inside the project.")
+    relative = raw.strip().replace("\\", "/")
+    hash_at = relative.find("#")
+    if hash_at >= 0:
+        relative = relative[:hash_at]
+    if relative.startswith("/") or (len(relative) >= 2 and relative[1] == ":"):
+        raise SystemExit(f"{label} must stay inside the project.")
+    combined = f"{base_dir}/{relative}" if base_dir else relative
+    parts: list[str] = []
+    for segment in combined.split("/"):
+        if segment in ("", "."):
+            continue
+        if segment == "..":
+            if not parts:
+                raise SystemExit(f"{label} must stay inside the project.")
+            parts.pop()
+        else:
+            parts.append(segment)
+    if not parts:
+        raise SystemExit(f"{label} must be a non-empty path inside the project.")
+    return "/".join(parts)
+
+
+def listed_scenes(files: list[tuple[str, bytes]]) -> set[str] | None:
+    """Scene paths named by player.scenes. None means every scene stays."""
+    for name, data in files:
+        if "/" in name or not name.endswith(".mfproj"):
+            continue
+        try:
+            document = json.loads(data.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        player = document.get("player") if isinstance(document, dict) else None
+        if not isinstance(player, dict) or "scenes" not in player:
+            return None
+        scenes = player.get("scenes")
+        if not isinstance(scenes, list) or not all(isinstance(item, str) for item in scenes):
+            return None
+        return set(scenes)
+    return None
+
+
+def with_reached(project_dir: Path, files: list[tuple[str, bytes]]) -> list[tuple[str, bytes]]:
+    """Embed files named by scene and component image and component fields."""
+    root = project_dir.resolve()
+    allowed = listed_scenes(files)
+    if allowed is not None:
+        files[:] = [
+            item for item in files
+            if not item[0].endswith(".scene") or item[0] in allowed
+        ]
+    by_name = {name: data for name, data in files}
+    pending = [name for name in by_name if name.endswith(".scene") or name.endswith(".component")]
+    seen: set[str] = set()
+
+    def consider(relative: str, label: str, follow: bool) -> None:
+        path = root.joinpath(*relative.split("/"))
+        if not path.is_file():
+            return
+        resolved = path.resolve()
+        if resolved != root and root not in resolved.parents:
+            raise SystemExit(f"{label} must stay inside the project.")
+        data = resolved.read_bytes()
+        add_embedded(files, relative, data)
+        by_name[relative] = data
+        if follow and relative not in seen:
+            pending.append(relative)
+        for extra in (
+            f"imported/{relative}",
+            f"imported/{relative}.json",
+            f"imported/{relative}.pcm",
+        ):
+            extra_path = root.joinpath(*extra.split("/"))
+            if not extra_path.is_file():
+                continue
+            extra_resolved = extra_path.resolve()
+            if extra_resolved != root and root not in extra_resolved.parents:
+                raise SystemExit(f"{label} must stay inside the project.")
+            add_embedded(files, extra, extra_resolved.read_bytes())
+
+    def walk(node: object, base: str) -> None:
+        if isinstance(node, dict):
+            component = node.get("component")
+            if isinstance(component, str):
+                consider(resolve_inside(base, component, "component"), "component", True)
+            image = node.get("image")
+            if isinstance(image, str):
+                consider(resolve_inside("", image, "image"), "image", False)
+            for key in ("children", "objects", "components"):
+                children = node.get(key)
+                if isinstance(children, list):
+                    for child in children:
+                        walk(child, base)
+        elif isinstance(node, list):
+            for child in node:
+                walk(child, base)
+
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        data = by_name.get(current)
+        if data is None:
+            continue
+        try:
+            document = json.loads(data.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise SystemExit(f"{current} is not valid JSON: {error}")
+        walk(document, current.rpartition("/")[0])
+    files.sort(key=lambda item: item[0])
+    return files
+
+
+def with_imported(project_dir: Path, files: list[tuple[str, bytes]]) -> list[tuple[str, bytes]]:
+    root = project_dir.resolve()
+    imported = root / "imported"
+    if not imported.is_dir():
+        return files
+    for directory, dirnames, filenames in os.walk(imported):
+        dirnames[:] = [name for name in dirnames if name.lower() not in EXCLUDED_DIRS]
+        for filename in filenames:
+            path = Path(directory) / filename
+            if path.is_symlink():
+                continue
+            resolved = path.resolve()
+            if resolved != root and root not in resolved.parents:
+                continue
+            add_embedded(files, resolved.relative_to(root).as_posix(), resolved.read_bytes())
+    files.sort(key=lambda item: item[0])
+    return files
+
+
 def quote(value: str) -> str:
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped}"'
@@ -478,6 +613,49 @@ def self_test() -> None:
         js_names = [name for name, _data in collect(root) if name.endswith(".js")]
         if js_names != ["app.js"]:
             raise SystemExit(f"test scripts were not excluded: {js_names}")
+        (root / "assets").mkdir()
+        (root / "assets" / "hero.png").write_bytes(b"\x89PNG hero")
+        (root / "level.scene").write_text(json.dumps({
+            "objects": [{
+                "id": "pawn",
+                "components": [{"type": "sprite", "image": "assets/hero.png"}],
+            }],
+        }), encoding="utf-8")
+        (root / "sample.mfproj").write_text(json.dumps({
+            "application": {"name": "Sample"},
+        }), encoding="utf-8")
+        reached = [name for name, _contents in with_reached(root, with_splash(root, collect(root)))]
+        if "assets/hero.png" not in reached or "level.scene" not in reached:
+            raise SystemExit(f"scene image was not embedded: {reached}")
+        (root / "sample.mfproj").write_text(json.dumps({
+            "application": {"name": "Sample"},
+            "resources": ["assets/hero.png"],
+        }), encoding="utf-8")
+        once = [name for name, _contents in with_reached(root, with_splash(root, collect(root)))]
+        if once.count("assets/hero.png") != 1:
+            raise SystemExit(f"scene image was embedded twice: {once}")
+        (root / "extra.scene").write_text(json.dumps({"objects": []}), encoding="utf-8")
+        (root / "secret.scene").write_text(json.dumps({"objects": []}), encoding="utf-8")
+        (root / "sample.mfproj").write_text(json.dumps({
+            "application": {"name": "Sample"},
+            "player": {
+                "scene": "level.scene",
+                "scenes": ["level.scene", "extra.scene"],
+            },
+        }), encoding="utf-8")
+        listed = [name for name, _contents in with_reached(root, with_splash(root, collect(root)))]
+        if "level.scene" not in listed or "extra.scene" not in listed or "secret.scene" in listed:
+            raise SystemExit(f"scene list was not applied: {listed}")
+        (root / "level.scene").write_text(json.dumps({
+            "objects": [{"id": "pawn", "image": "../hero.png"}],
+        }), encoding="utf-8")
+        try:
+            with_reached(root, with_splash(root, collect(root)))
+        except SystemExit as error:
+            if "image must stay inside the project" not in str(error):
+                raise
+        else:
+            raise SystemExit("scene image escape was accepted")
     print("embed_resources self-test passed")
 
 
@@ -495,7 +673,12 @@ def main() -> None:
     args = parser.parse_args()
 
     project_dir = args.project_dir.resolve()
-    files = with_splash(project_dir, collect(project_dir))
+    from cook_assets import cook_project
+    cook_project(project_dir)
+    files = with_imported(
+        project_dir,
+        with_reached(project_dir, with_splash(project_dir, collect(project_dir))),
+    )
     project_name = project_dir.name
     emitters = {
         "c": lambda: emit_c(files),

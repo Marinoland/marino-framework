@@ -11,7 +11,8 @@ namespace Marino.Windows;
 
 public sealed class WorkspaceApi
 {
-    private const long MaxBytes = 8 * 1024 * 1024;
+    private const long TextMaxBytes = 8 * 1024 * 1024;
+    private const long BinaryMaxBytes = 64 * 1024 * 1024;
     private static readonly Regex NamePattern = new("^[A-Za-z0-9][A-Za-z0-9._-]*$", RegexOptions.CultureInvariant);
     private static readonly HashSet<string> ImportExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -646,9 +647,15 @@ public sealed class WorkspaceApi
         return full;
     }
 
-    private static void AssertSize(long size)
+    private static void AssertSize(long size, bool binary)
     {
-        if (size > MaxBytes) throw new InvalidOperationException("File is larger than 8 MB.");
+        long cap = binary ? BinaryMaxBytes : TextMaxBytes;
+        if (size > cap)
+        {
+            throw new InvalidOperationException(binary
+                ? "File is larger than 64 MB."
+                : "File is larger than 8 MB.");
+        }
     }
 
     private static byte[] DecodeBase64(string data)
@@ -661,7 +668,7 @@ public sealed class WorkspaceApi
         try
         {
             byte[] bytes = Convert.FromBase64String(clean);
-            AssertSize(bytes.Length);
+            AssertSize(bytes.Length, true);
             return bytes;
         }
         catch (FormatException)
@@ -730,7 +737,7 @@ public sealed class WorkspaceApi
     {
         string full = Child(ProjectDir(project), relative, false);
         if (!File.Exists(full) || Directory.Exists(full)) throw new InvalidOperationException("File not found.");
-        AssertSize(new FileInfo(full).Length);
+        AssertSize(new FileInfo(full).Length, false);
         return new JsString(File.ReadAllText(full));
     }
 
@@ -739,7 +746,7 @@ public sealed class WorkspaceApi
         string full = Child(ProjectDir(project), relative, false);
         if (!File.Exists(full) || Directory.Exists(full)) throw new InvalidOperationException("File not found.");
         byte[] data = File.ReadAllBytes(full);
-        AssertSize(data.Length);
+        AssertSize(data.Length, true);
         return new JsString(Convert.ToBase64String(data));
     }
 
@@ -754,7 +761,7 @@ public sealed class WorkspaceApi
 
     private JsValue WriteText(string project, string relative, string text)
     {
-        AssertSize(Encoding.UTF8.GetByteCount(text));
+        AssertSize(Encoding.UTF8.GetByteCount(text), false);
         string full = PrepareWrite(project, relative);
         File.WriteAllText(full, text);
         return Status(Relative(relative, false));
@@ -876,7 +883,7 @@ public sealed class WorkspaceApi
         string extension = Path.GetExtension(name).TrimStart('.').ToLowerInvariant();
         if (!ImportExtensions.Contains(extension)) throw new InvalidOperationException("That file type cannot be imported.");
         byte[] bytes = File.ReadAllBytes(source);
-        AssertSize(bytes.Length);
+        AssertSize(bytes.Length, true);
         string folderRel = Relative(directory, true);
         string folder = Child(ProjectDir(project), folderRel, true);
         if (File.Exists(folder) && !Directory.Exists(folder)) throw new InvalidOperationException("File not found.");

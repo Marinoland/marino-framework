@@ -12,6 +12,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="world-fixture/**/*.cs" />
     <PackageReference Include="Jint" Version="4.2.0" />
     <MarinoProjectFiles Include="$(MarinoProjectDir)/**/*.mfproj"
                         Exclude="$(MarinoProjectDir)/build/**" />
@@ -99,6 +100,7 @@
       <DefineConstants Condition="$([System.String]::Copy('$(MarinoCapabilities)').Contains('http'))">$(DefineConstants);MARINO_CAP_HTTP</DefineConstants>
       <DefineConstants Condition="$([System.String]::Copy('$(MarinoCapabilities)').Contains('oauth'))">$(DefineConstants);MARINO_CAP_OAUTH</DefineConstants>
       <DefineConstants Condition="$([System.String]::Copy('$(MarinoCapabilities)').Contains('sound'))">$(DefineConstants);MARINO_CAP_SOUND</DefineConstants>
+      <DefineConstants Condition="$([System.String]::Copy('$(MarinoCapabilities)').Contains('net'))">$(DefineConstants);MARINO_CAP_NET</DefineConstants>
       <DefineConstants Condition="$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))">$(DefineConstants);MARINO_CAP_GRAPHICS</DefineConstants>
       <DefineConstants Condition="$([System.String]::Copy('$(MarinoCapabilities)').Contains('workspace'))">$(DefineConstants);MARINO_CAP_WORKSPACE</DefineConstants>
     </PropertyGroup>
@@ -108,9 +110,11 @@
       <Compile Remove="HttpClientApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('http'))" />
       <Compile Remove="OauthApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('oauth'))" />
       <Compile Remove="SoundApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('sound'))" />
+      <Compile Remove="NetApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('net'))" />
       <Compile Remove="GraphicsApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
       <Compile Remove="GraphicsDevice.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
       <Compile Remove="GraphicsWorld.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
+      <Compile Remove="GraphicsMotion.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
       <Compile Remove="WorkspaceApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('workspace'))" />
     </ItemGroup>
   </Target>

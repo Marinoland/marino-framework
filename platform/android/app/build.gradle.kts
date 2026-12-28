@@ -427,6 +427,7 @@ android {
             if (capabilityEnabled("http")) java.srcDir("src/http/java")
             if (capabilityEnabled("oauth")) java.srcDir("src/oauth/java")
             if (capabilityEnabled("sound")) java.srcDir("src/sound/java")
+            if (capabilityEnabled("net")) java.srcDir("src/net/java")
             if (capabilityEnabled("accelerometer")) java.srcDir("src/accelerometer/java")
             if (capabilityEnabled("ads")) java.srcDir("src/ads/java")
             if (capabilityEnabled("graphics")) java.srcDir("src/graphics/java")

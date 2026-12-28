@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tutorials — Marino Framework</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header">
+    <p class="mark"><a href="index.html">Marino Framework</a></p>
+    <p class="series">Tutorials</p>
+  </header>
+  <div class="layout">
+    <nav class="contents" aria-label="Lessons">
+      <p>Lessons</p>
+      <ol>
+        <li><a href="index.html" aria-current="page">Start</a></li>
+        <li><a href="first-application.html">A first application</a></li>
+        <li><a href="layout.html">Layout and controls</a></li>
+        <li><a href="scripts.html">Scripts and events</a></li>
+        <li><a href="capabilities.html">Capabilities</a></li>
+        <li><a href="graphics.html">A graphics scene</a></li>
+        <li><a href="game-2d.html">A 2D game</a></li>
+        <li><a href="game-3d.html">A 3D room</a></li>
+        <li><a href="where-it-runs.html">Where it runs</a></li>
+      </ol>
+    </nav>
+    <main>
+      <h1>Using Marino Framework</h1>
+      <p class="lede">These lessons build a small application, then a 2D scene and a 3D room, with the same project files the framework builds for Linux, Windows, Android, and the web.</p>
+      <p>A project is JSON. The entry file is <code>&lt;name&gt;.mfproj</code>. Interface files are <code>.ui</code>. JavaScript is ES5, in one shared global, and every embedded <code>.js</code> file loads on its own. Games add a <code>graphics</code> control, a <code>.scene</code> file, and scripts that run on the stage.</p>
+      <p>The reference for every field is the <a href="../../README.md">framework README</a>. These pages walk through a working shape and say where a call actually runs. Sample projects in this repository, including Platformer and Room, use the same files. Leave those projects as they are and write a new one.</p>
+      <h2>Applications</h2>
+      <ol class="lesson-list">
+        <li>
+          <a href="first-application.html">A first application</a>
+          <p>Create the project, a window, a button, and a script, then build it.</p>
+        </li>
+        <li>
+          <a href="layout.html">Layout and controls</a>
+          <p>Stack and split controls, respond to width, and add a menu.</p>
+        </li>
+        <li>
+          <a href="scripts.html">Scripts and events</a>
+          <p>Share one global, handle clicks and typing, and use the host timers.</p>
+        </li>
+        <li>
+          <a href="capabilities.html">Capabilities</a>
+          <p>Turn on sound, files, and HTTP by listing them on the entry file.</p>
+        </li>
+      </ol>
+      <h2>Games</h2>
+      <ol class="lesson-list">
+        <li>
+          <a href="graphics.html">A graphics scene</a>
+          <p>Place a graphics control, load a scene, and move a sprite with the pointer.</p>
+        </li>
+        <li>
+          <a href="game-2d.html">A 2D game</a>
+          <p>Bind keys to an action, draw a character, and slide it in the web world.</p>
+        </li>
+        <li>
+          <a href="game-3d.html">A 3D room</a>
+          <p>Place a floor, a capsule, lights, and a camera that follows.</p>
+        </li>
+        <li>
+          <a href="where-it-runs.html">Where it runs</a>
+          <p>Which hosts draw the scene, which step the solvers, and which calls throw.</p>
+        </li>
+      </ol>
+      <nav class="pager" aria-label="Next">
+        <span></span>
+        <a href="first-application.html">A first application</a>
+      </nav>
+    </main>
+  </div>
+</body>
+</html>

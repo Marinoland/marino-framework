@@ -1,4 +1,5 @@
 import { normalizeResourcePath } from "./resource-codec.js";
+import { createMixer, playLegacy, stopLegacy, synthesizeNotes } from "./sound-mixer.js";
 
 const SOUNDS = {
   tap: [[740, 0.05]],
@@ -17,6 +18,19 @@ export class SoundApi {
     this.resources = resources || null;
     this.clips = new Map();
     this.playing = null;
+    this.mixer = createMixer(44100);
+  }
+
+  stop() {
+    stopLegacy(this.mixer);
+    if (this.playing !== null) {
+      try {
+        this.playing.stop();
+      } catch (error) {
+        this.playing = null;
+      }
+      this.playing = null;
+    }
   }
 
   ensureContext() {
@@ -86,7 +100,13 @@ export class SoundApi {
     if (typeof name !== "string" || name === "") {
       throw new Error("sound.play requires a sound name.");
     }
-    if (name.length >= 4 && name.slice(-4).toLowerCase() === ".wav") {
+    const notes = SOUNDS[name];
+    const wav = name.length >= 4 && name.slice(-4).toLowerCase() === ".wav";
+    if (notes === undefined && !wav) throw new Error(`Unknown sound '${name}'.`);
+    if (notes !== undefined) playLegacy(this.mixer, synthesizeNotes(notes, this.mixer.rate, name));
+    else playLegacy(this.mixer, { samples: new Float32Array([0]), rate: this.mixer.rate, id: name });
+    if (typeof window === "undefined") return;
+    if (wav) {
       try {
         this.playClip(name);
       } catch (error) {
@@ -97,10 +117,6 @@ export class SoundApi {
         }
       }
       return;
-    }
-    const notes = SOUNDS[name];
-    if (notes === undefined) {
-      throw new Error(`Unknown sound '${name}'.`);
     }
     try {
       const audio = this.ensureContext();

@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Where it runs — Marino Framework</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header">
+    <p class="mark"><a href="index.html">Marino Framework</a></p>
+    <p class="series">Tutorials</p>
+  </header>
+  <div class="layout">
+    <nav class="contents" aria-label="Lessons">
+      <p>Lessons</p>
+      <ol>
+        <li><a href="index.html">Start</a></li>
+        <li><a href="first-application.html">A first application</a></li>
+        <li><a href="layout.html">Layout and controls</a></li>
+        <li><a href="scripts.html">Scripts and events</a></li>
+        <li><a href="capabilities.html">Capabilities</a></li>
+        <li><a href="graphics.html">A graphics scene</a></li>
+        <li><a href="game-2d.html">A 2D game</a></li>
+        <li><a href="game-3d.html">A 3D room</a></li>
+        <li><a href="where-it-runs.html" aria-current="page">Where it runs</a></li>
+      </ol>
+    </nav>
+    <main>
+      <h1>Where it runs</h1>
+      <p class="lede">The four hosts build the same project. The window, the controls, and the application scripts are the shared surface. The game solvers in these lessons run in the web world.</p>
+
+      <h2>The four hosts</h2>
+      <table>
+        <thead>
+          <tr><th>Platform</th><th>UI</th><th>Scripts</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Linux</td><td>GTK 4</td><td>JavaScriptCore</td></tr>
+          <tr><td>Windows</td><td>.NET 8 Windows Forms</td><td>Jint</td></tr>
+          <tr><td>Android</td><td>Kotlin and the Android UI</td><td>Rhino 1.7.15</td></tr>
+          <tr><td>Web</td><td>HTML and CSS</td><td>the browser</td></tr>
+        </tbody>
+      </table>
+      <p>Application scripts load on all four, in one shared global, from every embedded <code>.js</code> file. Scene scripts run on the web, on Windows, and on Android. Linux does not run them. An application action, and a handler passed to <code>api.setInterval</code>, reports <code>JavaScript action failed:</code> followed by the message. A scene script reports <code>JavaScript action failed (&lt;id&gt;):</code>. A stage timer reports <code>JavaScript action failed (timer &lt;id&gt;):</code>.</p>
+      <p><code>window.width</code> and <code>window.height</code> size Linux and Windows. Android and the web fill the screen. <code>api.platform()</code> tells the script which host it is on.</p>
+
+      <h2>What the stage does</h2>
+      <p>Every host that lists <code>graphics</code> can show the graphics control, read the scene, and draw. <code>api.graphics.view</code>, <code>onFrame</code>, <code>onPointer</code>, <code>get</code>, and <code>set</code> are the calls the marker lesson uses.</p>
+      <p>The Linux stage keeps one drawable per id. Calls that belong to the wider world throw <code>The Linux stage keeps one drawable per id.</code> That list includes <code>move2d</code>, <code>move3d</code>, <code>raycast3d</code>, <code>setField</code>, <code>load</code>, <code>replicate</code>, <code>remote</code>, and <code>interest</code>. The framework README lists the rest.</p>
+      <p><code>move2d</code> and <code>move3d</code> exist on the web stage. The web world steps those moves, along with bodies, contacts, tile boxes, joints, particles, trails, and timelines. Windows and Android run a scene script and do not provide <code>move2d</code> or <code>move3d</code>. An update that calls one reports <code>JavaScript action failed (&lt;id&gt;):</code> and leaves the pose at the authored value. A character placed at y 1 in the room stays at y 1 on those players. The web build is the one that slides and falls.</p>
+
+      <h2>What the players draw</h2>
+      <p>A lit world sprite multiplies its color by lights in the web world. Omitted <code>lit</code> stays unlit. Linux, Windows, and Android still draw the unlit sprite. A <code>lod</code> component chooses a mesh in the web draw list. The players still draw the node's own mesh. A <code>skin</code> palette is tested on the web. The players still draw the unskinned mesh. Ten identical boxes are one draw call on the web. The players submit one draw per node.</p>
+      <p><code>player.quality.msaa</code> is 1, 2, or 4. Anything else throws <code>msaa must be 1, 2, or 4.</code> The default is 1. If the device refuses the count, the renderer uses 1 and logs <code>MSAA &lt;n&gt; is unavailable.</code> <code>player.quality.grade</code> true enables a color matrix from <code>player.grade</code>, with <code>contrast</code>, <code>brightness</code>, and <code>saturate</code>. The web math covers that matrix. The full-control pass is not running on a device.</p>
+      <p><code>api.net</code> checks the message size on the web, Linux, Windows, and Android. This build does not open a live socket. <code>stage.replicate</code>, <code>stage.remote</code>, and <code>stage.interest</code> describe spawn, state, and interest messages for a host that has peers. With no peers, that work does nothing. On Linux those three calls throw the flat-stage sentence.</p>
+
+      <h2>Build the host you mean to play</h2>
+      <p>From the framework directory:</p>
+      <pre><code>./bin/marino build "$HOME/code/marino_apps/&lt;project&gt;" web
+./bin/marino run "$HOME/code/marino_apps/&lt;project&gt;" web</code></pre>
+      <p>Replace <code>web</code> with <code>linux</code>, <code>windows</code>, or <code>android</code> to build that player. On Windows, use <code>bin\marino.bat</code>. Output is <code>&lt;project&gt;/build/&lt;platform&gt;/</code>. A release build adds <code>--release</code>.</p>
+      <p>Use the web build to confirm a scene script, a character step, and a camera follow. Use a native build to confirm the window, the menus, and the drawing of the authored scene. When a native pose does not move, the solver for that pose has not been stepped on that player.</p>
+
+      <nav class="pager" aria-label="Lessons">
+        <a href="game-3d.html">A 3D room</a>
+        <a href="index.html">Start</a>
+      </nav>
+    </main>
+  </div>
+</body>
+</html>

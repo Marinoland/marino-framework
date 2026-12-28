@@ -61,6 +61,8 @@ internal class JavaScriptActionRuntime(
         api.notifyReady()
     }
 
+    internal fun input(): InputSnapshot = api.input
+
     internal fun close() {
         api.cancelIntervals()
     }

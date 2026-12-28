@@ -5,6 +5,10 @@
 #include "control_renderer.h"
 #include "javascript_highlight.h"
 #include "embedded_resources.h"
+#include "input_snapshot.h"
+#if MARINO_CAP_GRAPHICS
+#include "graphics_view.h"
+#endif
 #if MARINO_CAP_CRYPTO
 #include "crypto_client.h"
 #endif
@@ -20,6 +24,9 @@
 #if MARINO_CAP_SOUND
 #include "sound_player.h"
 #endif
+#if MARINO_CAP_NET
+#include "net_client.h"
+#endif
 #if MARINO_CAP_GRAPHICS
 #include "graphics_api.h"
 #endif
@@ -29,6 +36,8 @@
 
 #include <JavaScriptCore/JavaScript.h>
 #include <gdk/gdkkeysyms.h>
+#include <limits.h>
+#include <math.h>
 #include <string.h>
 
 #ifndef MARINO_PROJECT_NAME
@@ -733,10 +742,56 @@ sound_play(JSContextRef context,
     g_free(name);
     return JSValueMakeUndefined(context);
 }
+
+static JSValueRef
+sound_stop(JSContextRef context,
+           JSObjectRef function,
+           JSObjectRef this_object,
+           size_t argument_count,
+           const JSValueRef arguments[],
+           JSValueRef *exception)
+{
+    (void) context;
+    (void) function;
+    (void) this_object;
+    (void) argument_count;
+    (void) arguments;
+    (void) exception;
+    marino_sound_stop();
+    return JSValueMakeUndefined(context);
+}
 #endif
+
+static JSValueRef
+api_log(JSContextRef context,
+        JSObjectRef function,
+        JSObjectRef this_object,
+        size_t argument_count,
+        const JSValueRef arguments[],
+        JSValueRef *exception)
+{
+    char *text;
+    char *cursor;
+    (void) function;
+    (void) this_object;
+    (void) exception;
+    if (argument_count < 1 || JSValueIsUndefined(context, arguments[0])) {
+        g_message("%s", "");
+        return JSValueMakeUndefined(context);
+    }
+    text = js_string(context, arguments[0]);
+    if (text == NULL) text = g_strdup("");
+    for (cursor = text; *cursor != '\0'; cursor++) {
+        if (*cursor == '\n' || *cursor == '\r') *cursor = ' ';
+    }
+    g_message("%s", text);
+    g_free(text);
+    return JSValueMakeUndefined(context);
+}
 
 static JSStaticFunction api_functions[] = {
     { "platform", api_platform, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "log", api_log, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "messageBox", api_message_box, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "quit", api_quit, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "confirm", api_confirm, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
@@ -758,6 +813,87 @@ static JSStaticFunction clipboard_functions[] = {
 #if MARINO_CAP_SOUND
 static JSStaticFunction sound_functions[] = {
     { "play", sound_play, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "stop", sound_stop, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { NULL, NULL, 0 }
+};
+#endif
+
+#if MARINO_CAP_NET
+static JSValueRef
+net_host(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+         size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    (void) function;
+    (void) this_object;
+    (void) argument_count;
+    (void) arguments;
+    (void) exception;
+    return JSValueMakeUndefined(context);
+}
+
+static JSValueRef
+net_join(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+         size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    (void) function;
+    (void) this_object;
+    (void) argument_count;
+    (void) arguments;
+    (void) exception;
+    return JSValueMakeUndefined(context);
+}
+
+static JSValueRef
+net_send(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+         size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    char *text;
+    GError *error = NULL;
+    (void) function;
+    (void) this_object;
+    if (argument_count < 1 || !JSValueIsString(context, arguments[0])) {
+        set_exception(context, exception, "Net message must be a string.");
+        return JSValueMakeUndefined(context);
+    }
+    text = js_string(context, arguments[0]);
+    if (!marino_net_send(text, &error)) {
+        set_exception(context, exception, error != NULL ? error->message : "Net message exceeds 64 KB.");
+    }
+    g_clear_error(&error);
+    g_free(text);
+    return JSValueMakeUndefined(context);
+}
+
+static JSValueRef
+net_on_message(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+               size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    (void) function;
+    (void) this_object;
+    (void) argument_count;
+    (void) arguments;
+    (void) exception;
+    return JSValueMakeUndefined(context);
+}
+
+static JSValueRef
+net_on_close(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+             size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    (void) function;
+    (void) this_object;
+    (void) argument_count;
+    (void) arguments;
+    (void) exception;
+    return JSValueMakeUndefined(context);
+}
+
+static JSStaticFunction net_functions[] = {
+    { "host", net_host, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "join", net_join, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "send", net_send, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "onMessage", net_on_message, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "onClose", net_on_close, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { NULL, NULL, 0 }
 };
 #endif
@@ -4037,6 +4173,186 @@ call_action_source(ActionRuntime *runtime,
     return result;
 }
 
+static JSValueRef
+input_down(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+           size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    char *code;
+    gboolean down;
+    (void) function;
+    (void) this_object;
+    (void) exception;
+    if (argument_count < 1 || !JSValueIsString(context, arguments[0])) {
+        return JSValueMakeBoolean(context, FALSE);
+    }
+    code = js_string(context, arguments[0]);
+    down = input_snapshot_down(code);
+    g_free(code);
+    return JSValueMakeBoolean(context, down);
+}
+
+static JSValueRef
+input_pressed(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+              size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    char *name;
+    gboolean pressed;
+    (void) function;
+    (void) this_object;
+    (void) exception;
+    if (argument_count < 1 || !JSValueIsString(context, arguments[0])) {
+        return JSValueMakeBoolean(context, FALSE);
+    }
+    name = js_string(context, arguments[0]);
+    pressed = input_snapshot_pressed(name);
+    g_free(name);
+    return JSValueMakeBoolean(context, pressed);
+}
+
+static JSValueRef
+input_released(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+               size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    char *name;
+    gboolean released;
+    (void) function;
+    (void) this_object;
+    (void) exception;
+    if (argument_count < 1 || !JSValueIsString(context, arguments[0])) {
+        return JSValueMakeBoolean(context, FALSE);
+    }
+    name = js_string(context, arguments[0]);
+    released = input_snapshot_released(name);
+    g_free(name);
+    return JSValueMakeBoolean(context, released);
+}
+
+static JSObjectRef
+input_point_object(JSContextRef context, double x, double y, gboolean down)
+{
+    JSObjectRef object = JSObjectMake(context, NULL, NULL);
+    set_property(context, object, "x", JSValueMakeNumber(context, x));
+    set_property(context, object, "y", JSValueMakeNumber(context, y));
+    set_property(context, object, "down", JSValueMakeBoolean(context, down));
+    return object;
+}
+
+static JSValueRef
+input_pointer(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+              size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    InputSnapshotPointer point = { 0, 0, FALSE };
+    (void) function;
+    (void) this_object;
+    (void) exception;
+    if (argument_count >= 1 && JSValueIsNumber(context, arguments[0])) {
+        double number = JSValueToNumber(context, arguments[0], NULL);
+        if (isfinite(number) && number >= 0.0 && number == floor(number) && number <= INT_MAX) {
+            point = input_snapshot_pointer((int) number);
+        }
+    }
+    return input_point_object(context, point.x, point.y, point.down);
+}
+
+static JSValueRef
+input_wheel(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+            size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    InputSnapshotWheel wheel;
+    JSObjectRef object;
+    (void) function;
+    (void) this_object;
+    (void) argument_count;
+    (void) arguments;
+    (void) exception;
+    wheel = input_snapshot_wheel();
+    object = JSObjectMake(context, NULL, NULL);
+    set_property(context, object, "x", JSValueMakeNumber(context, wheel.x));
+    set_property(context, object, "y", JSValueMakeNumber(context, wheel.y));
+    return object;
+}
+
+static JSValueRef
+input_action(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+             size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    char *name;
+    char *error = NULL;
+    InputSnapshotAction reading;
+    JSObjectRef object;
+    (void) function;
+    (void) this_object;
+    name = argument_count > 0 ? js_string(context, arguments[0]) : g_strdup("undefined");
+    if (!input_snapshot_action(name, &reading, &error)) {
+        set_exception(context, exception, error != NULL ? error : "Unknown action ''.");
+        g_free(error);
+        g_free(name);
+        return JSValueMakeUndefined(context);
+    }
+    g_free(name);
+    object = JSObjectMake(context, NULL, NULL);
+    if (reading.axis) {
+        set_property(context, object, "x", JSValueMakeNumber(context, reading.x));
+        set_property(context, object, "y", JSValueMakeNumber(context, reading.y));
+    } else {
+        set_property(context, object, "value", JSValueMakeNumber(context, reading.value));
+    }
+    return object;
+}
+
+static JSValueRef
+input_gamepad(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+              size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    gboolean connected = FALSE;
+    const char *name = "";
+    JSObjectRef object;
+    JSStringRef text;
+    (void) function;
+    (void) this_object;
+    (void) argument_count;
+    (void) arguments;
+    (void) exception;
+    input_snapshot_gamepad(&connected, &name);
+    object = JSObjectMake(context, NULL, NULL);
+    set_property(context, object, "connected", JSValueMakeBoolean(context, connected));
+    text = JSStringCreateWithUTF8CString(name != NULL ? name : "");
+    set_property(context, object, "name", JSValueMakeString(context, text));
+    JSStringRelease(text);
+    return object;
+}
+
+static JSValueRef
+input_map(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+          size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    char *name;
+    char *error = NULL;
+    (void) function;
+    (void) this_object;
+    name = argument_count > 0 ? js_string(context, arguments[0]) : g_strdup("undefined");
+    if (!input_snapshot_map(name, &error)) {
+        set_exception(context, exception, error != NULL ? error : "Unknown map ''.");
+        g_free(error);
+        g_free(name);
+        return JSValueMakeUndefined(context);
+    }
+    g_free(name);
+    return JSValueMakeUndefined(context);
+}
+
+static JSStaticFunction input_functions[] = {
+    { "down", input_down, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "pressed", input_pressed, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "released", input_released, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "pointer", input_pointer, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "wheel", input_wheel, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "action", input_action, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "gamepad", input_gamepad, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "map", input_map, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { NULL, NULL, 0 }
+};
+
 static gboolean
 load_menu_actions(ActionRuntime *runtime, JsonArray *items, GError **error)
 {
@@ -4187,6 +4503,24 @@ action_runtime_new(JsonObject *controls,
     JSClassRelease(sound_class);
 #endif
 
+#if MARINO_CAP_NET
+    {
+        JSClassDefinition net_definition = kJSClassDefinitionEmpty;
+        JSClassRef net_class;
+        JSObjectRef net;
+        JSStringRef net_name;
+        net_definition.className = "MarinoNet";
+        net_definition.staticFunctions = net_functions;
+        net_class = JSClassCreate(&net_definition);
+        net = JSObjectMake(runtime->context, net_class, runtime);
+        net_name = JSStringCreateWithUTF8CString("net");
+        JSObjectSetProperty(runtime->context, api, net_name, net,
+                            kJSPropertyAttributeReadOnly, NULL);
+        JSStringRelease(net_name);
+        JSClassRelease(net_class);
+    }
+#endif
+
     {
         JSClassDefinition clipboard_definition = kJSClassDefinitionEmpty;
         JSClassRef clipboard_class;
@@ -4201,6 +4535,22 @@ action_runtime_new(JsonObject *controls,
                             kJSPropertyAttributeReadOnly, NULL);
         JSStringRelease(clipboard_name);
         JSClassRelease(clipboard_class);
+    }
+
+    {
+        JSClassDefinition input_definition = kJSClassDefinitionEmpty;
+        JSClassRef input_class;
+        JSObjectRef input;
+        JSStringRef input_name;
+        input_definition.className = "MarinoInput";
+        input_definition.staticFunctions = input_functions;
+        input_class = JSClassCreate(&input_definition);
+        input = JSObjectMake(runtime->context, input_class, runtime);
+        input_name = JSStringCreateWithUTF8CString("input");
+        JSObjectSetProperty(runtime->context, api, input_name, input,
+                            kJSPropertyAttributeReadOnly, NULL);
+        JSStringRelease(input_name);
+        JSClassRelease(input_class);
     }
 
 #if MARINO_CAP_GRAPHICS
@@ -4544,6 +4894,30 @@ mapped_key_name(guint keyval)
     }
 }
 
+static const char *
+snapshot_key_name(guint keyval)
+{
+    const char *mapped = mapped_key_name(keyval);
+    if (mapped != NULL) return mapped;
+    switch (keyval) {
+    case GDK_KEY_space:
+    case GDK_KEY_KP_Space: return "Space";
+    case GDK_KEY_Return:
+    case GDK_KEY_KP_Enter:
+    case GDK_KEY_ISO_Enter: return "Enter";
+    case GDK_KEY_Tab:
+    case GDK_KEY_KP_Tab:
+    case GDK_KEY_ISO_Left_Tab: return "Tab";
+    case GDK_KEY_Shift_L:
+    case GDK_KEY_Shift_R: return "Shift";
+    case GDK_KEY_Control_L:
+    case GDK_KEY_Control_R: return "Control";
+    case GDK_KEY_Alt_L:
+    case GDK_KEY_Alt_R: return "Alt";
+    default: return NULL;
+    }
+}
+
 static gboolean
 focus_accepts_text(GtkWidget *widget)
 {
@@ -4626,24 +5000,103 @@ event_key_name(guint keyval, GdkModifierType state, char *buffer, size_t buffer_
     return buffer;
 }
 
+static const char *
+mouse_button_code(guint button)
+{
+    switch (button) {
+    case 1: return "MouseLeft";
+    case 2: return "MouseMiddle";
+    case 3: return "MouseRight";
+    case 8: return "MouseBack";
+    case 9: return "MouseForward";
+    default: return NULL;
+    }
+}
+
+static void
+note_snapshot_pointer(ActionRuntime *runtime, GdkEvent *event, gboolean down)
+{
+    double x = 0;
+    double y = 0;
+    if (runtime == NULL) return;
+    if (!gdk_event_get_position(event, &x, &y)) {
+        x = 0;
+        y = 0;
+    }
+#if MARINO_CAP_GRAPHICS
+    if (runtime->window != NULL) {
+        graphics_view_control_point(GTK_WIDGET(runtime->window), x, y, &x, &y);
+    }
+#endif
+    input_snapshot_note_pointer(0, x, y, down);
+}
+
+static gboolean
+pointer_buttons_down(GdkEvent *event)
+{
+    GdkModifierType state = gdk_event_get_modifier_state(event);
+    return (state & (GDK_BUTTON1_MASK | GDK_BUTTON2_MASK | GDK_BUTTON3_MASK |
+                     GDK_BUTTON4_MASK | GDK_BUTTON5_MASK)) != 0;
+}
+
+static void
+note_snapshot_wheel(GdkEvent *event)
+{
+    double dx = 0;
+    double dy = 0;
+    gdk_scroll_event_get_deltas(event, &dx, &dy);
+    if (dx == 0.0 && dy == 0.0) {
+        switch (gdk_scroll_event_get_direction(event)) {
+        case GDK_SCROLL_UP:
+            input_snapshot_note_wheel(0, 1);
+            return;
+        case GDK_SCROLL_DOWN:
+            input_snapshot_note_wheel(0, -1);
+            return;
+        case GDK_SCROLL_LEFT:
+            input_snapshot_note_wheel(-1, 0);
+            return;
+        case GDK_SCROLL_RIGHT:
+            input_snapshot_note_wheel(1, 0);
+            return;
+        default:
+            return;
+        }
+    }
+    input_snapshot_note_wheel(dx, -dy);
+}
+
 static gboolean
 on_pointer_event(GtkEventControllerLegacy *controller,
                  GdkEvent *event,
                  gpointer user_data)
 {
     ActionRuntime *runtime = user_data;
-    guint button;
-    const char *name;
+    GdkEventType type;
     (void) controller;
-    if (runtime == NULL || gdk_event_get_event_type(event) != GDK_BUTTON_PRESS) {
+    if (runtime == NULL || event == NULL) return GDK_EVENT_PROPAGATE;
+    type = gdk_event_get_event_type(event);
+    if (type == GDK_BUTTON_PRESS || type == GDK_BUTTON_RELEASE) {
+        guint button = gdk_button_event_get_button(event);
+        const char *name = mouse_button_code(button);
+        gboolean down = type == GDK_BUTTON_PRESS;
+        if (name != NULL) input_snapshot_note_key(name, down, TRUE);
+        note_snapshot_pointer(runtime, event, down);
+        /* Thumb buttons still reach api.onKey. Other buttons stay in the snapshot. */
+        if (down && (button == 8 || button == 9)) {
+            return deliver_key(runtime, name) ? GDK_EVENT_STOP : GDK_EVENT_PROPAGATE;
+        }
         return GDK_EVENT_PROPAGATE;
     }
-    /* Thumb buttons. GDK numbers back as 8 and forward as 9. */
-    button = gdk_button_event_get_button(event);
-    if (button == 8) name = "MouseBack";
-    else if (button == 9) name = "MouseForward";
-    else return GDK_EVENT_PROPAGATE;
-    return deliver_key(runtime, name) ? GDK_EVENT_STOP : GDK_EVENT_PROPAGATE;
+    if (type == GDK_MOTION_NOTIFY) {
+        note_snapshot_pointer(runtime, event, pointer_buttons_down(event));
+        return GDK_EVENT_PROPAGATE;
+    }
+    if (type == GDK_SCROLL) {
+        note_snapshot_wheel(event);
+        return GDK_EVENT_PROPAGATE;
+    }
+    return GDK_EVENT_PROPAGATE;
 }
 
 /* Shifted characters are not in the shortcut names. Vi needs the typed
@@ -4710,6 +5163,29 @@ focused_has_plain_keys(ActionRuntime *runtime)
 }
 
 static gboolean
+snapshot_key_visible(ActionRuntime *runtime, GdkModifierType state)
+{
+    gboolean modified =
+        (state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK | GDK_META_MASK)) != 0;
+    gboolean typing = runtime->window != NULL &&
+        focus_accepts_text(gtk_window_get_focus(runtime->window));
+    if (typing && !modified && !(runtime->vi_keys || focused_has_plain_keys(runtime))) {
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static void
+note_snapshot_key(ActionRuntime *runtime, guint keyval, GdkModifierType state, gboolean down)
+{
+    const char *code = snapshot_key_name(keyval);
+    char copy[64];
+    if (runtime == NULL || code == NULL) return;
+    g_strlcpy(copy, code, sizeof copy);
+    input_snapshot_note_key(copy, down, snapshot_key_visible(runtime, state));
+}
+
+static gboolean
 on_key_pressed(GtkEventControllerKey *controller,
                guint keyval,
                guint keycode,
@@ -4722,6 +5198,7 @@ on_key_pressed(GtkEventControllerKey *controller,
     (void) controller;
     (void) keycode;
     if (runtime == NULL) return FALSE;
+    note_snapshot_key(runtime, keyval, state, TRUE);
     if ((state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK | GDK_META_MASK)) == 0 &&
         runtime->window != NULL &&
         focus_accepts_text(gtk_window_get_focus(runtime->window)) &&
@@ -4743,6 +5220,19 @@ on_key_pressed(GtkEventControllerKey *controller,
         return FALSE;
     }
     return deliver_key(runtime, name);
+}
+
+static gboolean
+on_key_released(GtkEventControllerKey *controller,
+                guint keyval,
+                guint keycode,
+                GdkModifierType state,
+                gpointer user_data)
+{
+    (void) controller;
+    (void) keycode;
+    note_snapshot_key(user_data, keyval, state, FALSE);
+    return GDK_EVENT_PROPAGATE;
 }
 
 GtkWindow *
@@ -4768,6 +5258,7 @@ action_runtime_set_window(ActionRuntime *runtime, GtkWindow *window)
         gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
         gtk_event_controller_set_propagation_phase(pointer, GTK_PHASE_CAPTURE);
         g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key_pressed), runtime);
+        g_signal_connect(keys, "key-released", G_CALLBACK(on_key_released), runtime);
         g_signal_connect(pointer, "event", G_CALLBACK(on_pointer_event), runtime);
         gtk_widget_add_controller(GTK_WIDGET(window), keys);
         gtk_widget_add_controller(GTK_WIDGET(window), pointer);

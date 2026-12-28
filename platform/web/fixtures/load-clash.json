@@ -1,0 +1,21 @@
+{
+  "files": {
+    "ui/base.scene": {
+      "objects": [
+        { "id": "keep", "components": [{ "type": "sprite" }] }
+      ]
+    },
+    "ui/extra.scene": {
+      "objects": [
+        { "id": "keep", "components": [{ "type": "sprite" }] }
+      ]
+    }
+  },
+  "scene": "ui/base.scene",
+  "steps": [
+    { "op": "loadAdditive", "path": "ui/extra.scene" }
+  ],
+  "expect": {
+    "error": "A graphics object with id 'keep' already exists."
+  }
+}

@@ -14,6 +14,24 @@ internal object EmbeddedResources {
     fun readText(relativePath: String): String =
         String(readBytes(relativePath), StandardCharsets.UTF_8)
 
+    fun sceneListError(path: String): String? {
+        val project = EmbeddedResourceData.files.keys.firstOrNull { name ->
+            !name.contains("/") && name.endsWith(".mfproj")
+        } ?: return null
+        val root = try {
+            org.json.JSONObject(readText(project))
+        } catch (_: Exception) {
+            return null
+        }
+        val player = root.optJSONObject("player") ?: return null
+        if (!player.has("scenes")) return null
+        val scenes = player.optJSONArray("scenes") ?: return null
+        for (index in 0 until scenes.length()) {
+            if (scenes.optString(index) == path) return null
+        }
+        return "Scene '$path' is not in the build."
+    }
+
     fun resolve(currentResource: String, relativePath: String): String {
         val normalizedCurrent = normalize(currentResource)
         val slash = normalizedCurrent.lastIndexOf('/')

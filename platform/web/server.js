@@ -1,4 +1,5 @@
 import { keepListedName } from "./host-model.js";
+import { assertWorkspaceSize, BINARY_MAX_BYTES } from "./workspace-limits.js";
 import http from "node:http";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
@@ -20,8 +21,8 @@ const contentTypes = {
 };
 const host = process.env.HOST || "127.0.0.1";
 const port = Number(process.env.PORT || 8080);
-const MAX_BYTES = 8 * 1024 * 1024;
-const MAX_BODY = 12 * 1024 * 1024;
+const TEXT_BODY = 12 * 1024 * 1024;
+const BINARY_BODY = Math.ceil(BINARY_MAX_BYTES * 4 / 3) + 1024 * 1024;
 const WORKSPACE_PREFIX = "/__marino/workspace";
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const IMPORT_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "wav", "js", "json", "mfproj", "ui", "scene", "component"]);
@@ -234,8 +235,12 @@ async function projectDirectory(value, requireEntry = true) {
   return dir;
 }
 
-function assertSize(size) {
-  if (size > MAX_BYTES) throw fail("File is larger than 8 MB.");
+function assertSize(size, binary) {
+  try {
+    assertWorkspaceSize(size, binary === true);
+  } catch (error) {
+    throw fail(error.message);
+  }
 }
 
 function decodeBase64(data) {
@@ -320,21 +325,21 @@ async function listDirectory(project, directory, hidden) {
 async function readText(project, filePath) {
   const located = await locateFile(project, filePath, true);
   const stat = await fs.stat(located.full);
-  assertSize(stat.size);
+  assertSize(stat.size, false);
   return { text: await fs.readFile(located.full, "utf8") };
 }
 
 async function readBytes(project, filePath) {
   const located = await locateFile(project, filePath, true);
   const data = await fs.readFile(located.full);
-  assertSize(data.length);
+  assertSize(data.length, true);
   return { data: data.toString("base64") };
 }
 
 async function writeText(body) {
   const located = await locateFile(body.project, body.path, false);
   const text = typeof body.text === "string" ? body.text : "";
-  assertSize(Buffer.byteLength(text));
+  assertSize(Buffer.byteLength(text), false);
   await fs.mkdir(path.dirname(located.full), { recursive: true });
   await fs.writeFile(located.full, text);
   return { ok: true, path: located.relative };
@@ -343,7 +348,7 @@ async function writeText(body) {
 async function writeBytes(body) {
   const located = await locateFile(body.project, body.path, false);
   const bytes = decodeBase64(body.data);
-  assertSize(bytes.length);
+  assertSize(bytes.length, true);
   await fs.mkdir(path.dirname(located.full), { recursive: true });
   await fs.writeFile(located.full, bytes);
   return { ok: true, path: located.relative };
@@ -464,7 +469,7 @@ async function importAsset(body) {
   const extension = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
   if (!IMPORT_EXTENSIONS.has(extension)) throw fail("That file type cannot be imported.");
   const bytes = decodeBase64(body.data);
-  assertSize(bytes.length);
+  assertSize(bytes.length, true);
   const dir = await projectDirectory(body.project);
   const folderRel = relativePath(body.directory ?? "", true);
   const folder = await realInside(dir, folderRel === "" ? dir : path.join(dir, folderRel));
@@ -492,7 +497,9 @@ async function importAsset(body) {
   };
 }
 
-function readBody(request) {
+function readBody(request, binary) {
+  const limit = binary ? BINARY_BODY : TEXT_BODY;
+  const message = binary ? "File is larger than 64 MB." : "File is larger than 8 MB.";
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -500,9 +507,9 @@ function readBody(request) {
     request.on("data", (chunk) => {
       if (failed) return;
       size += chunk.length;
-      if (size > MAX_BODY) {
+      if (size > limit) {
         failed = true;
-        reject(fail("File is larger than 8 MB."));
+        reject(fail(message));
         request.destroy();
         return;
       }
@@ -520,8 +527,8 @@ function readBody(request) {
   });
 }
 
-async function jsonBody(request) {
-  const raw = await readBody(request);
+async function jsonBody(request, binary) {
+  const raw = await readBody(request, binary === true);
   try {
     const value = JSON.parse(raw.toString("utf8") || "{}");
     if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -748,12 +755,12 @@ async function dispatchWorkspace(request, url, response) {
   if (request.method === "GET" && route === `${WORKSPACE_PREFIX}/read`) return readText(project, filePath);
   if (request.method === "GET" && route === `${WORKSPACE_PREFIX}/read-bytes`) return readBytes(project, filePath);
   if (request.method === "POST" && route === `${WORKSPACE_PREFIX}/write`) return writeText(await jsonBody(request));
-  if (request.method === "POST" && route === `${WORKSPACE_PREFIX}/write-bytes`) return writeBytes(await jsonBody(request));
+  if (request.method === "POST" && route === `${WORKSPACE_PREFIX}/write-bytes`) return writeBytes(await jsonBody(request, true));
   if (request.method === "POST" && route === `${WORKSPACE_PREFIX}/remove`) return removeEntry(await jsonBody(request));
   if (request.method === "POST" && route === `${WORKSPACE_PREFIX}/mkdir`) return makeDirectory(await jsonBody(request));
   if (request.method === "POST" && route === `${WORKSPACE_PREFIX}/rename`) return renameEntry(await jsonBody(request));
   if (request.method === "POST" && route === `${WORKSPACE_PREFIX}/create`) return createProject(await jsonBody(request));
-  if (request.method === "POST" && route === `${WORKSPACE_PREFIX}/import`) return importAsset(await jsonBody(request));
+  if (request.method === "POST" && route === `${WORKSPACE_PREFIX}/import`) return importAsset(await jsonBody(request, true));
   if (request.method === "POST" && route === `${WORKSPACE_PREFIX}/build`) {
     await serveCommand(response, await jsonBody(request), "build");
     return STREAMED;

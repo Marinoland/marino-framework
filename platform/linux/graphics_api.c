@@ -427,6 +427,81 @@ white(float color[4])
     color[0] = color[1] = color[2] = color[3] = 1.0f;
 }
 
+static FieldStatus
+read_tag_field(JSContextRef context, JSObjectRef source, char **tag, JSValueRef *exception)
+{
+    JSValueRef value;
+    *tag = NULL;
+    if (!has_property(context, source, "tag")) return FIELD_ABSENT;
+    value = get_property(context, source, "tag");
+    if (JSValueIsUndefined(context, value)) return FIELD_ABSENT;
+    if (!JSValueIsString(context, value)) {
+        set_exception(context, exception, "tag must be a string.");
+        return FIELD_BAD;
+    }
+    *tag = js_string(context, value);
+    if (*tag == NULL) {
+        set_exception(context, exception, "tag must be a string.");
+        return FIELD_BAD;
+    }
+    return FIELD_OK;
+}
+
+static FieldStatus
+read_layer_field(JSContextRef context, JSObjectRef source, int *layer, JSValueRef *exception)
+{
+    JSValueRef value;
+    double number;
+    if (!has_property(context, source, "layer")) return FIELD_ABSENT;
+    value = get_property(context, source, "layer");
+    if (JSValueIsUndefined(context, value)) return FIELD_ABSENT;
+    if (!JSValueIsNumber(context, value)) {
+        set_exception(context, exception, "layer must be an integer from 0 through 31.");
+        return FIELD_BAD;
+    }
+    number = JSValueToNumber(context, value, NULL);
+    if (!isfinite(number) || number != floor(number) || number < 0.0 || number > 31.0) {
+        set_exception(context, exception, "layer must be an integer from 0 through 31.");
+        return FIELD_BAD;
+    }
+    *layer = (int) number;
+    return FIELD_OK;
+}
+
+static gboolean
+read_identity_fields(JSContextRef context, JSObjectRef source, GraphicsDesc *desc,
+                     char **tag, JSValueRef *exception)
+{
+    FieldStatus status;
+    int layer = 0;
+    status = read_tag_field(context, source, tag, exception);
+    if (status == FIELD_BAD) return FALSE;
+    if (status == FIELD_OK) {
+        desc->tag = *tag;
+        desc->fields |= GRAPHICS_TAG;
+    }
+    status = read_layer_field(context, source, &layer, exception);
+    if (status == FIELD_BAD) return FALSE;
+    if (status == FIELD_OK) {
+        desc->layer = layer;
+        desc->fields |= GRAPHICS_LAYER;
+    }
+    return TRUE;
+}
+
+static gboolean
+read_enabled_field(JSContextRef context, JSObjectRef source, GraphicsDesc *desc, JSValueRef *exception)
+{
+    gboolean enabled = TRUE;
+    FieldStatus status = read_boolean(context, source, "enabled", &enabled, exception);
+    if (status == FIELD_BAD) return FALSE;
+    if (status == FIELD_OK) {
+        desc->enabled = enabled;
+        desc->fields |= GRAPHICS_ENABLED;
+    }
+    return TRUE;
+}
+
 static JSValueRef
 stage_sprite(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
              size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
@@ -440,6 +515,7 @@ stage_sprite(JSContextRef context, JSObjectRef function, JSObjectRef this_object
     FieldStatus image_status;
     gboolean circle = FALSE;
     char *image = NULL;
+    char *tag = NULL;
     const char *error;
     (void) function;
     if (!require_live(context, this_object, &binding, exception)) {
@@ -470,6 +546,10 @@ stage_sprite(JSContextRef context, JSObjectRef function, JSObjectRef this_object
         return JSValueMakeUndefined(context);
     }
     desc.circle = circle_status == FIELD_OK ? circle : FALSE;
+    if (!read_enabled_field(context, source, &desc, exception)) {
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
     color_status = read_color(context, source, desc.color, exception);
     if (color_status == FIELD_BAD) {
         g_free(id);
@@ -482,8 +562,15 @@ stage_sprite(JSContextRef context, JSObjectRef function, JSObjectRef this_object
     }
     desc.image = image;
     if (image_status == FIELD_OK) desc.fields |= GRAPHICS_IMAGE;
+    if (!read_identity_fields(context, source, &desc, &tag, exception)) {
+        g_free(tag);
+        g_free(image);
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
     error = graphics_view_sprite(binding->view, &desc);
     throw_status(context, exception, error, id);
+    g_free(tag);
     g_free(image);
     g_free(id);
     return JSValueMakeUndefined(context);
@@ -498,6 +585,7 @@ stage_mesh(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
     GraphicsDesc desc;
     char *id = NULL;
     char *shape = NULL;
+    char *tag = NULL;
     FieldStatus color_status;
     const char *error;
     (void) function;
@@ -518,11 +606,20 @@ stage_mesh(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
         JSValueRef value = get_property(context, source, "shape");
         if (!JSValueIsUndefined(context, value)) {
             if (!JSValueIsString(context, value)) {
-                set_exception(context, exception, "shape must be \"box\".");
+                set_exception(context, exception, "shape must be a string.");
                 g_free(id);
                 return JSValueMakeUndefined(context);
             }
             shape = js_string(context, value);
+            if (shape == NULL ||
+                (!g_str_equal(shape, "box") && !g_str_equal(shape, "sphere") &&
+                 !g_str_equal(shape, "plane") && !g_str_equal(shape, "quad") &&
+                 !g_str_equal(shape, "capsule") && !g_str_equal(shape, "cylinder"))) {
+                set_exception(context, exception, "shape must be box, sphere, plane, quad, capsule, or cylinder.");
+                g_free(shape);
+                g_free(id);
+                return JSValueMakeUndefined(context);
+            }
             desc.shape = shape;
         }
     }
@@ -539,14 +636,26 @@ stage_mesh(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
         g_free(id);
         return JSValueMakeUndefined(context);
     }
+    if (!read_enabled_field(context, source, &desc, exception)) {
+        g_free(shape);
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
     color_status = read_color(context, source, desc.color, exception);
     if (color_status == FIELD_BAD) {
         g_free(shape);
         g_free(id);
         return JSValueMakeUndefined(context);
     }
+    if (!read_identity_fields(context, source, &desc, &tag, exception)) {
+        g_free(tag);
+        g_free(shape);
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
     error = graphics_view_mesh(binding->view, &desc);
     throw_status(context, exception, error, id);
+    g_free(tag);
     g_free(shape);
     g_free(id);
     return JSValueMakeUndefined(context);
@@ -593,6 +702,7 @@ stage_set(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
     GraphicsDesc desc;
     char *id = NULL;
     char *image = NULL;
+    char *tag = NULL;
     gboolean circle = FALSE;
     FieldStatus status;
     const char *error;
@@ -656,8 +766,20 @@ stage_set(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
         desc.image = image;
         desc.fields |= GRAPHICS_IMAGE;
     }
+    if (!read_enabled_field(context, source, &desc, exception)) {
+        g_free(image);
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    if (!read_identity_fields(context, source, &desc, &tag, exception)) {
+        g_free(tag);
+        g_free(image);
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
     error = graphics_view_set(binding->view, id, &desc);
     throw_status(context, exception, error, id);
+    g_free(tag);
     g_free(image);
     g_free(id);
     return JSValueMakeUndefined(context);
@@ -843,11 +965,125 @@ stage_on_pointer(JSContextRef context, JSObjectRef function, JSObjectRef this_ob
     return JSValueMakeUndefined(context);
 }
 
+static JSValueRef
+stage_set_component_enabled(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+                            size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    GraphicsBinding *binding;
+    char *id = NULL;
+    double index_number;
+    int index;
+    char *message;
+    const char *error;
+    (void) function;
+    if (!require_live(context, this_object, &binding, exception)) {
+        return JSValueMakeUndefined(context);
+    }
+    if (argument_count < 1 || !JSValueIsString(context, arguments[0])) {
+        set_exception(context, exception, "setComponentEnabled requires a graphics object id.");
+        return JSValueMakeUndefined(context);
+    }
+    id = js_string(context, arguments[0]);
+    if (id[0] == '\0') {
+        set_exception(context, exception, "setComponentEnabled requires a graphics object id.");
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    if (argument_count < 2 || !JSValueIsNumber(context, arguments[1])) {
+        set_exception(context, exception, "setComponentEnabled requires a component index.");
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    index_number = JSValueToNumber(context, arguments[1], NULL);
+    if (!isfinite(index_number) || index_number != floor(index_number)) {
+        set_exception(context, exception, "setComponentEnabled requires a component index.");
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    if (argument_count < 3 || !JSValueIsBoolean(context, arguments[2])) {
+        set_exception(context, exception, "setComponentEnabled requires a boolean.");
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    index = (int) index_number;
+    if (index != 0) {
+        message = g_strdup_printf("Component index %d is out of range.", index);
+        set_exception(context, exception, message);
+        g_free(message);
+        g_free(id);
+        return JSValueMakeUndefined(context);
+    }
+    error = graphics_view_set_enabled(binding->view, id, JSValueToBoolean(context, arguments[2]));
+    throw_status(context, exception, error, id);
+    g_free(id);
+    return JSValueMakeUndefined(context);
+}
+
+static JSValueRef
+stage_reject_component_list(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+                            size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    GraphicsBinding *binding;
+    (void) function;
+    (void) argument_count;
+    (void) arguments;
+    if (!require_live(context, this_object, &binding, exception)) {
+        return JSValueMakeUndefined(context);
+    }
+    (void) binding;
+    set_exception(context, exception, "The Linux stage keeps one drawable per id.");
+    return JSValueMakeUndefined(context);
+}
+
 static JSStaticFunction stage_functions[] = {
     { "sprite", stage_sprite, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "mesh", stage_mesh, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "camera", stage_camera, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "set", stage_set, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "addComponent", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "removeComponent", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "components", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "field", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "setField", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "find", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "findTag", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "findLayer", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "broadcast", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "after", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "every", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "cancel", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "load", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "loadAdditive", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "unload", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "setParameter", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "setTrigger", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "animator", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "audio", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "mix", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "raycast2d", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "overlap2d", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "move2d", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "safeArea", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "tile", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "setTile", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "emit", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "timeline", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "path", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "navPath", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "navBlock", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "navClear", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "capture", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "apply", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "stats", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "pool", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "acquire", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "release", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "move3d", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "raycast3d", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "replicate", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "remote", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "interest", stage_reject_component_list, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "setComponentEnabled", stage_set_component_enabled, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "get", stage_get, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "remove", stage_remove, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
     { "onFrame", stage_on_frame, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },

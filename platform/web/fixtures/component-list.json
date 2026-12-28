@@ -1,0 +1,70 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        {
+          "id": "mark",
+          "components": [
+            { "type": "sprite", "color": "#112233" }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "steps": [
+    {
+      "op": "addComponent",
+      "id": "mark",
+      "component": { "type": "sprite", "color": "#445566" }
+    },
+    {
+      "op": "addComponent",
+      "id": "mark",
+      "component": {
+        "type": "script",
+        "awake": { "function": "mark.awake()" },
+        "start": { "function": "mark.start()" },
+        "update": { "function": "mark.update()" },
+        "onDestroy": { "function": "mark.onDestroy()" }
+      }
+    },
+    { "op": "frame", "dt": 0.05 },
+    { "op": "removeComponent", "id": "mark", "index": 1 },
+    { "op": "removeComponent", "id": "mark", "index": 1 }
+  ],
+  "expect": {
+    "calls": [
+      "awake:mark:0",
+      "start:mark:0",
+      "update:mark:0.05",
+      "onDestroy:mark:0"
+    ],
+    "nodes": [
+      { "id": "mark", "parent": "", "x": 0, "y": 0, "z": 0 }
+    ],
+    "draws": [
+      [
+        { "id": "mark#0", "kind": "sprite", "color": "#112233" },
+        { "id": "mark#1", "kind": "sprite", "color": "#445566" }
+      ],
+      [
+        { "id": "mark#0", "kind": "sprite", "color": "#112233" },
+        { "id": "mark#1", "kind": "sprite", "color": "#445566" }
+      ],
+      [
+        { "id": "mark#0", "kind": "sprite", "color": "#112233" },
+        { "id": "mark#1", "kind": "sprite", "color": "#445566" }
+      ],
+      [
+        { "id": "mark", "kind": "sprite", "color": "#112233" }
+      ],
+      [
+        { "id": "mark", "kind": "sprite", "color": "#112233" }
+      ]
+    ],
+    "draw": [
+      { "id": "mark", "kind": "sprite", "color": "#112233" }
+    ]
+  }
+}

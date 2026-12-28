@@ -4,5 +4,6 @@
 #include <glib.h>
 
 gboolean marino_sound_play(const char *name, GError **error);
+void marino_sound_stop(void);
 
 #endif

@@ -1,0 +1,42 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        {
+          "id": "pawn",
+          "tag": "unit",
+          "layer": 3,
+          "components": [
+            { "type": "sprite" },
+            { "type": "script", "order": 5, "onHit": { "function": "pawn.late()" } },
+            { "type": "script", "order": 1, "onHit": { "function": "pawn.early()" } }
+          ]
+        },
+        {
+          "id": "asleep",
+          "enabled": false,
+          "tag": "unit",
+          "layer": 3,
+          "components": [
+            { "type": "sprite" },
+            { "type": "script", "onHit": { "function": "asleep.hit()" } }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "steps": [
+    { "op": "broadcast", "name": "onHit", "extra": { "value": 2 } }
+  ],
+  "expect": {
+    "calls": [
+      "onHit:pawn:0:{\"value\":2}",
+      "onHit:pawn:0:{\"value\":2}"
+    ],
+    "nodes": [
+      { "id": "pawn", "parent": "", "x": 0, "y": 0, "z": 0 },
+      { "id": "asleep", "parent": "", "x": 0, "y": 0, "z": 0 }
+    ]
+  }
+}

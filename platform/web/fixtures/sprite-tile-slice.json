@@ -1,0 +1,22 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        {
+          "id": "panel",
+          "components": [
+            {
+              "type": "sprite",
+              "tile": true,
+              "slice": { "left": 1, "right": 1, "top": 1, "bottom": 1 }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "expect": {
+    "error": "sprite does not support tile and slice together."
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        {
+          "id": "hero",
+          "components": [
+            { "type": "sprite", "color": "#112233" },
+            {
+              "type": "script",
+              "fields": { "speed": 3 },
+              "update": { "function": "hero.update()" }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "steps": [
+    { "op": "frame", "dt": 0.05 },
+    { "op": "setField", "id": "hero", "index": 1, "name": "speed", "value": 4 },
+    { "op": "frame", "dt": 0.05 }
+  ],
+  "expect": {
+    "calls": [
+      "update:hero:0.05:{\"speed\":3}",
+      "update:hero:0.05:{\"speed\":4}"
+    ],
+    "nodes": [
+      { "id": "hero", "parent": "", "x": 0, "y": 0, "z": 0 }
+    ],
+    "draw": [
+      { "id": "hero", "kind": "sprite", "color": "#112233" }
+    ]
+  }
+}

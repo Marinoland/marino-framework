@@ -48,6 +48,12 @@ class AccelerometerApi(private val activity: MainActivity) : SensorEventListener
         closed = true
     }
 
+    internal fun sample(): SensorSample {
+        synchronized(samples) {
+            return SensorSample(x, y, z, hasSample)
+        }
+    }
+
     fun reading(): Scriptable {
         val context = Context.getCurrentContext()
             ?: throw IllegalStateException("reading must be called from JavaScript.")

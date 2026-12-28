@@ -1,0 +1,29 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        { "id": "a", "components": [{ "type": "sprite" }] },
+        { "id": "b", "parent": "a", "x": 30, "components": [{ "type": "sprite" }] },
+        {
+          "id": "c",
+          "x": 10,
+          "rotation": 90,
+          "scaleX": 2,
+          "scaleY": 2,
+          "components": [{ "type": "sprite" }]
+        }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "steps": [
+    { "op": "set", "id": "b", "fields": { "parent": "c", "keepWorld": true } }
+  ],
+  "expect": {
+    "nodes": [
+      { "id": "a", "parent": "", "x": 0, "y": 0, "z": 0 },
+      { "id": "c", "parent": "", "x": 10, "y": 0, "z": 0 },
+      { "id": "b", "parent": "c", "x": 30, "y": 0, "z": 0 }
+    ]
+  }
+}

@@ -201,7 +201,7 @@ internal sealed class GraphicsDevice : IDisposable
     readonly ID3D11RasterizerState rasterizer;
     readonly ID3D11RasterizerState spriteRasterizer;
     readonly Dictionary<string, ID3D11ShaderResourceView> spriteViews = new();
-    ID3D11SamplerState? spriteSampler;
+    readonly Dictionary<(int Filter, int Address), ID3D11SamplerState> samplers = new();
     ID3D11ShaderResourceView? whiteView;
     bool disposed;
 
@@ -341,7 +341,7 @@ internal sealed class GraphicsDevice : IDisposable
             });
             quad = VertexBuffer(device, Quad());
             box = VertexBuffer(device, Box());
-            spriteConstants = ConstantBuffer(device, 80);
+            spriteConstants = ConstantBuffer(device, 96);
             meshConstants = ConstantBuffer(device, 144);
             blend = BlendState(device);
             meshDepth = DepthState(device, true);
@@ -453,14 +453,10 @@ internal sealed class GraphicsDevice : IDisposable
         context.VSSetConstantBuffers(0, 1, new[] { spriteConstants });
         context.PSSetConstantBuffers(0, 1, new[] { spriteConstants });
         EnsureSpriteResources();
-        if (spriteSampler != null)
-        {
-            context.PSSetSamplers(0, 1, new[] { spriteSampler });
-        }
         foreach (GraphicsNode node in scene.Order)
         {
             if (node.Mesh) continue;
-            float[] constants = new float[20];
+            float[] constants = new float[24];
             constants[0] = pixelWidth;
             constants[1] = pixelHeight;
             constants[4] = (float)node.X;
@@ -476,7 +472,17 @@ internal sealed class GraphicsDevice : IDisposable
             constants[14] = node.Color[2];
             constants[15] = node.Color[3];
             constants[16] = node.Circle ? 1 : 0;
+            constants[20] = node.U0;
+            constants[21] = node.V0;
+            constants[22] = node.U1;
+            constants[23] = node.V1;
             WriteConstants(spriteConstants, constants);
+            SpriteImages.Sampling(node.Image, out int filter, out int address);
+            ID3D11SamplerState? sampler = SamplerFor(filter, address);
+            if (sampler != null)
+            {
+                context.PSSetSamplers(0, 1, new[] { sampler });
+            }
             ID3D11ShaderResourceView? spriteView = SpriteView(node.Image);
             if (spriteView != null)
             {
@@ -506,36 +512,42 @@ internal sealed class GraphicsDevice : IDisposable
 
     void EnsureSpriteResources()
     {
-        if (spriteSampler == null)
-        {
-            var sampler = new SamplerDesc
-            {
-                Filter = 0x14,
-                AddressU = 3,
-                AddressV = 3,
-                AddressW = 3,
-                MaxAnisotropy = 1,
-                ComparisonFunc = 1,
-                MaxLOD = 0
-            };
-            int hr = device.CreateSamplerState(ref sampler, out ID3D11SamplerState? created);
-            if (hr >= 0) spriteSampler = created;
-        }
         if (whiteView == null)
         {
             whiteView = MakeTexture(new byte[] { 255, 255, 255, 255 }, 1, 1);
         }
     }
 
+    ID3D11SamplerState? SamplerFor(int filter, int address)
+    {
+        var key = (filter, address);
+        if (samplers.TryGetValue(key, out ID3D11SamplerState? cached)) return cached;
+        var sampler = new SamplerDesc
+        {
+            Filter = filter,
+            AddressU = address,
+            AddressV = address,
+            AddressW = address,
+            MaxAnisotropy = 1,
+            ComparisonFunc = 1,
+            MaxLOD = 0
+        };
+        int hr = device.CreateSamplerState(ref sampler, out ID3D11SamplerState? created);
+        if (hr < 0 || created == null) return null;
+        samplers[key] = created;
+        return created;
+    }
+
     ID3D11ShaderResourceView? SpriteView(string image)
     {
         EnsureSpriteResources();
         if (string.IsNullOrEmpty(image)) return whiteView;
-        if (spriteViews.TryGetValue(image, out ID3D11ShaderResourceView? cached)) return cached;
-        if (!SpriteImages.TryGet(image, out SpriteImage? sprite) || sprite == null) return whiteView;
+        string file = SpriteImages.FilePath(image);
+        if (spriteViews.TryGetValue(file, out ID3D11ShaderResourceView? cached)) return cached;
+        if (!SpriteImages.TryGet(file, out SpriteImage? sprite) || sprite == null) return whiteView;
         ID3D11ShaderResourceView? view = MakeTexture(sprite.Rgba, sprite.Width, sprite.Height);
         if (view == null) return whiteView;
-        spriteViews[image] = view;
+        spriteViews[file] = view;
         return view;
     }
 
@@ -601,7 +613,8 @@ internal sealed class GraphicsDevice : IDisposable
         foreach (ID3D11ShaderResourceView view in spriteViews.Values) Release(view);
         spriteViews.Clear();
         Release(whiteView);
-        Release(spriteSampler);
+        foreach (ID3D11SamplerState sampler in samplers.Values) Release(sampler);
+        samplers.Clear();
         Release(context);
         Release(swapChain);
         Release(device);
@@ -918,19 +931,21 @@ internal sealed class GraphicsDevice : IDisposable
           float scale : packoffset(c2.w);
           float4 color : packoffset(c3);
           float circle : packoffset(c4);
+          float4 uvWindow : packoffset(c5);
         };
         struct VsIn { float2 corner : POSITION; };
-        struct VsOut { float4 position : SV_Position; float2 uv : TEXCOORD0; };
+        struct VsOut { float4 position : SV_Position; float2 uv : TEXCOORD0; float2 local : TEXCOORD1; };
         VsOut main(VsIn input) {
           VsOut output;
-          float2 local = (input.corner - anchor) * rect.zw;
+          float2 offset = (input.corner - anchor) * rect.zw;
           float c = cos(rotation);
           float s = sin(rotation);
-          float2 rotated = float2(c * local.x - s * local.y, s * local.x + c * local.y);
+          float2 rotated = float2(c * offset.x - s * offset.y, s * offset.x + c * offset.y);
           float2 pixel = (rect.xy + rotated) * scale;
           float2 clip = float2(pixel.x / resolution.x * 2.0 - 1.0, 1.0 - pixel.y / resolution.y * 2.0);
           output.position = float4(clip, 0.0, 1.0);
-          output.uv = input.corner;
+          output.local = input.corner;
+          output.uv = lerp(uvWindow.xy, uvWindow.zw, input.corner);
           return output;
         }
         """;
@@ -944,13 +959,14 @@ internal sealed class GraphicsDevice : IDisposable
           float scale : packoffset(c2.w);
           float4 color : packoffset(c3);
           float circle : packoffset(c4);
+          float4 uvWindow : packoffset(c5);
         };
         Texture2D spriteImage : register(t0);
         SamplerState spriteSampler : register(s0);
-        struct PsIn { float4 position : SV_Position; float2 uv : TEXCOORD0; };
+        struct PsIn { float4 position : SV_Position; float2 uv : TEXCOORD0; float2 local : TEXCOORD1; };
         float4 main(PsIn input) : SV_Target {
           if (circle > 0.5) {
-            float2 d = input.uv - float2(0.5, 0.5);
+            float2 d = input.local - float2(0.5, 0.5);
             if (dot(d, d) > 0.25) discard;
           }
           return color * spriteImage.Sample(spriteSampler, input.uv);
@@ -980,6 +996,9 @@ internal sealed class GraphicsDevice : IDisposable
           float4 color : packoffset(c8);
         };
         struct PsIn { float4 position : SV_Position; float3 normal : TEXCOORD0; };
+        float marinoPointAttenuation(float distance, float range) {
+          return 1.0 / (1.0 + (distance * distance) / (range * range));
+        }
         float4 main(PsIn input) : SV_Target {
           float3 normal = normalize(input.normal);
           float3 light = normalize(float3(0.4, 0.8, 0.5));

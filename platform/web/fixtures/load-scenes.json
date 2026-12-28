@@ -1,0 +1,61 @@
+{
+  "files": {
+    "ui/base.scene": {
+      "objects": [
+        {
+          "id": "keep",
+          "persist": true,
+          "components": [
+            { "type": "sprite" },
+            { "type": "script", "onDestroy": { "function": "keep.die()" } }
+          ]
+        },
+        {
+          "id": "drop",
+          "components": [
+            { "type": "sprite" },
+            { "type": "script", "onDestroy": { "function": "drop.die()" } }
+          ]
+        }
+      ]
+    },
+    "ui/next.scene": {
+      "camera": { "x": 2 },
+      "objects": [
+        {
+          "id": "next",
+          "components": [
+            { "type": "sprite" },
+            { "type": "script", "awake": { "function": "next.awake()" }, "onDestroy": { "function": "next.die()" } }
+          ],
+          "children": [
+            {
+              "id": "child",
+              "components": [
+                { "type": "sprite" },
+                { "type": "script", "awake": { "function": "child.awake()" }, "onDestroy": { "function": "child.die()" } }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "ui/base.scene",
+  "steps": [
+    { "op": "load", "path": "ui/next.scene" },
+    { "op": "unload", "path": "ui/next.scene" }
+  ],
+  "expect": {
+    "calls": [
+      "onDestroy:drop:0",
+      "awake:next:0",
+      "awake:child:0",
+      "onDestroy:child:0",
+      "onDestroy:next:0"
+    ],
+    "nodes": [
+      { "id": "keep", "parent": "", "x": 0, "y": 0, "z": 0, "scene": "ui/base.scene" }
+    ]
+  }
+}

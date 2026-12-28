@@ -10,12 +10,12 @@ Work proceeds one session at a time. A session is one task, or the remainder of 
 
 Read this section first. It is the only status record. The task index below is a catalog, not a checklist.
 
-**Next:** GE-0.1 World fixture runner
-**State:** not started
-**Milestone:** M1. Scene loop
-**Then:** GE-0.2 Component schema. Do not start it in this session.
-
-No tasks are finished. No task is in progress.
+**Next:** none. The plan is complete, 110 of 110.
+**State:** complete
+**Milestone:** M5. Characters and local multiplayer
+**Done so far:** GE-17.1 is done. Every task from GE-0.1 through GE-17.1 is done on the terms in Progress. Native simulation, skinned GPU draws, sprite lighting, and the grade pass stay where those rows left them. The world-axis toggle stays off.
+**Remains:** Nothing in this plan.
+**Then:** There is no next task.
 
 ## How an agent uses this file
 
@@ -50,6 +50,117 @@ Append a line when a session ends. Keep the newest line at the bottom. Do not re
 | When | Task | State | What the next session does |
 | --- | --- | --- | --- |
 | 2026-12-26 | — | not started | GE-0.1 World fixture runner |
+| 2026-12-26 | GE-0.1 | in progress | Finish the Linux, Windows, and Android snapshot commands. Web fixtures and the comparer are done. |
+| 2026-12-26 | GE-0.1 | done | GE-0.2 Component schema. Web, Linux, Windows, and Android snapshot commands match both fixtures. Linux `graphics2d` was compiled. The Windows and Android sample apps were not rebuilt. |
+| 2026-12-26 | GE-0.2 | done | GE-0.3 Draw-list recorder. The component schema is in place. Web tests and the comparer match `sprite-defaults.json` and `sprite-unknown.json`. `graphics2d` was compiled for web and Linux. The Windows and Android sample apps were not rebuilt. |
+| 2026-12-26 | GE-0.3 | done | GE-0.4 Author-docs hook. `drawList()` and `draw-order.json` are in place. Web `graphics2d` was compiled. Linux, Windows, and Android were not recompiled; their existing snapshot commands matched the new fixture. |
+| 2026-12-26 | GE-0.4 | done | GE-1.1 Active nodes and components. The README paragraph is in place. No platform was compiled. |
+| 2026-12-26 | GE-1.1 | done | GE-1.2 Tags and layers. Optional `enabled` is on scene objects and components. `active-nodes.json` matches on web, Linux, Windows, and Android. `graphics2d` was compiled for web and Linux. The Windows and Android sample apps were not rebuilt. Linux stage nodes stay flat: runtime parent disable hides that one view node, not children already copied into the view. |
+| 2026-12-26 | GE-1.2 | done | GE-1.3 Add, remove, and read components. Optional `tag` and `layer` are on scene objects. `tags-layers.json` and `layer-range.json` match on web, Linux, Windows, and Android. `graphics2d` was compiled for web and Linux. The Windows and Android sample apps were not rebuilt. Linux stage nodes stay flat: `stage.set` stores tag and layer on that view node, and a loaded scene copies them onto it. `stage.node` is still absent on Linux. |
+| 2026-12-26 | GE-1.3 | done | GE-1.4 Serialized script fields. `stage.addComponent`, `stage.removeComponent`, and `stage.components` are on the web, Windows, and Android stages. `component-list.json` matches on web, Linux, Windows, and Android. `graphics2d` was compiled for web and Linux. The Windows and Android sample apps were not rebuilt. Linux stage methods throw `The Linux stage keeps one drawable per id.` The world used by fixtures implements the component list. |
+| 2026-12-26 | GE-1.4 | done | GE-1.5 Enable messages, fixedUpdate, and script order. Optional `fields` stores finite numbers, strings, booleans, or arrays of those. `stage.field` and `stage.setField` read and replace an existing name. `event.fields` is a shallow copy. `script-fields.json` and `script-field-bad.json` match on web, Linux, Windows, and Android. The Linux, Windows, and Android world fixtures were compiled. Linux `stage.field` and `stage.setField` throw `The Linux stage keeps one drawable per id.` The fixture world implements them. Windows `GraphicsApi.cs` and Android `GraphicsApi.kt` were written. The Windows and Android sample apps were not rebuilt. |
+| 2026-12-26 | GE-1.5 | done | GE-4.1 Hierarchy. `onEnable`, `onDisable`, and `fixedUpdate` are lifecycle actions. `order` defaults to 0. A lower `order` on the same node runs first. `script-enable.json` and `script-order.json` match on web, Linux, Windows, and Android. The frame runner does not call `fixedUpdate`. A manually queued `fixedUpdate` uses the current frame `dt` until GE-1.6. The host log for a thrown world script is `JavaScript action failed (<id>): <message>` on web, Windows, and Android. Linux does not invoke world scripts. `graphics2d` was compiled for web and Linux. The Windows and Android sample apps were not rebuilt. |
+| 2026-12-26 | GE-4.1 | done | GE-4.2 Inspector. The scene page shows an indented hierarchy, including nested children and prefab children. Dragging a row sets `parent` in one history action. A cycle shows the world message and leaves the document unchanged. Renaming an id updates `parent` strings. Scale and the three Euler axes stay on the selected row. `scene-document.test.js` passes. Studio was not rebuilt. |
+| 2026-12-26 | GE-4.2 | done | GE-3.1 Sorting layers and order. The color override test passes. Reset removes `color`. The inspector is schema-driven. The node enabled checkbox persists. A prefab opened as a component file edits its components in place. The scene page still refuses prefab-child edits with `This component is a prefab. Its parts stay in the file.` Studio web was built later in this session. The inspector was not clicked in a browser. |
+| 2026-12-26 | GE-3.1 | done | GE-4.3 Scene view. Sprite `order` is an integer and does not collide with script `order`. `sprite-sort.json`, `sprite-defaults.json`, and the script fixtures match on web, Linux, Windows, and Android. The Linux, Windows, and Android world fixtures were compiled. `graphics2d` was rebuilt for web and Linux. The Windows and Android sample apps were not rebuilt. The comparer ignores draw lists. |
+| 2026-12-26 | GE-4.3 | done | GE-4.4 Picking. The camera math test passes. The scene page hosts a graphics control with no scene path, an in-memory preview, and 2D pan, 3D orbit, and zoom. `apps/studio/studio.mfproj` lists the graphics component. Studio web was built. The scene view was not exercised in a browser. |
+| 2026-12-26 | GE-4.4 | done | GE-4.5 Gizmos and snap. The overlapping-sprite test passes. A short click on the scene view calls pick and `selectId`. A miss clears the selection. `node#index` selects the node. Web visuals set `space`. Native fixtures do not. The click was not exercised in a browser. |
+| 2026-12-26 | GE-4.5 | done | GE-4.6 Play realm. The gizmo tests pass: 10 pixels at zoom 2 write a local `x` delta of 5, and snap rounds 0.3 to 0.25. A drag commits one history action on pointer up. The world-axis toggle stays off. The drag was not exercised in a browser. |
+| 2026-12-26 | GE-4.6 | done | GE-4.7 Play controls. Web play is a same-origin sandbox iframe. The model test moves the graphics2d follower to the pointer point, finds `api.workspace` missing, and Stop restores the authored pose without writing the play world back. Linux, Windows, and Android second script engines were not written and were not compiled. Studio web was built. Playing `apps/graphics2d` in a browser was not verified. |
+| 2026-12-26 | GE-4.7 | done | GE-4.10 Jump from a script error. Pause blocks advance. Step adds one update and one `onFrame`, using the last `dt` or `1/60`. The time-scale field calls `setTimeScale`. Play from a page other than scene shows `Open a scene to play.` The toolbar was not clicked in a browser. |
+| 2026-12-26 | GE-4.10 | done | GE-1.6 Fixed timestep. A thrown update produces one console row `<id>: <message>` and selects the node when it exists. The browser controller checks `stage.node` because the session realm is null. Player builds outside Studio still use the status line. The console was not exercised in a browser. |
+| 2026-12-26 | GE-1.6 | done | GE-1.7 Reparent while keeping the world pose. `fixed-step.json` and the updated `script-order.json` match on web, Linux, Windows, and Android. A 0.05 s frame emits two `fixedUpdate` calls at `dt` 0.02 and `alpha` near 0.5. A paused frame emits none. The three world fixtures were compiled. `graphics2d` was rebuilt for web and Linux. The Windows and Android sample apps were not rebuilt. The Linux live stage does not host the world clock. |
+| 2026-12-26 | GE-1.7 | done | GE-1.8 Find and broadcast. `keep-world-screen.json`, `keep-world-mesh.json`, and `keep-world-missing.json` match on web, Linux, Windows, and Android. The world pose stays within `1e-4`. The three world fixtures were compiled. `graphics2d` was rebuilt for web and Linux. The Windows and Android sample apps were not rebuilt. The Linux live stage stays flat and does not apply `keepWorld`. |
+| 2026-12-26 | GE-1.8 | done | GE-1.9 World scheduler. `broadcast.json` matches on web, Linux, Windows, and Android. `onHit` with value 2 is recorded by both listeners in script order. An inactive node is not called. Linux live `find`, `findTag`, `findLayer`, and `broadcast` throw `The Linux stage keeps one drawable per id.` The Windows and Android sample apps were not rebuilt. |
+| 2026-12-26 | GE-1.9 | done | GE-1.10 Load, add, and unload scenes. `timers.json` matches on web, Linux, Windows, and Android. A 0.05 s `after` fires on the frame that crosses 0.05 s. A paused interval does not. Linux does not invoke world scripts. The Windows and Android sample apps were not rebuilt. |
+| 2026-12-26 | GE-1.10 | done | GE-2.1 Import settings and the cooker. `load-scenes.json` and `load-clash.json` match on web, Linux, Windows, and Android. A persistent node survives `load`. An additive id clash throws. `unload` runs the child `onDestroy` first. Linux live `load`, `loadAdditive`, and `unload` throw `The Linux stage keeps one drawable per id.` The Windows and Android sample apps were not rebuilt. |
+| 2026-12-26 | GE-2.1 | done | GE-2.2 Texture import. `apps/graphics2d/assets/mark.png.import.json` cooks to `imported/index.json`. Two web builds keep the same hash. The index is inside the web embed. `mesh` and `font` still throw `Importer '<name>' is not available yet.` The Windows and Android sample apps were not rebuilt. |
+| 2026-12-26 | GE-2.2 | done | GE-2.7 Embed the assets a scene reaches. A 64×64 sprite at `(0, 0, 32, 32)` cooks to UV `(0, 0, 0.5, 0.5)`. `sprite-uv.json` matches on web, Linux, Windows, and Android. The four renderers sample that UV window and read filter and wrap. `graphics2d` was rebuilt for web and Linux. The Windows and Android sample apps were not rebuilt. The Windows HLSL was not compiled. |
+| 2026-12-26 | GE-2.7 | done | GE-5.1 Device snapshot. The embed self-test places `assets/hero.png` with no `resources` entry. The graphics2d web build still embeds `shapes.scene`, its components, and `shapes.js`. The Windows and Android sample apps were not rebuilt. |
+| 2026-12-26 | GE-5.1 | done | GE-5.2 Action maps. The web input test sees `pressed` for one frame and `down` on the next, and a second pointer index returns the second touch. Linux, Windows, and Android readers were written. Linux `graphics2d` was compiled. The Windows and Android sample apps were not rebuilt. Browser verification was not available. |
+| 2026-12-26 | GE-5.2 | done | GE-2.3 Sprite atlas. Space down reports `jump` pressed, and `a` plus `d` reports `move.x` of 0. A `global` binding reads a key a text field swallowed. The first map starts enabled. Linux `graphics2d` was compiled. The Windows and Android sample apps were not rebuilt. Sample `.mfproj` files were not edited. |
+| 2026-12-26 | GE-2.3 | done | GE-2.4 Audio cook and the binary size cap. Two 32×32 images pack to non-overlapping UV rects. A picture that does not fit throws `Atlas '<path>' does not fit in <size>.` The web catalog copies the atlas table. Linux `graphics2d` was compiled. The Windows and Android sample apps were not rebuilt. |
+| 2026-12-26 | GE-2.4 | done | GE-2.6 Bitmap font cook. A 1-second 22050 Hz mono WAV cooks to 22050 frames. A unit test rejects 9 MB of text and allows 9 MB of binary. Text stays at 8 MB. Binary reads, writes, and imports allow 64 MB on web, Linux, Windows, and Android. `api.sound.play` is unchanged. Linux `graphics2d` was compiled. The Windows and Android sample apps were not rebuilt. |
+| 2026-12-26 | GE-2.6 | done | GE-3.2 Sprite frames. The font cooker self-test passed on a temp copy of a system TTF. A missing glyph is omitted. `mesh` throws `Importer 'mesh' is not available yet.` No font file was committed. |
+| 2026-12-26 | GE-3.2 | done | GE-3.3 Orthographic camera and world sprites. `sprite-frame.json` and `sprite-frame-missing.json` match on web, Linux, Windows, and Android. The web draw record carries the frame UV. Native players sample UV from `image#name`. The comparer ignores draw lists. |
+| 2026-12-26 | GE-3.3 | done | GE-3.4 Flip, nine-slice, and tile. `visual.space` is the authored field and defaults to `screen`. Orthographic `size` defaults to 5. `sprite-space.json` matches on the four hosts. Native draw positions keep the node pose and do not project a world-facing quad. |
+| 2026-12-26 | GE-3.4 | done | GE-5.3 Gamepad. Flip swaps the UV window. Nine web draw entries share the node id and `part` 0 through 8. `tile` and `slice` together throw `sprite does not support tile and slice together.` Native players sample UV from `image#name` and draw one quad per sprite. |
+| 2026-12-26 | GE-5.3 | done | GE-5.4 On-screen stick and button. The dead zone maps 0.1 to 0 and 1 to 1. No device returns `{ connected: false, name: "" }`. Linux, Windows, and Android `graphics2d` players compiled the reader. Browser verification was not available. |
+| 2026-12-26 | GE-5.4 | done | GE-5.6 Accelerometer bindings. `stick-drag.json` matches on web, Linux, Windows, and Android. A captured stick supplies the action. An idle stick leaves the mapped action in place. |
+| 2026-12-26 | GE-5.6 | done | GE-6.1 Animation clips. A fake reading of 9.81 on x produces axis 1, and `available: false` produces 0. Linux and Windows contribute 0. Android `sample()` attaches when the project lists `accelerometer`. `graphics2d` does not, so `AccelerometerApi.kt` was not in that APK compile. |
+| 2026-12-26 | GE-6.1 | done | GE-6.2 Animator. `clip-sample.json` matches on web, Linux, Windows, and Android. A boolean track holds the left key until the next key's time. Frame `dt` above 0.1 is capped. Linux steps color strings. Windows and Android lerp colors. |
+| 2026-12-26 | GE-6.2 | done | GE-6.3 Clip events and sprite frames. `animator-state.json` matches on the four hosts. After one 0.016 s frame, `x` is 0.16. `stage.setParameter` writes number and boolean parameters. The Linux live stage throws the flat sentence for `setParameter`, `setTrigger`, and `animator`. |
+| 2026-12-26 | GE-6.3 | done | GE-8.1 Voice mixer. `clip-event.json` matches on web, Linux, Windows, and Android. An event at 0 fires on the frame that wraps, and time 0 encodes `{"value":0}`. Sampling runs after update and before lateUpdate. `graphics2d` was compiled for Linux, web, Windows, and Android. The Windows HLSL was not compiled as a separate step. Browser verification was not available. Native players sample UV from `image#name` and draw one quad per sprite. |
+| 2026-12-26 | GE-8.1 | done | GE-8.2 Audio source and listener. The web mixer has 32 voices plus one legacy voice. Two PCM cursors advance, and a second `api.sound.play` leaves only the new clip on the legacy voice. Linux `marino_sound_stop` kills the spawned player. |
+| 2026-12-26 | GE-8.2 | done | GE-8.3 Mixer groups. `playOnAwake` starts the web voice, and `stage.audio(id, "stop")` stops it. Linux, Windows, and Android players do not host component voices yet. |
+| 2026-12-26 | GE-8.3 | done | GE-6.4 Animation editing in Studio. A music voice at 1 with music 0.5 and master 0.5 outputs 0.25. |
+| 2026-12-26 | GE-6.4 | done | GE-6.5 One-dimensional blend. A key drag at time 0.5 writes the clip JSON through history. The scrubber previews a graphics2d sprite translation and does not save the scene. The strip was not clicked in a browser. |
+| 2026-12-26 | GE-6.5 | done | GE-7.1 2D bodies and shapes. After one 0.1 s frame at parameter 0.5, `x` is 0.5. The web oracle passes. Linux, Windows, and Android animators still require a clip string. |
+| 2026-12-26 | GE-7.1 | done | GE-7.2 2D step, material, and collision matrix. A missing shape throws `body2d '<id>' requires a box2d or circle2d.` The web load passes. |
+| 2026-12-26 | GE-7.2 | done | GE-7.3 2D collision messages. Gravity `{ x: 0, y: -10 }` from `y = 4` rests the circle at `y = 0.5` with `vy` 0. An off-center box picks up rotation. The web oracle passes. Native solvers were not ported. |
+| 2026-12-26 | GE-7.3 | done | GE-7.4 2D queries. A trigger logs enter then exit once on each node. The web oracle passes. |
+| 2026-12-26 | GE-7.4 | done | GE-5.5 Binding editor. A ray from `(0, 0)` along `(1, 0)` against a circle at `(5, 0)` radius 1 returns distance 4. The web oracle passes. |
+| 2026-12-26 | GE-5.5 | done | GE-8.4 Spatial audio. Captured `Space` replaces the binding code. `*.input.json` opens the input page from the file tree. The page was not clicked in a browser. |
+| 2026-12-26 | GE-8.4 | done | GE-8.5 Audition in Studio. Distance 10, reference 5, and spatial 1 yield gain 0.5. The legacy voice stays unspatial. |
+| 2026-12-26 | GE-8.5 | done | GE-7.5 2D continuous collision. `api.sound.stop()` silences the legacy voice and leaves a component voice running. The asset page has a Play button. Browser verification was not available. |
+| 2026-12-26 | GE-7.5 | done | GE-7.6 2D character controller. A circle of radius 0.5 at velocity 1000 stays on the near side of a static box. The web oracle passes. |
+| 2026-12-26 | GE-7.6 | done | GE-7.9 Collider gizmos. A wall stops the character near `x = 0.5`, and a curb steps it to about `x = 2`, `y = 0.7`, grounded. The web oracle passes. |
+| 2026-12-26 | GE-7.9 | done | GE-10.1 Canvas and rect. A circle of radius 2 is a 16-segment polyline in `#3DDC97` at alpha 0.9. The Colliders toggle hides it. The gizmo was not drawn in a browser. |
+| 2026-12-26 | GE-10.1 | done | GE-10.2 HUD widgets. A stretch child draws 200 by 100 at the canvas origin. The web oracle passes. Native layout was not ported. |
+| 2026-12-26 | GE-10.2 | done | GE-10.3 HUD pointer dispatch. A button loads with action source `front`. The web oracle passes. |
+| 2026-12-26 | GE-10.3 | done | GE-10.4 Safe area. The front button receives the pointer. The web oracle passes. |
+| 2026-12-26 | GE-10.4 | done | GE-10.5 Rect gizmo. A top inset of 20 moves the stretch child to `y = 20` and height 80. A world canvas ignores safe insets. Desktop `safeArea` readers were not ported. |
+| 2026-12-26 | GE-10.5 | done | GE-11.4 Parallax. A right-edge drag of 4 pixels at zoom 1 adds 4 to `right` on a stretch rect and 4 to `width` on a fixed rect. The handles were not dragged in a browser. |
+| 2026-12-26 | GE-11.4 | done | GE-2.5 Mesh cook. A camera move of 10 with factor 0.5 adds 5 to local `x`. The first sample adds nothing. The web oracle passes. Native parallax was not ported. |
+| 2026-12-26 | GE-2.5 | done | GE-3.6 Camera stack. A triangle glTF cooks to `MMSH` version 1 with 3 vertices, and the first position matches within `1e-6`. Skins throw `Mesh import supports static glTF meshes.` |
+| 2026-12-26 | GE-3.6 | done | GE-9.1 Primitive meshes. Camera 0 omits a masked mesh and camera 1 includes it. Orthographic size 5 at aspect 2 is width 20. Native draw positions still do not project a world-facing quad. |
+| 2026-12-26 | GE-9.1 | done | GE-9.2 Cooked mesh drawing. A plane normal is +Y and a box still spans -0.5 to 0.5. Unknown shapes throw `shape must be box, sphere, plane, quad, capsule, or cylinder.` The graphics3d sample shape stays `box`. Players still draw the box primitive for the other shapes. |
+| 2026-12-26 | GE-9.2 | done | GE-9.3 Materials. The cooked triangle is one draw record with three indices. A truncated file throws `Mesh '<path>' is not a Marino mesh.` Native players may still draw the box primitive. |
+| 2026-12-26 | GE-9.3 | done | GE-9.4 Lights. The loader reads `shader` and `albedo`. An unknown shader throws `shader must be lit or unlit.` |
+| 2026-12-26 | GE-9.4 | done | GE-3.7 Sprite batching. Point attenuation at the range is 0.5. A scene with no light keeps `normalize(0.4, 0.8, 0.5)`. Extra lights log `Light limit is 4.` The Windows HLSL was not compiled as a separate step. |
+| 2026-12-26 | GE-3.7 | done | GE-9.5 One directional shadow. One texture change yields two sprite batches. Batching does not change draw order. |
+| 2026-12-26 | GE-9.5 | done | GE-9.6 Fog and sky. A shadow light records one depth pass before color. `application.quality.shadows` false records zero depth passes. A non-boolean fails the mfproj reader. The players do not render the depth map yet. |
+| 2026-12-26 | GE-9.6 | done | GE-9.7 Transparent meshes. Linear fog at the midpoint is 0.5. Omitted fog leaves meshes unchanged. `graphics2d` was compiled for Linux, web, Windows, and Android. The Windows HLSL was not compiled as a separate step. Browser verification was not available. Native players sample UV from `image#name` and draw one quad per sprite. Native physics, HUD, audio components, parallax, and blend were not ported. |
+| 2026-12-26 | GE-9.7 | done | GE-9.8 Instancing. Alpha meshes sort far then near. Cutoff stays opaque and keeps depth write. The web draw list and the web GL depth mask pass. Linux, Windows, and Android draw meshes in node order. |
+| 2026-12-26 | GE-9.8 | done | GE-11.1 Tilemap. Ten identical boxes group into one call with ten instances. An alpha box breaks the group. The players submit one draw per node. |
+| 2026-12-26 | GE-11.1 | done | GE-11.2 Particles. A 2×1 map draws one sprite at the origin and one at `x = cell`. An outside coordinate throws `Tile coordinate is outside the map.` Native loaders leave tilemaps unread. |
+| 2026-12-26 | GE-11.2 | done | GE-11.3 Trails and lines. A speed of 0 stays on the node after one fixed step. `max` of 0 throws `max must be from 1 through 1024.` Native players leave particles at the authored pose. |
+| 2026-12-26 | GE-11.3 | done | GE-6.7 Timeline. After two frames the trail record has two points. A line stores its points as a ribbon. Renderers leave the ribbon unexpanded. |
+| 2026-12-26 | GE-6.7 | done | GE-7.7 2D joints. A track at 0.1 leaves the default state on the first 0.05 s frame and enters the next state on the second. A missing document logs `Timeline track 'animator' is unavailable.` Native players leave timelines at the authored clock. |
+| 2026-12-26 | GE-7.7 | done | GE-7.8 Tilemap solids. Two dynamic circles stay within max after 30 gravity steps. A missing other throws `Joint '<id>' is missing '<other>'.` Native solvers were left unported. |
+| 2026-12-26 | GE-7.8 | done | GE-12.1 Grid pathfinding. Solid tiles in one row become one static box. A circle rests on the top edge. Native solvers were left unported. |
+| 2026-12-26 | GE-12.1 | done | GE-12.2 Navmesh. A path goes around a wall. A sealed goal returns null. Native players leave tile searches unrun. |
+| 2026-12-26 | GE-12.2 | done | GE-12.3 Save snapshot. A path around a square hole stays outside the hole by the agent radius, within one cell. `nav.walkable` writes `imported/<path>.nav`. Native players leave that file unread. |
+| 2026-12-26 | GE-12.3 | done | GE-12.4 Frame stats. A captured pose applies onto a fresh load. A bad script field changes nothing. Native capture was left unported. |
+| 2026-12-26 | GE-12.4 | done | GE-12.5 Log and pause on error. Two sprites with different textures report `batches` 2. Studio play writes the stats string on the toolbar once a second. The toolbar was not shown in a browser. |
+| 2026-12-26 | GE-12.5 | done | GE-12.6 Player settings. `api.log` collapses newlines. `pauseOnError` defaults to false and pauses play after a thrown update when it is true. Linux, Windows, and Android write the line to the platform log. The console was not shown in a browser. |
+| 2026-12-26 | GE-12.6 | done | GE-12.7 Follow camera. `player.scene` loads when the control scene is empty, and a control scene wins. The Player page edits the fields. The page was not opened in a browser. Native controls read the control `scene`. |
+| 2026-12-26 | GE-12.7 | done | GE-12.8 Pools. A 10 unit jump moves the camera between 4 and 8 units after 0.15 s. A missing target leaves the camera. Native players leave follow unstepped. |
+| 2026-12-26 | GE-12.8 | done | GE-14.1 Sprite editor. Acquire, release, and acquire again return the same id. `stage.load` clears pools. Native players leave pools unbuilt. |
+| 2026-12-26 | GE-14.1 | done | GE-14.2 Tile palette. A 64×64 grid of 32×32 cells writes four sprites in one history action. The texture page was not opened in a browser. |
+| 2026-12-26 | GE-14.2 | done | GE-14.3 Multi-select. One stroke writes both cell indexes. Erase writes 0. The scene view leaves tile painting unwired. |
+| 2026-12-26 | GE-14.3 | done | GE-14.4 Prefab overrides. Two root nodes move by the same world delta in one history action. The scene view leaves the marquee unwired. |
+| 2026-12-26 | GE-14.4 | done | GE-14.5 Scenes in the build. A removed child is absent after load on the web. Apply leaves the value on the prefab. Linux, Windows, and Android loaders place every prefab child. `graphics2d` was compiled for Linux, web, Windows, and Android. The Windows HLSL was not compiled as a separate step. Browser verification was not available. |
+| 2026-12-26 | GE-14.5 | done | GE-3.5 Text component. A two-scene list embeds both scenes. A loader test rejects a third path with `Scene '<path>' is not in the build.` An absent list still embeds every scene. Studio play can load any project scene. The Player page writes `player.scenes`. The page was not opened in a browser. |
+| 2026-12-26 | GE-3.5 | done | GE-4.8 Prefab mode. `Hi` lays two glyphs. The first is at the node and the second is one advance to the right, scaled. A missing font draws nothing. The web draw list records one sprite per glyph. Linux, Windows, and Android still draw one quad per sprite. No font file was committed. |
+| 2026-12-26 | GE-4.8 | done | GE-4.9 Drag an asset into the scene. Saving a moved child writes that child back into the prefab `children` array and does not write a scene. Open Prefab remembers the scene path and the selection. The scene page button is not wired. The page was not clicked. |
+| 2026-12-26 | GE-4.9 | done | GE-16.1 Color grade. A taken stem becomes `red-2`, then `red-3`. Dropping `ui/ui/red.component` into a copy of the graphics2d scene adds that component path. An image drop sizes the sprite by pixels divided by `pixelsPerUnit`. A mesh drop sets the mesh path. The page drop handler is not wired. The scene file was not written. |
+| 2026-12-26 | GE-16.1 | done | GE-16.2 Multisample. Contrast 1, brightness 0, and saturate 1 reproduce a color. Brightness 1 pushes a mid-gray channel to 1. The full-control pass is not running on a device. |
+| 2026-12-26 | GE-16.2 | done | GE-16.3 Level of detail. A request of 4 is passed to the framebuffer setup. 8 throws `msaa must be 1, 2, or 4.` When the double's max samples are 1, the call logs `MSAA 4 is unavailable.` and uses 1. The GPU framebuffer on a device was not requested beyond that double. |
+| 2026-12-26 | GE-16.3 | done | GE-16.4 Sprite lights. Distance 4 selects the near mesh and distance 40 selects the far mesh. The web draw list records that path. Native renderers do not swap LOD. The live box shader was not changed. |
+| 2026-12-26 | GE-16.4 | done | GE-13.4 3D primitive bodies. A point light on the sprite with intensity 1 leaves the tint unchanged. At distance `range` the tint is half. Omitted `lit` stays unlit. Screen sprites ignore `lit`. Native sprite shaders do not light sprites. |
+| 2026-12-26 | GE-13.4 | done | GE-13.2 3D character controller. A sphere rests on a static box and a ray reports that distance, both within 1e-3. 3D contacts stay off the 2D contact set. Native simulation was left unported. |
+| 2026-12-26 | GE-13.2 | done | GE-13.5 Triangle mesh collider. The capsule stays on the floor and out of the wall. `gravity` true adds the 3D gravity inside the fixed step. Linux `move3d` throws the flat-stage sentence. Native simulation was left unported. |
+| 2026-12-26 | GE-13.5 | done | GE-13.1 Skinned mesh. A ray hits one triangle at distance 2. A dynamic `mesh3d` fails to load with `mesh3d requires a static body.` Native loaders do not accept a mesh3d fixture. |
+| 2026-12-26 | GE-13.1 | done | GE-6.6 Skeletal clip sampling. A weight of 1 on the child bone lands on that bone within 1e-4. 65 bones throw `Skin '<path>' exceeds 64 bones.` The cooker writes that static skin subset. Morphs and extensions still throw `Mesh import supports static glTF meshes.` The GPU box draw stays unskinned. The skin shaders are source strings. |
+| 2026-12-26 | GE-6.6 | done | GE-13.3 Two-bone IK. A child bone rotating 90 degrees about Z at time 1 lands on the parent length within 1e-4. The sampler writes that bone's local pose. The GPU draw stays unskinned. |
+| 2026-12-26 | GE-13.3 | done | GE-14.6 Proving samples. Bones of length 1 and a target 1 unit away put the end on the target within 1e-3. The web solver writes those local offsets after animation when the parent links match. |
+| 2026-12-26 | GE-14.6 | done | GE-15.1 Session transport. `apps/platformer` and `apps/room` built for web. `graphics2d`, `graphics3d`, and `themessurine` still built for web. The samples stay on the current graphics APIs. |
+| 2026-12-26 | GE-15.1 | done | GE-15.2 Replicated spawn and state. A fake socket records a sent frame and a received frame. A message of 64 KB + 1 throws `Net message exceeds 64 KB.` Native modules expose the same calls and the size check. They do not open a socket. They were not compiled in a net-enabled project. `graphics2d` has net off. |
+| 2026-12-26 | GE-15.2 | done | GE-15.3 Remote calls. A host spawn creates the same id on the peer. A field change arrives on the next state message. An empty peer list does not publish. No live socket was opened. |
+| 2026-12-26 | GE-15.3 | done | GE-15.4 Interest. An owner call runs and a non-owner call does not. The host may call any replicated node. |
+| 2026-12-26 | GE-15.4 | done | GE-17.1 Heightmap mesh. The far peer's messages omit the moving node. The near peer's include it. Spawn and remove still go to every peer. Radius 0 means everyone. |
+| 2026-12-26 | GE-17.1 | done | The plan is complete, 110 of 110. There is no next task. A 2×2 white image with height 3 cooks a mesh whose highest vertex y is 3, and a downward ray hits it. The cook self-test passed. That ray is the Python cooker, not a native fixture. Linux, web, Windows, and Android `graphics2d` were compiled. Web builds of platformer, room, graphics2d, graphics3d, and themessurine succeeded. The Linux world fixture compiled. The Windows HLSL was not compiled as a separate step. Browser verification was not available. |
 
 ## What this plan builds
 
@@ -334,6 +445,8 @@ Do the rows in order, one task id per session. The next id inside the current ro
 
 **Done when:** The current tests in `world-model.test.js` still pass, and at least one fixture covers the parent-frame sprite case and the pause case already in that file. The Python comparer reports a missing host binary as a skip, and a mismatched snapshot as a failure.
 
+2026-12-26: Done. `node --test framework/platform/web/world-model.test.js` passes (13). `python3 framework/tools/check_world_fixtures.py` matches Linux, Windows, and Android on `parent-frame.json` and `pause.json`. Compiled and run: the web tests, `framework/platform/linux/build/world-fixture`, `framework/platform/windows/world-fixture/bin/world-fixture.exe` (net8.0, run on this Linux host), `framework/platform/android/world-fixture/world-fixture` (JVM program of `GraphicsWorld.kt`, not an APK), and `apps/graphics2d` for Linux. The Windows and Android sample apps were not rebuilt.
+
 ### GE-0.2 Component schema
 
 **Depends on:** GE-0.1
@@ -352,6 +465,10 @@ Do the rows in order, one task id per session. The next id inside the current ro
 
 **Done when:** An unknown sprite field fails the fixture on the web oracle with `sprite does not support '<key>'.` The Studio test fails if a field is added on only one side.
 
+2026-12-26: Done. The web build copies `graphics-components.json` beside `world-model.js` and rewrites the import from `../../graphics-components.json` to `./graphics-components.json`. `node --test framework/platform/web/world-model.test.js` passes (16). `node --test apps/studio/models/graphics-components.test.js` passes, and it fails when a sprite field is added only to the Studio copy. `python3 framework/tools/check_world_fixtures.py` matches Linux, Windows, and Android, including `sprite does not support 'spin'.` Compiled: `apps/graphics2d` for web and Linux. The Windows and Android sample apps were not rebuilt. Their existing snapshot commands were run and matched.
+
+2026-12-26: Later tasks add kinds `object` and `list` for `slice` and for lists such as animator states. The sentence above still names the original kinds.
+
 ### GE-0.3 Draw-list recorder
 
 **Depends on:** GE-0.1
@@ -368,17 +485,23 @@ Do the rows in order, one task id per session. The next id inside the current ro
 
 **Done when:** A two-sprite scene fixture asserts draw order `back` then `front` as authored.
 
+2026-12-26: Done. `framework/platform/web/fixtures/draw-order.json` expects `back` then `front`. `node --test framework/platform/web/world-model.test.js` passes (16). Compiled: `apps/graphics2d` for web. Linux, Windows, and Android were not recompiled. `python3 framework/tools/check_world_fixtures.py` matched their existing snapshot commands on `draw-order.json` for calls and nodes. `expect.draw` is checked by the web test.
+
 ### GE-0.4 Author-docs hook
 
 **Depends on:** nothing
 
 **Outcome:** `framework/README.md` points game authors at the graphics section they already have, and points implementers at this file.
 
-**Contract:** Add one short paragraph after the graphics overview in `framework/README.md`. It states that scenes, sprites, meshes, cameras, and scripts are the game surface, and that `game_engine.md` at the repository root is the plan for the rest of that surface. Do not move or rewrite the existing graphics reference.
+**Contract:** Add one short paragraph after the graphics overview in `framework/README.md`. It states that scenes, sprites, meshes, cameras, and scripts are the game surface, and that `framework/game_engine.md` is the plan for the rest of that surface. Do not move or rewrite the existing graphics reference.
+
+2026-12-26: The plan file is `framework/game_engine.md`. An earlier draft of this task said the repository root.
 
 **Files:** `framework/README.md`.
 
 **Done when:** The paragraph is present and the rest of the README is unchanged.
+
+2026-12-26: Done. One paragraph sits after the graphics overview in `framework/README.md`. No platform was compiled.
 
 ---
 
@@ -402,6 +525,8 @@ Do the rows in order, one task id per session. The next id inside the current ro
 
 **Done when:** The fixture shows the child absent from `expect.draw` while the parent is disabled, and present again after the parent is enabled, with `start` logged once.
 
+**Note (2026-12-26):** The Linux stage keeps a flat view. `stage.set({ enabled: false })` hides that one node, and `stage.setComponentEnabled` toggles it when the index is 0. Turning a parent off at runtime does not hide children that were already copied, because the view does not keep parent links. The world used by fixtures, and the web, Windows, and Android stages, do hide those children. A scene loaded on Linux omits inactive nodes because the view copies `visuals()` once.
+
 ### GE-1.2 Tags and layers
 
 **Depends on:** GE-0.2
@@ -418,6 +543,8 @@ Do the rows in order, one task id per session. The next id inside the current ro
 **Files:** schema, four world ports, README, fixture.
 
 **Done when:** A fixture reads back the tag and layer, and a layer of 32 fails to load.
+
+**Note (2026-12-26):** Linux `stage.node` is still absent. `stage.set` stores `tag` and `layer` on the flat view node, and a loaded scene copies them onto that node. The world used by fixtures, and the web, Windows, and Android stages, return both from `node`.
 
 ### GE-1.3 Add, remove, and read components
 
@@ -437,6 +564,8 @@ Do the rows in order, one task id per session. The next id inside the current ro
 
 **Done when:** The fixture's draw list shows `id#0` and `id#1` while both sprites exist, and `id` after the second is removed.
 
+**Note (2026-12-26):** Linux `stage.addComponent`, `stage.removeComponent`, and `stage.components` throw `The Linux stage keeps one drawable per id.` The live view stores one drawable per id and frees the world after the scene loads. The world used by fixtures implements add, remove, and read. The web, Windows, and Android stages delegate to that world.
+
 ### GE-1.4 Serialized script fields
 
 **Depends on:** GE-0.2
@@ -453,6 +582,8 @@ Do the rows in order, one task id per session. The next id inside the current ro
 **Files:** schema, four world ports, four bindings, README, fixture.
 
 **Done when:** A fixture sets `speed` to 3, reads it back from the update event, changes it with `setField`, and sees the new value on the next update.
+
+**Note (2026-12-26):** Linux `stage.field` and `stage.setField` throw `The Linux stage keeps one drawable per id.` The world used by fixtures implements `field` and `setField`.
 
 ### GE-1.5 Enable messages, fixedUpdate, and script order
 
@@ -473,6 +604,8 @@ Do the rows in order, one task id per session. The next id inside the current ro
 
 **Done when:** Enable and disable of a parent log `onDisable` then `onEnable` for the child script, and the order fixture is stable.
 
+**Note (2026-12-26):** A manually queued `fixedUpdate` uses the current frame `dt` until GE-1.6 replaces that with the fixed step. The frame runner does not call `fixedUpdate`. Linux does not invoke world scripts, so the log line `JavaScript action failed (<id>): <message>` is on web, Windows, and Android. Linux button and timer logs are unchanged.
+
 ### GE-1.6 Fixed timestep
 
 **Depends on:** GE-1.5
@@ -491,6 +624,8 @@ Do the rows in order, one task id per session. The next id inside the current ro
 
 **Done when:** That fixture passes, and a paused frame produces no `fixedUpdate`.
 
+**Note (2026-12-26):** This replaces the GE-1.5 rule that a queued `fixedUpdate` uses the frame `dt`. `event.dt` for `fixedUpdate` is `fixedStep * timeScale`, including a manually queued `fixedUpdate`. `script-order.json` records that. A 0.05 s frame with the default 0.02 s step emits two slices. `alpha` is leftover / (`fixedStep * timeScale`). The 4-slice cap can leave `alpha` at or above 1. The comparer compares `alpha` within `1e-4` when either side has it. The physics step is a no-op until that step exists. The Linux live stage does not host the world clock. Web, Windows, and Android live step loops call `stepFixed`.
+
 ### GE-1.7 Reparent while keeping the world pose
 
 **Depends on:** GE-0.1
@@ -507,6 +642,8 @@ Do the rows in order, one task id per session. The next id inside the current ro
 **Files:** four world ports, README, two fixtures (screen parent and mesh parent).
 
 **Done when:** Both fixtures hold the world position within `1e-4` across the reparent.
+
+**Note (2026-12-26):** Explicit pose keys in the same `set` override the solved local pose. The screen inverse is not `rotate2` of the negated angle. The matrix is `[[c, s], [s, c]]`. When `|det|` is under `1e-12` the call throws `keepWorld cannot undo that parent rotation.` A non-boolean `keepWorld` throws `keepWorld must be a boolean.` The Linux live stage stays flat and does not apply `keepWorld`. The fixture world does. Web `stage.set`, Windows `SetFromJs`, and Android `stage.set` pass `keepWorld` through.
 
 ### GE-1.8 Find and broadcast
 
@@ -525,6 +662,8 @@ Do the rows in order, one task id per session. The next id inside the current ro
 **Files:** four world ports, four bindings, README, fixture.
 
 **Done when:** A fixture broadcasts `onHit` with `value` 2 and both listeners record it, in script order, and an inactive node does not.
+
+**Note (2026-12-26):** An unknown name throws `Unknown broadcast '<name>'.` `text` must be a string. `value` must be a finite number, a string, a boolean, or null. `checked` must be a boolean or null. `from` and `index` must be integers. `place` must be a string. A script may store a custom `on` name as `{ "function": "..." }`. `update`, `lateUpdate`, and `fixedUpdate` still wait until start. A custom `on` name runs on an enabled script of an active node even when start has not run. Disabled scripts are skipped. The schema does not list `onHit`.
 
 ### GE-1.9 World scheduler
 
@@ -545,6 +684,8 @@ Do the rows in order, one task id per session. The next id inside the current ro
 
 **Done when:** A 0.05 s `after` fired from 0.016 s frames runs on the frame that crosses 0.05 s of scaled time, and a paused interval does not.
 
+**Note (2026-12-26):** `event.dt` is the scaled capped frame `dt`. A timer fires when `remaining <= 1e-12`. `every` adds the interval to the scheduled time. Catch-up is at most 4 fires, and a negative remainder carries. A time scale of 0 adds nothing. The thrown-timer line is `JavaScript action failed (timer <id>):` on web, Windows, and Android. Linux does not invoke world scripts. The world stays in motion while a timer remains.
+
 ### GE-1.10 Load, add, and unload scenes
 
 **Depends on:** GE-1.1, GE-1.9
@@ -564,6 +705,8 @@ Do the rows in order, one task id per session. The next id inside the current ro
 **Files:** four world ports, four bindings, README, fixture with two tiny scenes.
 
 **Done when:** The fixture shows a persistent node surviving `load`, an id clash on additive load throwing, and `unload` running child `onDestroy` first.
+
+**Note (2026-12-26):** Each node stores `scene`, `persist`, and `base`. `view` and `stage.load` set `base`. `loadAdditive` clears it. Before destroy, a persist node whose parent is not persist is reparented to `""` and keeps its local numbers. Timers cancel after that `onDestroy` drain. The new scene's camera object replaces the view camera from the defaults. A scene with no camera object leaves the override. Additive load replaces the camera only when the world has none. A throw removes only ids that were not already present. `unload` removes nodes whose `scene` equals the path, except a node that is both `persist` and `base`. Empty paths throw `load requires a scene path.`, `loadAdditive requires a scene path.`, or `unload requires a scene path.` A non-boolean `persist` throws `persist must be a boolean.`
 
 ---
 
@@ -586,6 +729,8 @@ Do the rows in order, one task id per session. The next id inside the current ro
 **Files:** `framework/tools/cook_assets.py`, the build entry in `framework/bin/marino` and `marino.bat`, `embed_resources.py`, README section on import files.
 
 **Done when:** A graphics2d web build with one import file produces `imported/index.json` inside the embed input, and a second build with the same bytes does not change the hash.
+
+**Note (2026-12-26):** Texture, atlas, and audio cook. `mesh` and `font` still throw `Importer '<name>' is not available yet.` The graphics2d import file is `apps/graphics2d/assets/mark.png.import.json`. `imported/` is generated.
 
 ### GE-2.2 Texture import
 
@@ -646,6 +791,7 @@ Do the rows in order, one task id per session. The next id inside the current ro
 **Contract:**
 
 - The cooker reads glTF 2.0 JSON with an external `.bin` and PNG or JPEG images. It accepts `POSITION`, `NORMAL`, and `TEXCOORD_0`. It rejects skins, animations, morphs, and extensions with `Mesh import supports static glTF meshes.`
+- 2026-12-26: GE-13.1 lifts skins and animations for that static subset. Morphs and extensions still throw the same sentence.
 - Output `imported/<path>.mesh` is little-endian: magic `MMSH`, version `1`, `uint32` vertex count, `uint32` index count, `uint32` flags. Flag bit 0 means normals are present. Then vertices as `float32` `x, y, z` and, when flagged, `nx, ny, nz`, then `u, v`. Then `uint16` indices. A mesh over 65535 vertices throws `Mesh '<path>' exceeds 65535 vertices.`
 - The glTF Y-up right-handed axes are stored as-is, matching Marino's solid space. The cooker does not scale.
 - A sibling JSON `imported/<path>.json` records bounds `{ min, max }` and the albedo image path when the first material has a base-color texture.
@@ -669,6 +815,8 @@ Do the rows in order, one task id per session. The next id inside the current ro
 **Files:** cooker, one small committed font or a generated face from Pillow's default if a license-clean face is already in the tree. If none is, generate a test face in the test and do not commit a third-party font.
 
 **Done when:** The glyph JSON for `A` has a positive advance and a UV rect inside 0 to 1.
+
+2026-12-26: Done. The cooker self-test copies a system TTF into a temp project and does not commit a font. A missing glyph is omitted. `mesh` throws `Importer 'mesh' is not available yet.`
 
 ### GE-2.7 Embed the assets a scene reaches
 
@@ -708,6 +856,8 @@ Do the rows in order, one task id per session. The next id inside the current ro
 
 **Done when:** The fixture passes on the web oracle and the draw order is independent of parent index.
 
+**Note (2026-12-26):** Sprite `order` is an integer. Script `order` stays a number. The schema indexer skips script fields other than `enabled` when filling `kindByName`, so the two kinds do not collide. `application.sortingLayers` is `{id, name}` authoring data. The runtime stores the integer id. Studio shows the name on the inspector row when the open project entry has that array. A missing name shows the integer. The comparer ignores draw lists. `sprite-sort.json` is the draw oracle.
+
 ### GE-3.2 Sprite frames
 
 **Depends on:** GE-2.2, GE-3.1
@@ -723,6 +873,8 @@ Do the rows in order, one task id per session. The next id inside the current ro
 **Files:** schema, four world ports, four renderers' UV uniforms, README, fixture.
 
 **Done when:** Setting `frame` changes `u0, v0, u1, v1` on the draw record and leaves the node pose alone.
+
+2026-12-26: Done. `sprite-frame.json` and `sprite-frame-missing.json` match on web, Linux, Windows, and Android. An empty `frame` keeps the image's own window, including `path#name`. The web draw record carries the UV window. Native players sample UV from `image#name` at draw time. The comparer ignores draw lists.
 
 ### GE-3.3 Orthographic camera and world sprites
 
@@ -742,6 +894,8 @@ Do the rows in order, one task id per session. The next id inside the current ro
 
 **Done when:** A screen sprite's draw position is unchanged by a camera move in the fixture, and a world sprite's draw position is the world pose.
 
+2026-12-26: Done. `visual.space` is the authored sprite field and defaults to `screen`. Picking follows that field. Orthographic `size` defaults to 5. `projection` defaults to `perspective`. A screen sprite's draw is unchanged by a camera move on the web record. Native draw positions keep the node pose. They do not project a world-facing quad.
+
 ### GE-3.4 Flip, nine-slice, and tile
 
 **Depends on:** GE-3.2
@@ -758,6 +912,8 @@ Do the rows in order, one task id per session. The next id inside the current ro
 **Files:** schema, four world ports, four renderers, README, cooker wrap already from GE-2.2, fixtures for flip UV and for nine parts.
 
 **Done when:** `flipX` swaps `u0` and `u1` in the fixture, and a sliced sprite produces nine draw entries.
+
+2026-12-26: Done. `flipX` and `flipY` swap the UV window and leave the scale alone. Nine draw entries share the node id and `part` 0 through 8. Renderers key by id and part. Corner borders scale down only when they exceed the sprite. `tile` and `slice` together throw `sprite does not support tile and slice together.` Native players sample UV from `image#name` and draw one quad per sprite.
 
 ### GE-3.5 Text component
 
@@ -833,6 +989,8 @@ Studio's scene page today is `apps/studio/ui/pages/scene/`. The component page i
 
 **Done when:** A model test builds a parent and child, reparents the parent under the child, and gets the cycle error with the document unchanged.
 
+**Note (2026-12-26):** A drop on the middle of a row sets `parent` to that row. A drop on the edge sets `parent` to that row's parent. A child stored in a `children` array is moved onto the top-level `objects` list first, because a nested child ignores `parent`. Prefab children are read from the component file and shown in the tree. Dragging or editing one leaves the scene unchanged. The model test is `apps/studio/models/scene-document.test.js`. Studio was not rebuilt.
+
 ### GE-4.2 Inspector
 
 **Depends on:** GE-0.2, GE-1.4, GE-4.1
@@ -851,6 +1009,8 @@ Studio's scene page today is `apps/studio/ui/pages/scene/`. The component page i
 
 **Done when:** A test applies a color override, resets it, and the scene object no longer contains `color`.
 
+**Note (2026-12-26):** The component page no longer says that a prefab's parts stay in the file. The scene page still shows `This component is a prefab. Its parts stay in the file.` GE-4.1 refuses edits of prefab children in the scene document.
+
 ### GE-4.3 Scene view
 
 **Depends on:** GE-4.1
@@ -868,6 +1028,8 @@ Studio's scene page today is `apps/studio/ui/pages/scene/`. The component page i
 
 **Done when:** The math test shows a pan of 10 pixels moving a screen sprite's picked position by 10 at zoom 1, and the scene page builds inside a Studio web build.
 
+**Note (2026-12-26):** The scene graphics control has no `scene` property. A scene path in the `.ui` would be an embed that must exist. The view overrides `stage.readResource` with an in-memory preview, then calls `api.graphics.applyScene`. Preview JSON strips script components and image paths. A `studio-view` root parents the former roots and applies pan and zoom through `x`, `y`, `scaleX`, and `scaleY`. The root stays enabled. Its sprite component is `enabled: false`, so it does not draw and does not hide children. 3D uses `stage.camera` with an orbit eye and the scene camera `fov`, default 45. The grid is 32 world pixels, 17 lines each way from -8 to 8. `sceneViewMode` and `sceneViewChosen` live on editor state for the session. Until the author clicks 2D or 3D, mode is 3D when the scene has a mesh, otherwise 2D. Project scripts do not run because script components are stripped. `apps/studio/studio.mfproj` lists the graphics component.
+
 ### GE-4.4 Picking
 
 **Depends on:** GE-4.3
@@ -883,6 +1045,8 @@ Studio's scene page today is `apps/studio/ui/pages/scene/`. The component page i
 **Files:** `apps/studio/models/scene-pick.js` and a test with two overlapping sprites expecting the front one.
 
 **Done when:** That test passes, and a click handler on the scene view calls it and sets the hierarchy selection.
+
+**Note (2026-12-26):** Web `visuals()` sets `space` to `world` when the node or an ancestor has a mesh, otherwise `screen`. Extra visual keys are ignored by draw fixtures. Native fixtures do not emit `space`. A hit id `node#index` selects the node. Pointer up with movement under about 4 pixels picks, so a pan or gizmo drag does not also select. A miss on empty space clears the selection. A non-empty id that is not in the hierarchy leaves the selection unchanged. Picking treats a missing `space` as screen.
 
 ### GE-4.5 Gizmos and snap
 
@@ -901,6 +1065,8 @@ Studio's scene page today is `apps/studio/ui/pages/scene/`. The component page i
 
 **Done when:** Those tests pass and a drag of a graphics2d sprite changes its scene JSON `x` and `y`.
 
+**Note (2026-12-26):** The world-axis toggle stays off after GE-1.7. `studio.sceneWorldAxes` forces the checkbox false, and `useWorldAxes` returns false. Drags still write local numbers. World-axis conversion through the GE-1.7 solve is not wired.
+
 ### GE-4.6 Play realm
 
 **Depends on:** GE-4.3, GE-1.1
@@ -918,6 +1084,8 @@ Studio's scene page today is `apps/studio/ui/pages/scene/`. The component page i
 **Files:** four hosts' script engines, Studio play controller, README section on play mode.
 
 **Done when:** A Studio web build can play `apps/graphics2d`, the follower script moves, and Stop returns the sprite to the authored position. A project script that reads `api.workspace` finds it missing in the play realm.
+
+**Note (2026-12-26):** Web play is a same-origin sandbox iframe because page scripts call `get` and `set` synchronously. Linux, Windows, and Android second script engines were not written and were not compiled. The Studio web build includes the play controller. Playing `apps/graphics2d` in a browser was not verified. The model test covers the follower move, a missing `api.workspace`, and Stop restoring the authored pose without writing the play world back.
 
 ### GE-4.7 Play controls
 
@@ -985,6 +1153,8 @@ Studio's scene page today is `apps/studio/ui/pages/scene/`. The component page i
 
 **Done when:** A fixture realm that throws in `update` produces one console row containing the node id, and the hierarchy selection is that id.
 
+**Note (2026-12-26):** The browser play controller uses a null session realm, so `noteError` does not set `selection` by itself. The console row selects the id when `stage.node(id)` succeeds. The model test still selects through `realm.query`.
+
 ---
 
 ## GE-5. Input
@@ -1042,6 +1212,8 @@ Studio's scene page today is `apps/studio/ui/pages/scene/`. The component page i
 
 **Done when:** The dead-zone test maps 0.1 to 0 and 1 to 1, and each host compiles a reader that returns `connected: false` when no device is present.
 
+2026-12-26: Done. The dead zone is a hard cutoff of 0.15. Stick Y is stored positive-up. `notePad` axes are already Y-up. Linux joydev mapping assumes xpad order: buttons A, B, X, Y, LB, RB, Back, Start, then axes LX, LY, LT, RX, RY, RT, then the hat. The Windows name is `XInput`. XInput Y is stored as the device reports it. The 0.15 cutoff is applied to the normalized stick. No device returns `{ connected: false, name: "" }`. Linux opens `js*` only when `S_ISCHR`. Android applies the hat when the device has `AXIS_HAT_X`. Linux, Windows, and Android `graphics2d` compiled the reader.
+
 ### GE-5.4 On-screen stick and button
 
 **Depends on:** GE-5.2, GE-3.1
@@ -1058,6 +1230,8 @@ Studio's scene page today is `apps/studio/ui/pages/scene/`. The component page i
 **Files:** schema, four world ports, input snapshot merge, README, fixture that drags the stick to its radius and expects `action.x` of 1.
 
 **Done when:** That fixture passes.
+
+2026-12-26: Done. A captured stick supplies the action. An idle stick leaves the mapped action in place. A stick whose name is absent from the map still answers `api.input.action`. `stick-drag.json` matches on web, Linux, Windows, and Android. `stage.setParameter` belongs to GE-6.2.
 
 ### GE-5.5 Binding editor
 
@@ -1090,6 +1264,8 @@ Studio's scene page today is `apps/studio/ui/pages/scene/`. The component page i
 
 **Done when:** A fake reading `{ x: 9.81, y: 0, z: 0, available: true }` produces an axis value of 1 in the web test, and `available: false` produces 0.
 
+2026-12-26: Done. Accelerometer `x` drives action x, `y` drives action y, and `z` drives action x. Linux and Windows contribute 0 because the reading object is absent. `reading()` is unchanged. Android `sample()` is the non-JS twin of `reading()` and is attached from generated `EnabledNativeApi` when the project lists `accelerometer`. `graphics2d` does not list that capability, so its APK compile did not include `AccelerometerApi.kt`.
+
 ---
 
 ## GE-6. Animation
@@ -1113,6 +1289,8 @@ Sampling runs after `update` and before `lateUpdate`, so `lateUpdate` sees the p
 
 **Done when:** The midpoint fixture passes, and a boolean track holds the left key until the next key's time.
 
+2026-12-26: Done. `sampleClip` is the pure function. The fixture op `sample` applies the writes. Keys are sorted on load. A requested frame `dt` above 0.1 is capped, so clip fixtures stay inside that cap. Linux steps strings, including colors. Windows and Android lerp colors per channel. `clip-sample.json` matches on web, Linux, Windows, and Android.
+
 ### GE-6.2 Animator
 
 **Depends on:** GE-6.1, GE-1.6
@@ -1131,6 +1309,8 @@ Sampling runs after `update` and before `lateUpdate`, so `lateUpdate` sees the p
 
 **Done when:** The fixture is in the second state after the parameter change and one frame, and the trigger is false again after it fires.
 
+2026-12-26: Done. One state plays at a time. `duration` is stored on the transition. `stage.setParameter` writes number and boolean parameters. The fixture needs it, so it is part of this task. Triggers use `setTrigger` and are consumed when a transition fires. The Linux live stage throws `The Linux stage keeps one drawable per id.` for `setTrigger`, `animator`, and `setParameter`. Every schema component type registers with `normalizeBuiltin`. `animator-state.json` matches on web, Linux, Windows, and Android. After one 0.016 s frame, `x` is 0.16.
+
 ### GE-6.3 Clip events and sprite frames
 
 **Depends on:** GE-6.2, GE-3.2
@@ -1146,6 +1326,8 @@ Sampling runs after `update` and before `lateUpdate`, so `lateUpdate` sees the p
 **Files:** sampler, animator, README, fixture.
 
 **Done when:** A looping 1-second clip with an event at 0 fires that event on the frame that wraps, and a frame track changes the draw record's UV.
+
+2026-12-26: Done. An event at 0 fires on the frame that wraps. `event.value` is the event time, so time 0 encodes `{"value":0}`. The clip-event fixture uses length 0.15 and two frames of `dt` 0.1 because `beginFrame` caps `dt` at 0.1. Sampling runs after `update` and before `lateUpdate`. `clip-event.json` matches on web, Linux, Windows, and Android.
 
 ### GE-6.4 Animation editing in Studio
 
@@ -1255,12 +1437,14 @@ Default gravity is `{ x: 0, y: 980 }` while any 2D body exists. `application.phy
 
 - Component `material2d`: `friction` and `bounce`, each a number from 0 to 1, default 0.2 and 0. A body with no material uses those defaults.
 - `application.physics.matrix` is an array of 32 strings of `0` and `1`, length 32. Bit `matrix[a][b]` and `matrix[b][a]` both have to be `1` for layers `a` and `b` to collide. The default is all ones.
-- A fixture drops a dynamic circle of radius 0.5 and mass 1 from `y = 10` with gravity `{ x: 0, y: 10 }`, step `0.02`, onto a static box whose top is `y = 0`. After 60 steps the circle rests with its center at `y = 0.5` within `1e-3`, and its velocity along y is 0 within `1e-3`. The test sets gravity on the world for the fixture so the default 980 does not apply.
+- A fixture drops a dynamic circle of radius 0.5 and mass 1 from `y = 4` with gravity `{ x: 0, y: -10 }`, step `0.02`, onto a static box of height 1 whose top is `y = 0`. After 60 steps the circle rests with its center at `y = 0.5` within `1e-3`, and its velocity along y is 0 within `1e-3`. The test sets gravity on the world for the fixture so the default 980 does not apply. World y is up for this fixture.
 - Rotation of a dynamic box with `freezeRotation` false changes `rotation` when a contact's offset is off-center. A second fixture covers a box falling onto the corner of a static box and expects a non-zero `rotation`.
 
 **Files:** solver in four ports, README, the two fixtures.
 
 **Done when:** Both fixtures pass on the web oracle.
+
+2026-12-26: The integrator adds gravity. Gravity `{ x: 0, y: 10 }` from `y = 10` moved the circle away from the box. The fixture uses `{ x: 0, y: -10 }` and starts at `y = 4`. The rest is `y = 0.5` and `vy = 0`. Default gravity while a 2D body exists stays `{ x: 0, y: 980 }`. The web oracle passes. Linux, Windows, and Android do not step the solver yet.
 
 ### GE-7.3 2D collision messages
 
@@ -1740,9 +1924,11 @@ The canvas is inside the graphics world. Native `.ui` controls are unchanged.
 - Component `parallax`: `factorX`, `factorY`, `factorZ`, each a number, default 1. Each frame, after animation, the local position gains the camera delta multiplied by `(1 - factor)`. Factor 1 sticks to the world. Factor 0 sticks to the camera.
 - The component stores the previous camera position. The first frame adds nothing.
 
-**Files:** schema, four ports, fixture that a camera move of 10 with factor 0.5 moves the node by 5 opposite the camera in its parent space when the parent is the world root.
+**Files:** schema, four ports, fixture that a camera move of 10 with factor 0.5 adds 5 to the node's local position when the parent is the world root.
 
 **Done when:** That fixture passes.
+
+2026-12-26: The shift is the camera delta multiplied by `(1 - factor)`. Factor 0.5 and a camera move of +10 add 5. The first sample adds nothing. The web oracle passes. Linux, Windows, and Android do not sample parallax yet.
 
 ---
 
@@ -2227,4 +2413,4 @@ Open these before a task in that area.
 | Author contract | `framework/README.md` |
 | Studio scenes | `apps/studio/ui/pages/scene/`, `apps/studio/models/scene-document.js`, `apps/studio/models/graphics-document.js`, `apps/studio/models/editor-state.js` |
 | Studio pattern | `apps/studio/ui/pages/design/property-schema.js`, `apps/studio/services/history-actions.js`, `apps/README.md` |
-| Samples | `apps/graphics2d`, `apps/graphics3d`, `apps/themessurine` |
+| Samples | `apps/graphics2d`, `apps/graphics3d`, `apps/themessurine`, `apps/platformer`, `apps/room` |

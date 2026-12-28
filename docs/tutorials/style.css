@@ -1,0 +1,242 @@
+:root {
+  --ink: #1c1915;
+  --muted: #5e574e;
+  --paper: #f6f3ec;
+  --card: #fffdf8;
+  --line: #e3dacd;
+  --code: #f1ebe3;
+  --link: #1d4a38;
+  --mark: #7a3428;
+  --nav: #2a2723;
+}
+
+* { box-sizing: border-box; }
+
+html { scroll-behavior: smooth; }
+
+body {
+  margin: 0;
+  color: var(--ink);
+  background: var(--paper);
+  font-family: "Iowan Old Style", Palatino, "Palatino Linotype", Georgia, serif;
+  font-size: 1.0625rem;
+  line-height: 1.6;
+}
+
+a { color: var(--link); }
+
+a:hover { color: var(--mark); }
+
+.site-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  align-items: baseline;
+  padding: 1.1rem 1.5rem 0.9rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--card);
+}
+
+.site-header a {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.site-header a:hover { color: var(--mark); }
+
+.mark {
+  margin: 0;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 0.95rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.series {
+  margin: 0;
+  color: var(--muted);
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 0.85rem;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: 16rem minmax(0, 42rem);
+  gap: 2rem;
+  max-width: 64rem;
+  margin: 0 auto;
+  padding: 1.5rem 1.5rem 4rem;
+}
+
+.contents {
+  position: sticky;
+  top: 1rem;
+  align-self: start;
+  padding-top: 0.25rem;
+}
+
+.contents p {
+  margin: 0 0 0.4rem;
+  color: var(--muted);
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.contents ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.contents a {
+  display: block;
+  padding: 0.28rem 0;
+  color: var(--nav);
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 0.92rem;
+  text-decoration: none;
+}
+
+.contents a:hover { color: var(--mark); }
+
+.contents a[aria-current="page"] {
+  color: var(--mark);
+  font-weight: 650;
+}
+
+main h1 {
+  margin: 0 0 0.6rem;
+  font-size: 2.1rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+
+.lede {
+  margin-top: 0;
+  font-size: 1.15rem;
+}
+
+h2 {
+  margin: 2rem 0 0.6rem;
+  font-size: 1.35rem;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+h3 {
+  margin: 1.4rem 0 0.4rem;
+  font-size: 1.05rem;
+}
+
+p, ul, ol { margin: 0.7rem 0; }
+
+ul, ol { padding-left: 1.25rem; }
+
+li + li { margin-top: 0.25rem; }
+
+code {
+  font-family: "Source Code Pro", ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 0.86em;
+}
+
+p code, li code, td code {
+  padding: 0.05em 0.28em;
+  background: var(--code);
+  border-radius: 0.2rem;
+}
+
+pre {
+  margin: 0.9rem 0 1.1rem;
+  padding: 0.9rem 1rem;
+  overflow: auto;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+  line-height: 1.45;
+}
+
+pre code {
+  font-size: 0.82rem;
+}
+
+table {
+  width: 100%;
+  margin: 1rem 0;
+  border-collapse: collapse;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 0.92rem;
+}
+
+th, td {
+  padding: 0.4rem 0.55rem;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+}
+
+th { font-weight: 650; }
+
+.note {
+  margin: 1rem 0;
+  padding: 0.75rem 0.95rem;
+  background: #f3ecdf;
+  border-left: 3px solid var(--mark);
+}
+
+.note p { margin: 0.35rem 0; }
+
+.note p:first-child { margin-top: 0; }
+
+.note p:last-child { margin-bottom: 0; }
+
+.pager {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-top: 2.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 0.95rem;
+}
+
+.lesson-list { padding-left: 0; list-style: none; }
+
+.lesson-list li {
+  margin: 0;
+  padding: 0.85rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.lesson-list a {
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 1.05rem;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.lesson-list p {
+  margin: 0.2rem 0 0;
+  color: var(--muted);
+}
+
+@media (max-width: 800px) {
+  .layout {
+    grid-template-columns: 1fr;
+    gap: 0.5rem;
+    padding: 1rem 1rem 3rem;
+  }
+
+  .contents { position: static; }
+
+  .contents ol {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.2rem 0.9rem;
+  }
+
+  main h1 { font-size: 1.75rem; }
+}

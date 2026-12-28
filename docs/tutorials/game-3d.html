@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>A 3D room — Marino Framework</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header">
+    <p class="mark"><a href="index.html">Marino Framework</a></p>
+    <p class="series">Tutorials</p>
+  </header>
+  <div class="layout">
+    <nav class="contents" aria-label="Lessons">
+      <p>Lessons</p>
+      <ol>
+        <li><a href="index.html">Start</a></li>
+        <li><a href="first-application.html">A first application</a></li>
+        <li><a href="layout.html">Layout and controls</a></li>
+        <li><a href="scripts.html">Scripts and events</a></li>
+        <li><a href="capabilities.html">Capabilities</a></li>
+        <li><a href="graphics.html">A graphics scene</a></li>
+        <li><a href="game-2d.html">A 2D game</a></li>
+        <li><a href="game-3d.html" aria-current="page">A 3D room</a></li>
+        <li><a href="where-it-runs.html">Where it runs</a></li>
+      </ol>
+    </nav>
+    <main>
+      <h1>A 3D room</h1>
+      <p class="lede">A room is a floor, a capsule, two lights, and a camera. The same graphics control plays it. Solid space is right-handed, with y up.</p>
+      <p>The Room project in this repository is this scene. Its scene script steps a constant distance on x, and its application script prints the move axis. This lesson, in <code>~/code/marino_apps/roomwalk/</code>, uses that axis for the step. Play it with the web build.</p>
+
+      <h2>The same window</h2>
+      <p>Copy the Walk entry file and change the name and id to Roomwalk, <code>org.marino.roomwalk</code>. Keep <code>components</code>, <code>includes</code>, and <code>input</code>. The input file can be the same two actions, <code>jump</code> and <code>move</code>. The window is the graphics control plus the caption, with <code>scene</code> set to <code>ui/ui/play.scene</code>.</p>
+
+      <h2>The scene</h2>
+      <p>The floor is a box mesh, a static <code>body3d</code>, and a <code>box3d</code> of the same size. The mesh is centered on the node. <code>y: -0.5</code> and a height of 1 put the top of the floor on the ground plane.</p>
+      <p>The hero is a capsule mesh and a <code>character3d</code>. Defaults are radius 0.4, height 2, step 0.4, slope 50, and <code>gravity</code> false. <code>gravity</code> true adds the 3D gravity each fixed step. That gravity is <code>{ x: 0, y: -9.81, z: 0 }</code>. <code>stage.setGravity</code> stays the 2D vector and does not change this one. The capsule is centered on the node, so a height of 2 at <code>y: 1</code> puts the feet on the floor. The capsule does not rotate the node.</p>
+      <pre><code>{
+  "objects": [
+    {
+      "id": "floor",
+      "y": -0.5,
+      "components": [
+        {
+          "type": "mesh",
+          "shape": "box",
+          "width": 8,
+          "height": 1,
+          "depth": 8,
+          "color": "#2c3848"
+        },
+        { "type": "body3d", "motion": "static" },
+        { "type": "box3d", "width": 8, "height": 1, "depth": 8 }
+      ]
+    },
+    {
+      "id": "hero",
+      "y": 1,
+      "components": [
+        {
+          "type": "script",
+          "update": {
+            "function": "var move = api.input.action(\"move\"); api.graphics.view(\"stage\").move3d(event.targetId, move.x * event.dt, 0, move.y * event.dt);"
+          }
+        },
+        {
+          "type": "mesh",
+          "shape": "capsule",
+          "width": 0.8,
+          "height": 2,
+          "depth": 0.8,
+          "color": "#d7e4f2"
+        },
+        {
+          "type": "character3d",
+          "radius": 0.4,
+          "height": 2,
+          "gravity": true
+        }
+      ]
+    },
+    {
+      "id": "sun",
+      "components": [
+        { "type": "light", "kind": "directional", "color": "#ffffff", "intensity": 1 }
+      ]
+    },
+    {
+      "id": "lamp",
+      "x": 2,
+      "y": 2.5,
+      "z": 1,
+      "components": [
+        { "type": "light", "kind": "point", "color": "#ffe0b0", "intensity": 1, "range": 8 }
+      ]
+    },
+    {
+      "id": "camera",
+      "x": 0,
+      "y": 2.2,
+      "z": 6,
+      "components": [
+        {
+          "type": "camera",
+          "targetX": 0,
+          "targetY": 1,
+          "targetZ": 0,
+          "fov": 45
+        },
+        { "type": "follow", "target": "hero", "smooth": 0.2 }
+      ]
+    }
+  ]
+}</code></pre>
+      <p><code>stage.move3d(id, dx, dy, dz)</code> slides the capsule and returns <code>{ grounded }</code>. The update maps the axis x onto world x, and the axis y onto world z, and leaves world y to gravity. W walks toward positive z. A node with both <code>body2d</code> and <code>body3d</code> throws <code>Node '&lt;id&gt;' has both body2d and body3d.</code></p>
+      <p><code>body3d</code> motion is <code>static</code>, <code>kinematic</code>, or <code>dynamic</code>. A body needs a <code>box3d</code>, <code>sphere3d</code>, <code>capsule3d</code>, <code>mesh3d</code>, or <code>terrain</code>, or that body is skipped. <code>mesh3d</code> references a cooked mesh and requires a static body. A dynamic <code>mesh3d</code> throws <code>mesh3d requires a static body.</code> <code>stage.raycast3d(origin, direction)</code> returns the closest hit <code>{ id, x, y, z, nx, ny, nz, distance }</code>, or null.</p>
+      <p><code>move3d</code>, gravity on <code>character3d</code>, and the static floor run in the web world. Windows and Android run the scene script and do not provide <code>move3d</code>, so each update reports <code>JavaScript action failed (hero):</code> and the capsule stays at the authored pose. Linux does not run the scene script. Calling <code>move3d</code> or <code>raycast3d</code> on the Linux stage throws <code>The Linux stage keeps one drawable per id.</code></p>
+
+      <h2>Lights and the camera</h2>
+      <p>A light's <code>kind</code> is <code>directional</code>, <code>point</code>, or <code>spot</code>. Intensity defaults to 1, range to 10, and a spot's <code>angle</code> to 30 degrees. A scene with no light keeps the historical direction <code>normalize(0.4, 0.8, 0.5)</code>. Point attenuation at a distance equal to <code>range</code> is one half. Extra lights past four are dropped, and one log says <code>Light limit is 4.</code></p>
+      <p>A camera uses <code>targetX</code>, <code>targetY</code>, <code>targetZ</code>, and <code>fov</code>. Its position is the node's world position. <code>near</code> must be greater than 0 and less than <code>far</code>. The default pose, when the scene has no camera, is <code>(0, 1.2, 3.4)</code> with fov 45, near 0.1, and far 100.</p>
+      <p>A <code>follow</code> component moves its node toward <code>target</code> after lateUpdate. <code>smooth</code> defaults to 0.15 seconds. A missing target leaves the node where it is. Follow writes the pose when the camera has no parent.</p>
+
+      <h2>The caption</h2>
+      <p>The application script is the Walk caption with a 3D readout. <code>stage.get</code> includes the world position of the drawn mesh.</p>
+      <pre><code>var roomwalk = new function() {
+  this.start = function() {
+    var stage = api.graphics.view("stage");
+    stage.onFrame(function(frame) {
+      var hero;
+      var move;
+      if (frame.width &lt; 1) return;
+      hero = stage.get("hero");
+      move = { x: 0, y: 0 };
+      if (api.input &amp;&amp; api.input.action) {
+        move = api.input.action("move");
+      }
+      dom.setText(
+        "caption",
+        "Hero x " + hero.x.toFixed(2) + ". Move " + move.x + "."
+      );
+    });
+  };
+}();
+
+api.onReady(function() {
+  roomwalk.start();
+});</code></pre>
+      <pre><code>./bin/marino build "$HOME/code/marino_apps/roomwalk" web
+./bin/marino run "$HOME/code/marino_apps/roomwalk" web</code></pre>
+      <p>On the web build, A and D slide the capsule on x, and W and S slide it on z. Gravity keeps the feet on the floor. The camera eases toward the hero.</p>
+
+      <nav class="pager" aria-label="Lessons">
+        <a href="game-2d.html">A 2D game</a>
+        <a href="where-it-runs.html">Where it runs</a>
+      </nav>
+    </main>
+  </div>
+</body>
+</html>

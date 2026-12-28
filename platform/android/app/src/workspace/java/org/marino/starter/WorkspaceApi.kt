@@ -485,8 +485,13 @@ class WorkspaceApi(private val activity: MainActivity) {
         return confine(project, candidate)
     }
 
-    private fun assertSize(size: Long) {
-        if (size > MAX_BYTES) throw IllegalArgumentException("File is larger than 8 MB.")
+    private fun assertSize(size: Long, binary: Boolean) {
+        val cap = if (binary) BINARY_MAX_BYTES else TEXT_MAX_BYTES
+        if (size > cap) {
+            throw IllegalArgumentException(
+                if (binary) "File is larger than 64 MB." else "File is larger than 8 MB."
+            )
+        }
     }
 
     private fun decodeBase64(data: String): ByteArray {
@@ -499,7 +504,7 @@ class WorkspaceApi(private val activity: MainActivity) {
         } catch (error: IllegalArgumentException) {
             throw IllegalArgumentException("The file data is not valid base64.")
         }
-        assertSize(bytes.size.toLong())
+        assertSize(bytes.size.toLong(), true)
         return bytes
     }
 
@@ -542,15 +547,15 @@ class WorkspaceApi(private val activity: MainActivity) {
     private fun readText(project: String, relativePath: String): String {
         val full = child(projectDir(project), relativePath, false)
         if (!full.isFile) throw IllegalArgumentException("File not found.")
-        assertSize(full.length())
+        assertSize(full.length(), false)
         return full.readText(StandardCharsets.UTF_8)
     }
 
     private fun readBytesValue(project: String, relativePath: String): String {
         val full = child(projectDir(project), relativePath, false)
         if (!full.isFile) throw IllegalArgumentException("File not found.")
+        assertSize(full.length(), true)
         val bytes = full.readBytes()
-        assertSize(bytes.size.toLong())
         return Base64.encodeToString(bytes, Base64.NO_WRAP)
     }
 
@@ -564,7 +569,7 @@ class WorkspaceApi(private val activity: MainActivity) {
     }
 
     private fun writeText(project: String, relativePath: String, content: String): WorkspaceStatus {
-        assertSize(content.toByteArray(StandardCharsets.UTF_8).size.toLong())
+        assertSize(content.toByteArray(StandardCharsets.UTF_8).size.toLong(), false)
         val (full, rel) = prepareWrite(project, relativePath)
         full.writeText(content, StandardCharsets.UTF_8)
         return WorkspaceStatus(ok = true, path = rel)
@@ -663,7 +668,7 @@ class WorkspaceApi(private val activity: MainActivity) {
         }
         val bytes = activity.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             ?: throw IllegalArgumentException("File not found.")
-        assertSize(bytes.size.toLong())
+        assertSize(bytes.size.toLong(), true)
         val folder = child(projectDir(project), folderRel, true)
         if (folder.exists() && !folder.isDirectory) throw IllegalArgumentException("File not found.")
         if (!folder.exists() && !folder.mkdirs()) throw IllegalStateException("Workspace is unavailable.")
@@ -751,7 +756,8 @@ class WorkspaceApi(private val activity: MainActivity) {
     """.trimIndent() + "\n"
 
     companion object {
-        private const val MAX_BYTES = 8L * 1024L * 1024L
+        private const val TEXT_MAX_BYTES = 8L * 1024L * 1024L
+        private const val BINARY_MAX_BYTES = 64L * 1024L * 1024L
         private val STARTER_SCRIPT = """
             var app = new function() {
               this.start = function() {

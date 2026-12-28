@@ -1,0 +1,37 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        {
+          "id": "player",
+          "component": "player.component",
+          "x": 10,
+          "children": [
+            { "id": "hat", "component": "hat.component", "x": 10 }
+          ]
+        }
+      ]
+    },
+    "ui/player.component": {
+      "kind": "sprite",
+      "width": 10,
+      "height": 4,
+      "color": "#ABCDEF"
+    },
+    "ui/hat.component": {
+      "kind": "sprite",
+      "width": 2,
+      "height": 2
+    }
+  },
+  "scene": "ui/play.scene",
+  "steps": [
+    { "op": "set", "id": "player", "fields": { "rotation": 90 } }
+  ],
+  "expect": {
+    "nodes": [
+      { "id": "player", "x": 10, "y": 0, "z": 0, "parent": "" },
+      { "id": "hat", "x": 10, "y": 10, "z": 0, "parent": "player" }
+    ]
+  }
+}

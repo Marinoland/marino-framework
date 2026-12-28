@@ -5,7 +5,8 @@
 #include <string.h>
 #include <sys/stat.h>
 
-#define WORKSPACE_MAX_BYTES ((gsize) 8 * 1024 * 1024)
+#define WORKSPACE_TEXT_MAX_BYTES ((gsize) 8 * 1024 * 1024)
+#define WORKSPACE_BINARY_MAX_BYTES ((gsize) 64 * 1024 * 1024)
 
 typedef struct _WorkspaceRequest WorkspaceRequest;
 
@@ -460,10 +461,11 @@ child_path(const char *root, const char *relative, gboolean allow_empty, char **
 }
 
 static gboolean
-too_large(gsize size, char **error)
+too_large(gsize size, gboolean binary, char **error)
 {
-    if (size > WORKSPACE_MAX_BYTES) {
-        *error = g_strdup("File is larger than 8 MB.");
+    gsize cap = binary ? WORKSPACE_BINARY_MAX_BYTES : WORKSPACE_TEXT_MAX_BYTES;
+    if (size > cap) {
+        *error = g_strdup(binary ? "File is larger than 64 MB." : "File is larger than 8 MB.");
         return TRUE;
     }
     return FALSE;
@@ -635,7 +637,7 @@ decode_base64(const char *text, guint8 **data_out, gsize *length_out, char **err
         *error = g_strdup("The file data is not valid base64.");
         return FALSE;
     }
-    if (too_large(length, error)) {
+    if (too_large(length, TRUE, error)) {
         g_free(data);
         return FALSE;
     }
@@ -821,7 +823,7 @@ workspace_read(JSContextRef context, JSObjectRef function, JSObjectRef this_obje
         return promise_rejected(context, client, "File not found.", exception);
     }
     g_free(full);
-    if (too_large(length, &error)) {
+    if (too_large(length, FALSE, &error)) {
         g_free(contents);
         promise = promise_rejected(context, client, error, exception);
         g_free(error);
@@ -872,7 +874,7 @@ workspace_read_bytes(JSContextRef context, JSObjectRef function, JSObjectRef thi
         return promise_rejected(context, client, "File not found.", exception);
     }
     g_free(full);
-    if (too_large(length, &error)) {
+    if (too_large(length, TRUE, &error)) {
         g_free(contents);
         promise = promise_rejected(context, client, error, exception);
         g_free(error);
@@ -937,7 +939,7 @@ workspace_write(JSContextRef context, JSObjectRef function, JSObjectRef this_obj
     JSValueRef promise;
     (void) function;
 
-    if (too_large(strlen(text), &error)) {
+    if (too_large(strlen(text), FALSE, &error)) {
         g_free(project);
         g_free(file_path);
         g_free(text);
@@ -1376,7 +1378,7 @@ on_import_finish(GObject *source_object, GAsyncResult *result, gpointer user_dat
         reject_with(req, "That file type cannot be imported.");
         return;
     }
-    if (too_large(length, &error)) {
+    if (too_large(length, TRUE, &error)) {
         g_free(contents);
         g_free(basename);
         reject_with(req, error);

@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -28,6 +29,7 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 
 internal interface OauthSession {
     fun deliver(uri: Uri)
@@ -43,6 +45,8 @@ internal interface GraphicsHost {
     fun createView(controlId: String, background: Int, scene: String?): View
     fun close()
 }
+
+internal interface GraphicsPointerTarget
 
 internal interface AccelerometerSession {
     fun start()
@@ -96,8 +100,20 @@ class MainActivity : Activity() {
     private var bannerSlot: FrameLayout? = null
     private var bannerAnchor: String = "bottom"
     internal var adsConfiguration: JSONObject? = null
+    private var preparedInputNanos = Long.MIN_VALUE
+
+    internal fun prepareInputFrame(nanos: Long) {
+        if (nanos == preparedInputNanos) return
+        preparedInputNanos = nanos
+        actionRuntime?.input()?.prepareFrame()
+    }
+
+    internal fun beginInputFrame() {
+        actionRuntime?.input()?.beginFrame()
+    }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        noteInputKey(event)
         val focus = currentFocus
         val dom = editorDom
         val plainKeys = dom != null && focus is EditText && dom.hasPlainKeys(dom.focused())
@@ -135,7 +151,17 @@ class MainActivity : Activity() {
         return super.dispatchKeyEvent(event)
     }
 
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        noteMotion(event)
+        return super.dispatchTouchEvent(event)
+    }
+
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (isJoystick(event)) {
+            actionRuntime?.input()?.notePadMotion(event)
+            return super.dispatchGenericMotionEvent(event)
+        }
+        noteMotion(event)
         if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS) {
             val name = when (event.actionButton) {
                 MotionEvent.BUTTON_BACK -> "MouseBack"
@@ -145,6 +171,202 @@ class MainActivity : Activity() {
             if (name != null && actionRuntime?.deliverKey(name) == true) return true
         }
         return super.dispatchGenericMotionEvent(event)
+    }
+
+    private fun noteInputKey(event: KeyEvent) {
+        if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return
+        val pad = padCode(event.keyCode)
+        if (pad != null && event.fromPad()) {
+            actionRuntime?.input()?.notePadButton(pad, event.action == KeyEvent.ACTION_DOWN)
+            return
+        }
+        val code = inputCode(event.keyCode) ?: return
+        actionRuntime?.input()?.noteKey(code, event.action == KeyEvent.ACTION_DOWN, inputVisible(event))
+    }
+
+    private fun inputVisible(event: KeyEvent): Boolean {
+        if (currentFocus !is EditText) return true
+        if (event.isCtrlPressed || event.isAltPressed) return true
+        return plainKeysTake(event)
+    }
+
+    private fun plainKeysTake(event: KeyEvent): Boolean {
+        val dom = editorDom ?: return false
+        if (currentFocus !is EditText) return false
+        if (event.isCtrlPressed || event.isAltPressed || event.isMetaPressed) return false
+        return dom.viKeys || dom.hasPlainKeys(dom.focused())
+    }
+
+    private fun inputCode(code: Int): String? = when (code) {
+        KeyEvent.KEYCODE_SPACE -> "Space"
+        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "Enter"
+        KeyEvent.KEYCODE_TAB -> "Tab"
+        KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT -> "Shift"
+        KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT -> "Control"
+        KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_ALT_RIGHT -> "Alt"
+        else -> keyName(code)
+    }
+
+    private fun noteMotion(event: MotionEvent) {
+        val input = actionRuntime?.input() ?: return
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_SCROLL) {
+            // AXIS_VSCROLL is positive upward, away from the user.
+            input.noteWheel(
+                event.getAxisValue(MotionEvent.AXIS_HSCROLL).toDouble(),
+                event.getAxisValue(MotionEvent.AXIS_VSCROLL).toDouble(),
+            )
+        }
+        if (action == MotionEvent.ACTION_BUTTON_PRESS || action == MotionEvent.ACTION_BUTTON_RELEASE) {
+            val code = mouseButton(event.actionButton)
+            if (code != null) input.noteKey(code, action == MotionEvent.ACTION_BUTTON_PRESS, true)
+        } else if (isMouse(event) && event.actionButton == 0) {
+            val primary = (event.buttonState and MotionEvent.BUTTON_PRIMARY) != 0
+            if (action == MotionEvent.ACTION_DOWN && primary) input.noteKey("MouseLeft", true, true)
+            if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) && !primary) {
+                input.noteKey("MouseLeft", false, true)
+            }
+        }
+        when (action) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
+                notePointerAt(input, event, event.actionIndex, true)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL ->
+                notePointerAt(input, event, event.actionIndex, false)
+            MotionEvent.ACTION_MOVE -> {
+                val mouse = isMouse(event)
+                for (index in 0 until event.pointerCount) {
+                    val down = if (mouse) event.buttonState != 0 else true
+                    notePointerAt(input, event, index, down)
+                }
+            }
+            MotionEvent.ACTION_HOVER_MOVE ->
+                notePointerAt(input, event, 0, event.buttonState != 0)
+            MotionEvent.ACTION_BUTTON_PRESS ->
+                notePointerAt(input, event, 0, true)
+            MotionEvent.ACTION_BUTTON_RELEASE -> {
+                val released = event.actionButton
+                val stillDown = event.buttonState != 0 && event.buttonState != released
+                notePointerAt(input, event, 0, stillDown)
+            }
+        }
+    }
+
+    private fun notePointerAt(input: InputSnapshot, event: MotionEvent, index: Int, down: Boolean) {
+        if (index < 0 || index >= event.pointerCount) return
+        val point = graphicsPixels(event, index)
+        input.notePointer(index, point.first, point.second, down)
+    }
+
+    private fun graphicsPixels(event: MotionEvent, index: Int): Pair<Double, Double> {
+        val rawX = rawPointer(event, index, horizontal = true)
+        val rawY = rawPointer(event, index, horizontal = false)
+        val root = rootHostView
+        val target = if (root == null) {
+            null
+        } else {
+            graphicsOf(hitView(root, rawX, rawY)) ?: firstGraphics(root)
+        }
+        val density = (target?.resources ?: resources).displayMetrics.density.coerceAtLeast(0.01f)
+        if (target == null) return (rawX / density).toDouble() to (rawY / density).toDouble()
+        val location = IntArray(2)
+        target.getLocationOnScreen(location)
+        return ((rawX - location[0]) / density).toDouble() to ((rawY - location[1]) / density).toDouble()
+    }
+
+    private fun rawPointer(event: MotionEvent, index: Int, horizontal: Boolean): Float {
+        if (Build.VERSION.SDK_INT >= 29) {
+            return if (horizontal) event.getRawX(index) else event.getRawY(index)
+        }
+        return if (horizontal) {
+            event.rawX + (event.getX(index) - event.x)
+        } else {
+            event.rawY + (event.getY(index) - event.y)
+        }
+    }
+
+    private fun hitView(view: View, rawX: Float, rawY: Float): View? {
+        if (!view.isShown || view.width <= 0 || view.height <= 0) return null
+        val location = IntArray(2)
+        view.getLocationOnScreen(location)
+        val localX = rawX - location[0]
+        val localY = rawY - location[1]
+        if (localX < 0f || localY < 0f || localX >= view.width || localY >= view.height) return null
+        if (view is ViewGroup) {
+            for (child in view.childCount - 1 downTo 0) {
+                val hit = hitView(view.getChildAt(child), rawX, rawY)
+                if (hit != null) return hit
+            }
+        }
+        return view
+    }
+
+    private fun graphicsOf(hit: View?): View? {
+        var current = hit
+        while (current != null) {
+            if (current is GraphicsPointerTarget) return current
+            current = current.parent as? View
+        }
+        return null
+    }
+
+    private fun firstGraphics(view: View): View? {
+        if (view is GraphicsPointerTarget) return view
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) {
+                val found = firstGraphics(view.getChildAt(index))
+                if (found != null) return found
+            }
+        }
+        return null
+    }
+
+    private fun isJoystick(event: MotionEvent): Boolean {
+        val source = event.source
+        return (source and InputDevice.SOURCE_JOYSTICK) != 0 || (source and InputDevice.SOURCE_GAMEPAD) != 0
+    }
+
+    private fun KeyEvent.fromPad(): Boolean {
+        val source = device?.sources ?: return false
+        return (source and InputDevice.SOURCE_GAMEPAD) != 0 || (source and InputDevice.SOURCE_JOYSTICK) != 0
+    }
+
+    private fun padCode(code: Int): String? = when (code) {
+        KeyEvent.KEYCODE_BUTTON_A -> "PadA"
+        KeyEvent.KEYCODE_BUTTON_B -> "PadB"
+        KeyEvent.KEYCODE_BUTTON_X -> "PadX"
+        KeyEvent.KEYCODE_BUTTON_Y -> "PadY"
+        KeyEvent.KEYCODE_BUTTON_L1 -> "PadLeftShoulder"
+        KeyEvent.KEYCODE_BUTTON_R1 -> "PadRightShoulder"
+        KeyEvent.KEYCODE_BUTTON_START -> "PadStart"
+        KeyEvent.KEYCODE_BUTTON_SELECT -> "PadBack"
+        KeyEvent.KEYCODE_DPAD_LEFT -> "PadLeft"
+        KeyEvent.KEYCODE_DPAD_RIGHT -> "PadRight"
+        KeyEvent.KEYCODE_DPAD_UP -> "PadUp"
+        KeyEvent.KEYCODE_DPAD_DOWN -> "PadDown"
+        else -> null
+    }
+
+    private fun isMouse(event: MotionEvent): Boolean {
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return true
+        return event.pointerCount > 0 && event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
+    }
+
+    private fun loadProjectInput(application: JSONObject, runtime: JavaScriptActionRuntime) {
+        if (!application.has("input")) return
+        val value = application.opt("input")
+        if (value !is String || value.isEmpty()) return
+        val parsed = JSONTokener(EmbeddedResources.readText(value)).nextValue()
+        if (parsed !is JSONObject) throw IllegalArgumentException("input must be an object.")
+        runtime.input().load(parsed)
+    }
+
+    private fun mouseButton(button: Int): String? = when (button) {
+        MotionEvent.BUTTON_PRIMARY -> "MouseLeft"
+        MotionEvent.BUTTON_TERTIARY -> "MouseMiddle"
+        MotionEvent.BUTTON_SECONDARY -> "MouseRight"
+        MotionEvent.BUTTON_BACK -> "MouseBack"
+        MotionEvent.BUTTON_FORWARD -> "MouseForward"
+        else -> null
     }
 
     private fun editorKey(event: KeyEvent): String? {
@@ -236,6 +458,7 @@ class MainActivity : Activity() {
             this.statusView = status
             val actionRuntime = JavaScriptActionRuntime(this, controls, dom, menus)
             this.actionRuntime = actionRuntime
+            loadProjectInput(application, actionRuntime)
             if (!fullscreenCenter && menus.length() > 0) {
                 val menuBar = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL

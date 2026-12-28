@@ -1,6 +1,7 @@
 import { ClipboardApi } from "./clipboard-api.js";
 import { createIntervals } from "./host-model.js";
 import { installCapabilities } from "./capability-modules.js";
+import { createInput } from "./input-state.js";
 import { normalizeHex, showColorPicker } from "./color-picker.js";
 
 let messageBoxSerial = 0;
@@ -121,12 +122,19 @@ export class NativeApi {
     this.keyHandlers = [];
     this.readyNotified = false;
     this.clipboard = new ClipboardApi();
+    this.input = createInput();
     this.intervals = createIntervals(
       (fn, ms) => globalThis.setInterval(fn, ms),
       (token) => globalThis.clearInterval(token),
       (message) => this.messageBox("Script", `JavaScript action failed: ${message}`),
     );
     installCapabilities(this);
+    if (this.graphics && typeof this.graphics.attachInput === "function") {
+      this.graphics.attachInput(this.input);
+    }
+    if (this.input && typeof this.input.attachSensor === "function") {
+      this.input.attachSensor(() => (this.accelerometer ? this.accelerometer.reading() : null));
+    }
   }
 
   setInterval(handler, milliseconds) {

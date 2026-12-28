@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>A first application — Marino Framework</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header">
+    <p class="mark"><a href="index.html">Marino Framework</a></p>
+    <p class="series">Tutorials</p>
+  </header>
+  <div class="layout">
+    <nav class="contents" aria-label="Lessons">
+      <p>Lessons</p>
+      <ol>
+        <li><a href="index.html">Start</a></li>
+        <li><a href="first-application.html" aria-current="page">A first application</a></li>
+        <li><a href="layout.html">Layout and controls</a></li>
+        <li><a href="scripts.html">Scripts and events</a></li>
+        <li><a href="capabilities.html">Capabilities</a></li>
+        <li><a href="graphics.html">A graphics scene</a></li>
+        <li><a href="game-2d.html">A 2D game</a></li>
+        <li><a href="game-3d.html">A 3D room</a></li>
+        <li><a href="where-it-runs.html">Where it runs</a></li>
+      </ol>
+    </nav>
+    <main>
+      <h1>A first application</h1>
+      <p class="lede">A Marino application is a directory of JSON and ES5 JavaScript. This lesson makes a counter with one label and one button.</p>
+
+      <h2>The project directory</h2>
+      <p>Projects live outside the framework repository, by default under <code>~/code/marino_apps/</code>. The directory name and the entry file share a name. For a counter that is:</p>
+      <pre><code>~/code/marino_apps/counter/counter.mfproj
+~/code/marino_apps/counter/ui/ui/ui.ui
+~/code/marino_apps/counter/ui/ui/counter.js</code></pre>
+      <p>Each interface lives in its own directory under <code>ui/</code>. The JavaScript for that interface lives in the same directory. Images and sounds belong in <code>assets/</code>.</p>
+
+      <h2>The entry file</h2>
+      <p><code>counter.mfproj</code> names the application and lists the interface files it includes. Included objects merge in order. When both sides set the same property, the including file wins. Arrays are replaced.</p>
+      <pre><code>{
+  "application": {
+    "name": "Counter",
+    "id": "org.marino.counter",
+    "version": "1.0"
+  },
+  "includes": [
+    "ui/ui/ui.ui"
+  ]
+}</code></pre>
+      <p><code>application.id</code> is a reverse-DNS id. Linux and Android use it for the exported application. You can set <code>application.domain</code> instead, such as <code>example.com</code>, and the build reverses the labels and adds the project name. A build that sets neither keeps <code>org.marino.starter</code>.</p>
+      <p><code>application.version</code> defaults to <code>"1.0"</code>. <code>application.versionCode</code> is a positive integer and defaults to <code>1</code>. Android uses the version string as <code>versionName</code> and the code as <code>versionCode</code>.</p>
+      <p><code>platforms</code> is optional. Each name is <code>linux</code>, <code>windows</code>, <code>android</code>, or <code>web</code>, listed once. A build is refused for a platform that is not listed. Omitting the field allows every platform.</p>
+
+      <h2>The window</h2>
+      <p><code>ui.ui</code> describes the window. <code>window.layout.children</code> is the list of controls shown at startup. <code>window.width</code> and <code>window.height</code> size the Linux and Windows windows. Android and the web fill the screen. <code>window.title</code> is the native window title or the browser tab title.</p>
+      <pre><code>{
+  "ui": {
+    "window": {
+      "title": "Counter",
+      "width": 420,
+      "height": 280,
+      "backgroundColor": "#f7f4ef",
+      "foregroundColor": "#1c1915",
+      "layout": {
+        "type": "vertical",
+        "spread": false,
+        "align": "center",
+        "children": [
+          {
+            "id": "count",
+            "type": "label",
+            "text": "0",
+            "fontSize": "32px",
+            "margin": 16
+          },
+          {
+            "id": "add",
+            "type": "button",
+            "text": "Add",
+            "margin": 8,
+            "actions": {
+              "click": { "function": "counter.add()" }
+            }
+          }
+        ]
+      }
+    },
+    "menus": []
+  }
+}</code></pre>
+      <p>Colors are <code>#RRGGBB</code>. The window has no default padding. <code>margin</code> on a control keeps it off the edge. Android also keeps that edge clear of the status bar, the navigation bar, and a display cutout.</p>
+      <p>The button's <code>function</code> is a JavaScript statement. The host runs that statement on the click, with an <code>event</code> argument. <code>counter.add()</code> calls the method. <code>counter.add</code> would only read it.</p>
+
+      <h2>The script</h2>
+      <p>Write ES5. Use <code>var</code> and <code>function</code>. The four script engines are JavaScriptCore on Linux, Jint on Windows, Rhino 1.7.15 on Android, and the browser on the web. They share one global, so a top-level name belongs to the whole application.</p>
+      <p>Every embedded <code>.js</code> file loads automatically, in sorted project-relative path order, before actions run. A <code>scripts</code> array on a <code>.ui</code> or <code>.mfproj</code> file is ignored. Directories named <code>build</code>, <code>tests</code>, or <code>test</code>, and files ending in <code>.test.js</code> or <code>.spec.js</code>, are skipped.</p>
+      <p>Keep the top level to definitions. Wire the window inside <code>api.onReady</code>. That callback runs once the startup controls are on screen. A call made after that runs the handler immediately.</p>
+      <pre><code>var counter = new function() {
+  var count = 0;
+
+  this.add = function() {
+    count = count + 1;
+    dom.setText("count", String(count));
+    dom.setStatus("Count is " + count);
+  };
+}();
+
+api.onReady(function() {
+  dom.setText("count", "0");
+});</code></pre>
+      <p><code>dom</code> reads and writes controls. <code>dom.setText</code> sets a label or a button. <code>dom.setStatus</code> updates the status line. That line is shown unless <code>window.status</code> is <code>false</code>, and it stays one line.</p>
+
+      <h2>Build and run</h2>
+      <p>From the framework directory, <code>MARINO_FRAMEWORK_HOME</code> may point at the framework. The <code>marino</code> script uses that variable, or its own location. The project argument defaults to the current directory. The platform defaults to the host.</p>
+      <pre><code>./bin/marino build "$HOME/code/marino_apps/counter" linux
+./bin/marino run "$HOME/code/marino_apps/counter" linux</code></pre>
+      <p>Use <code>windows</code>, <code>android</code>, or <code>web</code> in place of <code>linux</code>. On Windows, run <code>bin\marino.bat build</code> and <code>bin\marino.bat run</code> the same way. Output is written to <code>&lt;project&gt;/build/&lt;platform&gt;/</code>.</p>
+      <p>A web build writes the directory and returns. <code>./bin/marino run … web</code> serves <code>http://127.0.0.1:8080/</code> unless <code>PORT</code> is set, and tries to open a browser. Add <code>--release</code> to build the release configuration. Converting <code>application.icon</code> requires Pillow.</p>
+      <p>Linux needs GTK 4, JSON-GLib, JavaScriptCoreGTK, and libsoup. Windows needs the .NET 8 SDK. Android needs a JDK, the Android SDK, and Gradle. The web build needs Node.js 18 or newer.</p>
+
+      <nav class="pager" aria-label="Lessons">
+        <a href="index.html">Start</a>
+        <a href="layout.html">Layout and controls</a>
+      </nav>
+    </main>
+  </div>
+</body>
+</html>

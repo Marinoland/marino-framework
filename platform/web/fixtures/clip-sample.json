@@ -1,0 +1,40 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        {
+          "id": "actor",
+          "components": [
+            { "type": "sprite", "width": 8, "height": 8 }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "steps": [
+    {
+      "op": "sample",
+      "id": "actor",
+      "time": 0.5,
+      "clip": {
+        "length": 1,
+        "tracks": [
+          {
+            "path": "x",
+            "keys": [
+              { "time": 0, "value": 0 },
+              { "time": 1, "value": 10 }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "calls": [],
+    "nodes": [
+      { "id": "actor", "x": 5, "y": 0, "z": 0, "parent": "" }
+    ]
+  }
+}

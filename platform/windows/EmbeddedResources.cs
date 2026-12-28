@@ -1,4 +1,6 @@
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Marino.Windows;
 
@@ -81,5 +83,39 @@ internal static class EmbeddedResources
                 "Resource path must be a non-empty relative path.");
         }
         return string.Join("/", parts);
+    }
+
+    internal static string? SceneListError(string path)
+    {
+        string? project = null;
+        foreach (string name in EmbeddedResourceData.Files.Keys)
+        {
+            if (name.Contains('/')) continue;
+            if (name.EndsWith(".mfproj", StringComparison.Ordinal))
+            {
+                project = name;
+                break;
+            }
+        }
+        if (project == null) return null;
+        JsonNode? root;
+        try
+        {
+            root = JsonNode.Parse(ReadText(project));
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+        JsonNode? scenes = root?["player"]?["scenes"];
+        if (scenes is not JsonArray list) return null;
+        foreach (JsonNode? item in list)
+        {
+            if (item is JsonValue value && value.TryGetValue<string>(out string? scene))
+            {
+                if (scene == path) return null;
+            }
+        }
+        return $"Scene '{path}' is not in the build.";
     }
 }

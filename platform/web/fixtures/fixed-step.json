@@ -1,0 +1,37 @@
+{
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        {
+          "id": "tick",
+          "components": [
+            {
+              "type": "script",
+              "start": { "function": "tick.start()" },
+              "fixedUpdate": { "function": "tick.fixed()" },
+              "update": { "function": "tick.update()" }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "steps": [
+    { "op": "frame", "dt": 0.05 },
+    { "op": "pause", "paused": true },
+    { "op": "frame", "dt": 0.05 }
+  ],
+  "expect": {
+    "alpha": 0.5,
+    "calls": [
+      "start:tick:0",
+      "fixedUpdate:tick:0.02",
+      "fixedUpdate:tick:0.02",
+      "update:tick:0.05"
+    ],
+    "nodes": [
+      { "id": "tick", "parent": "", "x": 0, "y": 0, "z": 0 }
+    ]
+  }
+}

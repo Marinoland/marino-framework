@@ -1,3 +1,4 @@
+using System.Drawing;
 using System.Text.Json;
 using System.Windows.Forms;
 using Jint;
@@ -58,6 +59,26 @@ internal sealed class JavaScriptActionRuntime
 #if MARINO_CAP_GRAPHICS
     internal GraphicsApi Graphics => api.graphics;
 #endif
+
+    internal void NoteKey(string code, bool down, bool visible) => api.input.NoteKey(code, down, visible);
+
+    internal void NotePointer(int index, double x, double y, bool down) =>
+        api.input.NotePointer(index, x, y, down);
+
+    internal void NoteWheel(double x, double y) => api.input.NoteWheel(x, y);
+
+    internal void LoadInput(string json) => api.input.LoadText(json);
+
+    internal bool TryGraphicsPoint(Point screen, out double x, out double y)
+    {
+#if MARINO_CAP_GRAPHICS
+        return api.graphics.TryGraphicsPoint(screen, out x, out y);
+#else
+        x = 0;
+        y = 0;
+        return false;
+#endif
+    }
 
     internal void Prepare(JsonElement? menus = null)
     {

@@ -79,6 +79,8 @@ call :build_validate_project
 if errorlevel 1 goto build_invalid_project
 python "%ROOT_DIR%tools\check_platform.py" --entry "%PROJECT_DIR%\%PROJECT%.mfproj" --platform "%PLATFORM%"
 if errorlevel 1 exit /b 2
+python "%ROOT_DIR%tools\cook_assets.py" --project-dir "%PROJECT_DIR%"
+if errorlevel 1 exit /b 1
 
 pushd "%ROOT_DIR%" || exit /b 1
 

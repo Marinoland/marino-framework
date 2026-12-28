@@ -27,6 +27,8 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
 import java.io.FileNotFoundException
+import org.json.JSONException
+import org.json.JSONObject
 import org.mozilla.javascript.Context
 import org.mozilla.javascript.Function
 import org.mozilla.javascript.NativeArray
@@ -43,7 +45,9 @@ uniform vec4 u_rect;
 uniform vec2 u_anchor;
 uniform float u_rotation;
 uniform float u_scale;
+uniform vec4 u_uv;
 out vec2 v_uv;
+out vec2 v_local;
 void main() {
   vec2 local = (a_corner - u_anchor) * u_rect.zw;
   float c = cos(u_rotation);
@@ -52,7 +56,8 @@ void main() {
   vec2 pixel = (u_rect.xy + rotated) * u_scale;
   vec2 clip = vec2(pixel.x / u_resolution.x * 2.0 - 1.0, 1.0 - pixel.y / u_resolution.y * 2.0);
   gl_Position = vec4(clip, 0.0, 1.0);
-  v_uv = a_corner;
+  v_local = a_corner;
+  v_uv = mix(u_uv.xy, u_uv.zw, a_corner);
 }
 """
 
@@ -62,10 +67,11 @@ uniform sampler2D u_image;
 uniform vec4 u_color;
 uniform float u_circle;
 in vec2 v_uv;
+in vec2 v_local;
 out vec4 fragColor;
 void main() {
   if (u_circle > 0.5) {
-    vec2 d = v_uv - vec2(0.5);
+    vec2 d = v_local - vec2(0.5);
     if (dot(d, d) > 0.25) discard;
   }
   fragColor = u_color * texture(u_image, v_uv);
@@ -89,6 +95,9 @@ precision mediump float;
 uniform vec4 u_color;
 in vec3 v_normal;
 out vec4 fragColor;
+float marinoPointAttenuation(float distance, float range) {
+  return 1.0 / (1.0 + (distance * distance) / (range * range));
+}
 void main() {
   vec3 normal = normalize(v_normal);
   vec3 light = normalize(vec3(0.4, 0.8, 0.5));
@@ -274,13 +283,41 @@ private fun box(): FloatArray {
 
 private class CpuImage(val width: Int, val height: Int, val rgba: ByteBuffer)
 
+private class UvWindow(val u0: Float, val v0: Float, val u1: Float, val v1: Float)
+
+internal class DrawNode(
+    val mesh: Boolean,
+    val x: Float,
+    val y: Float,
+    val z: Float,
+    val width: Float,
+    val height: Float,
+    val depth: Float,
+    val rotation: Float,
+    val rotationX: Float,
+    val rotationY: Float,
+    val rotationZ: Float,
+    val anchorX: Float,
+    val anchorY: Float,
+    val circle: Boolean,
+    val color: FloatArray,
+    val image: String,
+    val u0: Float,
+    val v0: Float,
+    val u1: Float,
+    val v1: Float,
+)
+
 private object SpriteImages {
     private val lock = Any()
     private val images = HashMap<String, CpuImage>()
 
     fun load(path: String): String {
+        val hash = path.indexOf('#')
+        val file = if (hash < 0) path else path.substring(0, hash)
+        val suffix = if (hash < 0) "" else path.substring(hash)
         val normalized = try {
-            EmbeddedResources.normalize(path)
+            EmbeddedResources.normalize(file)
         } catch (error: IllegalArgumentException) {
             throw IllegalArgumentException(error.message)
         }
@@ -288,36 +325,122 @@ private object SpriteImages {
         if (extension != "png" && extension != "jpg" && extension != "jpeg" && extension != "gif") {
             throw IllegalArgumentException("image must be a JPEG, PNG, or GIF file.")
         }
-        synchronized(lock) {
-            if (images.containsKey(normalized)) return normalized
+        val stored = normalized + suffix
+        val cached = synchronized(lock) { images.containsKey(normalized) }
+        if (!cached) {
+            val bytes = try {
+                EmbeddedResources.readBytes(normalized)
+            } catch (error: FileNotFoundException) {
+                throw IllegalArgumentException(error.message)
+            }
+            val options = BitmapFactory.Options()
+            options.inPreferredConfig = Bitmap.Config.ARGB_8888
+            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+                ?: throw IllegalArgumentException("image must be a JPEG, PNG, or GIF file.")
+            val width = bitmap.width
+            val height = bitmap.height
+            val pixels = IntArray(width * height)
+            bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+            bitmap.recycle()
+            val rgba = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder())
+            for (pixel in pixels) {
+                rgba.put((pixel shr 16 and 0xFF).toByte())
+                rgba.put((pixel shr 8 and 0xFF).toByte())
+                rgba.put((pixel and 0xFF).toByte())
+                rgba.put((pixel ushr 24 and 0xFF).toByte())
+            }
+            rgba.flip()
+            synchronized(lock) { images[normalized] = CpuImage(width, height, rgba) }
         }
-        val bytes = try {
-            EmbeddedResources.readBytes(normalized)
-        } catch (error: java.io.FileNotFoundException) {
-            throw IllegalArgumentException(error.message)
-        }
-        val options = BitmapFactory.Options()
-        options.inPreferredConfig = Bitmap.Config.ARGB_8888
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-            ?: throw IllegalArgumentException("image must be a JPEG, PNG, or GIF file.")
-        val width = bitmap.width
-        val height = bitmap.height
-        val pixels = IntArray(width * height)
-        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-        bitmap.recycle()
-        val rgba = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder())
-        for (pixel in pixels) {
-            rgba.put((pixel shr 16 and 0xFF).toByte())
-            rgba.put((pixel shr 8 and 0xFF).toByte())
-            rgba.put((pixel and 0xFF).toByte())
-            rgba.put((pixel ushr 24 and 0xFF).toByte())
-        }
-        rgba.flip()
-        synchronized(lock) { images[normalized] = CpuImage(width, height, rgba) }
-        return normalized
+        if (hash >= 0) SpriteSheets.window(stored)
+        return stored
     }
 
     fun pixels(path: String): CpuImage? = synchronized(lock) { images[path] }
+}
+
+/* imported/<file>.json supplies filter, wrap, and sprite UV. Keys stay as written. */
+private object SpriteSheets {
+    private val full = UvWindow(0f, 0f, 1f, 1f)
+    private val lock = Any()
+    private val documents = HashMap<String, JSONObject?>()
+
+    fun full(): UvWindow = full
+
+    fun window(image: String): UvWindow {
+        val hash = image.indexOf('#')
+        if (hash < 0) return full
+        val path = image.substring(0, hash)
+        val name = image.substring(hash + 1)
+        val document = document(path)
+        val rect = if (document == null) null else match(document, path, name)
+        if (rect == null) throw IllegalArgumentException("Sprite '$name' was not found in '$path'.")
+        return rect
+    }
+
+    fun nearest(path: String): Boolean = document(path)?.optString("filter") == "nearest"
+
+    fun repeat(path: String): Boolean = document(path)?.optString("wrap") == "repeat"
+
+    private fun document(file: String): JSONObject? {
+        val normalized = try {
+            EmbeddedResources.normalize(file)
+        } catch (error: IllegalArgumentException) {
+            return null
+        }
+        synchronized(lock) {
+            if (documents.containsKey(normalized)) return documents[normalized]
+            val parsed = read(normalized)
+            documents[normalized] = parsed
+            return parsed
+        }
+    }
+
+    private fun read(normalized: String): JSONObject? {
+        val text = try {
+            EmbeddedResources.readText("imported/$normalized.json")
+        } catch (error: FileNotFoundException) {
+            return null
+        } catch (error: IllegalArgumentException) {
+            return null
+        }
+        return try {
+            JSONObject(text)
+        } catch (error: JSONException) {
+            null
+        }
+    }
+
+    private fun match(document: JSONObject, path: String, name: String): UvWindow? {
+        val sprites = document.optJSONArray("sprites")
+        if (sprites != null) {
+            for (index in 0 until sprites.length()) {
+                val sprite = sprites.optJSONObject(index) ?: continue
+                if (sprite.opt("name") != name) continue
+                readUv(sprite)?.let { return it }
+            }
+        }
+        val table = document.optJSONObject("table") ?: return null
+        readUv(table.optJSONObject("$path#$name"))?.let { return it }
+        val normalized = try {
+            EmbeddedResources.normalize(path)
+        } catch (error: IllegalArgumentException) {
+            return null
+        }
+        if (normalized != path) return readUv(table.optJSONObject("$normalized#$name"))
+        return null
+    }
+
+    private fun readUv(sprite: JSONObject?): UvWindow? {
+        if (sprite == null) return null
+        if (!sprite.has("u0") || !sprite.has("v0") || !sprite.has("u1") || !sprite.has("v1")) return null
+        val u0 = sprite.optDouble("u0", Double.NaN)
+        val v0 = sprite.optDouble("v0", Double.NaN)
+        val u1 = sprite.optDouble("u1", Double.NaN)
+        val v1 = sprite.optDouble("v1", Double.NaN)
+        if (!u0.isFinite() || !v0.isFinite() || !u1.isFinite() || !v1.isFinite()) return null
+        return UvWindow(u0.toFloat(), v0.toFloat(), u1.toFloat(), v1.toFloat())
+    }
 }
 
 class GraphicsApi(private val activity: MainActivity) : GraphicsHost {
@@ -369,6 +492,10 @@ class GraphicsApi(private val activity: MainActivity) : GraphicsHost {
                 .setPositiveButton("OK", null)
                 .show()
         }
+    }
+
+    internal fun beginInputFrame() {
+        activity.beginInputFrame()
     }
 
     internal fun reportScript(source: String, message: String) {
@@ -445,6 +572,9 @@ class GraphicsStage internal constructor(
             fields["image"] = if (image.isEmpty()) "" else SpriteImages.load(image)
         }
         if (present(source, "parent")) fields["parent"] = scriptValue(source, "parent")
+        if (present(source, "keepWorld")) fields["keepWorld"] = scriptValue(source, "keepWorld")
+        if (present(source, "tag")) fields["tag"] = scriptValue(source, "tag")
+        if (present(source, "layer")) fields["layer"] = scriptValue(source, "layer")
         synchronized(surface.sceneLock) { world.setFields(name, fields) }
         preloadImages()
         surface.requestRender()
@@ -496,6 +626,151 @@ class GraphicsStage internal constructor(
         return created
     }
 
+    fun setComponentEnabled(id: Any?, index: Any?, enabled: Any?) {
+        guard()
+        val name = id as? String
+        if (name.isNullOrEmpty()) {
+            throw IllegalArgumentException("setComponentEnabled requires a graphics object id.")
+        }
+        val number = (index as? Number)?.toDouble()
+        if (number == null || !number.isFinite() || number != kotlin.math.floor(number)) {
+            throw IllegalArgumentException("setComponentEnabled requires a component index.")
+        }
+        if (enabled !is Boolean) {
+            throw IllegalArgumentException("setComponentEnabled requires a boolean.")
+        }
+        synchronized(surface.sceneLock) { world.setComponentEnabled(name, number.toInt(), enabled) }
+        surface.requestRender()
+    }
+
+    fun addComponent(id: Any?, component: Any?): Int {
+        guard()
+        val name = id as? String
+        if (name.isNullOrEmpty()) {
+            throw IllegalArgumentException("addComponent requires a graphics object id.")
+        }
+        if (component !is Scriptable || component is NativeArray) {
+            throw IllegalArgumentException("A component must be an object.")
+        }
+        val converted = scriptableToKotlin(component) as? Map<*, *>
+            ?: throw IllegalArgumentException("A component must be an object.")
+        val map = LinkedHashMap<String, Any?>()
+        for ((key, item) in converted) {
+            if (key is String) map[key] = item
+        }
+        val index = synchronized(surface.sceneLock) {
+            val stored = world.addComponent(name, map)
+            world.drain { invokeCall(it) }
+            stored
+        }
+        surface.requestRender()
+        refreshAnimation()
+        return index
+    }
+
+    fun removeComponent(id: Any?, index: Any?) {
+        guard()
+        val name = id as? String
+        if (name.isNullOrEmpty()) {
+            throw IllegalArgumentException("removeComponent requires a graphics object id.")
+        }
+        val number = (index as? Number)?.toDouble()
+        if (number == null || !number.isFinite() || number != kotlin.math.floor(number)) {
+            throw IllegalArgumentException("removeComponent requires a component index.")
+        }
+        synchronized(surface.sceneLock) {
+            world.removeComponent(name, number.toInt())
+            world.drain { invokeCall(it) }
+        }
+        surface.requestRender()
+        refreshAnimation()
+    }
+
+    fun components(id: Any?, type: Any?): Scriptable {
+        guard()
+        val name = id as? String
+        if (name.isNullOrEmpty()) {
+            throw IllegalArgumentException("components requires a graphics object id.")
+        }
+        if (type !is String) throw IllegalArgumentException("components requires a string.")
+        val found = synchronized(surface.sceneLock) { world.components(name, type) }
+        val values = arrayOfNulls<Any>(found.size)
+        found.forEachIndexed { position, item ->
+            val obj = componentObject(item.component)
+            put(obj, "index", item.index.toDouble())
+            values[position] = obj
+        }
+        return NativeArray(values)
+    }
+
+    fun field(id: Any?, index: Any?, name: Any?): Any? {
+        guard()
+        val objectId = id as? String
+        if (objectId.isNullOrEmpty()) throw IllegalArgumentException("field requires a graphics object id.")
+        val number = (index as? Number)?.toDouble()
+        if (number == null || !number.isFinite() || number != kotlin.math.floor(number)) {
+            throw IllegalArgumentException("field requires a component index.")
+        }
+        val fieldName = name as? String ?: ""
+        val value = synchronized(surface.sceneLock) { world.field(objectId, number.toInt(), fieldName) }
+        return valueToScript(value)
+    }
+
+    fun setField(id: Any?, index: Any?, name: Any?, value: Any?) {
+        guard()
+        val objectId = id as? String
+        if (objectId.isNullOrEmpty()) throw IllegalArgumentException("setField requires a graphics object id.")
+        val number = (index as? Number)?.toDouble()
+        if (number == null || !number.isFinite() || number != kotlin.math.floor(number)) {
+            throw IllegalArgumentException("setField requires a component index.")
+        }
+        val fieldName = name as? String ?: ""
+        synchronized(surface.sceneLock) {
+            world.setField(objectId, number.toInt(), fieldName, scriptableToKotlin(value))
+        }
+    }
+
+    fun setParameter(id: Any?, index: Any?, name: Any?, value: Any?) {
+        guard()
+        val objectId = motionId(id, "setParameter")
+        val component = motionIndex(index, "setParameter")
+        val parameter = name as? String ?: ""
+        val kotlin = scriptableToKotlin(value)
+        synchronized(surface.sceneLock) {
+            world.setParameter(objectId, component, parameter, kotlin is Boolean, kotlin == true,
+                (kotlin as? Number)?.toDouble() ?: Double.NaN)
+        }
+    }
+
+    fun setTrigger(id: Any?, index: Any?, name: Any?) {
+        guard()
+        synchronized(surface.sceneLock) {
+            world.setTrigger(motionId(id, "setTrigger"), motionIndex(index, "setTrigger"), name as? String ?: "")
+        }
+    }
+
+    fun animator(id: Any?): Map<String, Any?> {
+        guard()
+        val objectId = motionId(id, "animator")
+        val found = synchronized(surface.sceneLock) { world.components(objectId, "animator") }
+        val item = found.firstOrNull() ?: throw IllegalArgumentException("Graphics object '$objectId' has no animator.")
+        return linkedMapOf("state" to item.component.animStateName, "time" to item.component.animTime)
+    }
+
+    private fun motionId(id: Any?, label: String): String {
+        val objectId = id as? String
+        if (objectId.isNullOrEmpty()) throw IllegalArgumentException("$label requires a graphics object id.")
+        return objectId
+    }
+
+    private fun motionIndex(index: Any?, label: String): Int {
+        val number = (index as? Number)?.toDouble()
+        if (number == null || !number.isFinite() || number != kotlin.math.floor(number)) {
+            throw IllegalArgumentException("$label requires a component index.")
+        }
+        return number.toInt()
+    }
+
     fun setPause(paused: Any?) {
         guard()
         if (paused !is Boolean) throw IllegalArgumentException("setPause requires a boolean.")
@@ -513,9 +788,118 @@ class GraphicsStage internal constructor(
         synchronized(surface.sceneLock) { world.setTimeScale(scale) }
     }
 
+    fun setFixedStep(seconds: Any?) {
+        guard()
+        synchronized(surface.sceneLock) { world.setFixedStep(seconds) }
+    }
+
+    fun alpha(): Double {
+        guard()
+        return synchronized(surface.sceneLock) { world.alpha() }
+    }
+
     fun time(): Double {
         guard()
         return synchronized(surface.sceneLock) { world.timeValue() }
+    }
+
+    fun find(id: Any?): String {
+        guard()
+        return synchronized(surface.sceneLock) { world.find(scriptableToKotlin(id)) }
+    }
+
+    fun findTag(tag: Any?): Scriptable {
+        guard()
+        val found = synchronized(surface.sceneLock) { world.findTag(scriptableToKotlin(tag)) }
+        return stringArray(found)
+    }
+
+    fun findLayer(layer: Any?): Scriptable {
+        guard()
+        val found = synchronized(surface.sceneLock) { world.findLayer(scriptableToKotlin(layer)) }
+        return stringArray(found)
+    }
+
+    fun broadcast(name: Any?, extra: Any?) {
+        guard()
+        val broadcastName = scriptableToKotlin(name)
+        val payload = scriptableToKotlin(extra)
+        synchronized(surface.sceneLock) {
+            world.broadcast(broadcastName, payload)
+            world.drain { invokeCall(it) }
+        }
+        preloadImages()
+        refreshAnimation()
+        surface.requestRender()
+    }
+
+    fun after(seconds: Any?, source: Any?): Int {
+        guard()
+        val id = synchronized(surface.sceneLock) {
+            world.after(scriptableToKotlin(seconds), scriptableToKotlin(source))
+        }
+        refreshAnimation()
+        return id
+    }
+
+    fun every(seconds: Any?, source: Any?): Int {
+        guard()
+        val id = synchronized(surface.sceneLock) {
+            world.every(scriptableToKotlin(seconds), scriptableToKotlin(source))
+        }
+        refreshAnimation()
+        return id
+    }
+
+    fun cancel(id: Any?) {
+        guard()
+        synchronized(surface.sceneLock) { world.cancel(scriptableToKotlin(id)) }
+        refreshAnimation()
+    }
+
+    fun load(path: Any?) {
+        guard()
+        replaceScene(path, true)
+    }
+
+    fun loadAdditive(path: Any?) {
+        guard()
+        replaceScene(path, false)
+    }
+
+    fun unload(path: Any?) {
+        guard()
+        val scenePath = scriptableToKotlin(path) as? String ?: ""
+        synchronized(surface.sceneLock) {
+            world.unload(scenePath)
+            world.drain { invokeCall(it) }
+        }
+        preloadImages()
+        refreshAnimation()
+        surface.requestRender()
+    }
+
+    private fun replaceScene(path: Any?, replacing: Boolean) {
+        val scenePath = scriptableToKotlin(path) as? String
+        if (scenePath.isNullOrEmpty()) {
+            throw IllegalArgumentException(
+                if (replacing) "load requires a scene path." else "loadAdditive requires a scene path."
+            )
+        }
+        val rejected = EmbeddedResources.sceneListError(scenePath)
+        if (rejected != null) throw IllegalArgumentException(rejected)
+        val document = parseGraphicsDocument(readResourceText(scenePath), "Scene", scenePath)
+        val loaded = loadScene(document, scenePath) { resourcePath -> readResourceText(resourcePath) }
+        synchronized(surface.sceneLock) {
+            if (replacing) world.loadScene(loaded, scenePath) { invokeCall(it) }
+            else {
+                world.addScene(loaded, scenePath)
+                world.drain { invokeCall(it) }
+            }
+        }
+        preloadImages()
+        refreshAnimation()
+        surface.requestRender()
     }
 
     fun remove(id: Any?) {
@@ -615,11 +999,15 @@ class GraphicsStage internal constructor(
         val visuals = world.visuals()
         Array(visuals.size) { index ->
             val visual = visuals[index]
-            val image = if (visual.kind != "sprite" || visual.image.isEmpty()) {
+            val raw = if (visual.kind == "sprite") visual.image else ""
+            val hash = raw.indexOf('#')
+            val file = if (hash < 0) raw else raw.substring(0, hash)
+            val uv = if (raw.isEmpty()) SpriteSheets.full() else SpriteSheets.window(raw)
+            val image = if (file.isEmpty()) {
                 ""
             } else {
                 try {
-                    EmbeddedResources.normalize(visual.image)
+                    EmbeddedResources.normalize(file)
                 } catch (error: IllegalArgumentException) {
                     ""
                 }
@@ -631,6 +1019,7 @@ class GraphicsStage internal constructor(
                 visual.rotation.toFloat(), visual.rotationX.toFloat(), visual.rotationY.toFloat(),
                 visual.rotationZ.toFloat(), visual.anchorX.toFloat(), visual.anchorY.toFloat(),
                 visual.circle, colorFloats(visual.color), image,
+                uv.u0, uv.v0, uv.u1, uv.v1,
             )
         }
     }
@@ -649,6 +1038,7 @@ class GraphicsStage internal constructor(
     }
 
     private fun stepWorld(nanos: Long) {
+        api.beginInputFrame()
         synchronized(surface.sceneLock) {
             if (world.isPaused()) return
             val dt = if (!primed) 0.0 else (nanos - lastStepNanos) / 1_000_000_000.0
@@ -656,10 +1046,14 @@ class GraphicsStage internal constructor(
             lastStepNanos = nanos
             world.beginFrame(if (dt < 0.0) 0.0 else dt)
             world.drain { invokeCall(it) }
+            world.stepFixed { invokeCall(it) }
             world.queuePhase("update")
+            world.drain { invokeCall(it) }
+            world.sampleAnimation()
             world.drain { invokeCall(it) }
             world.queuePhase("lateUpdate")
             world.drain { invokeCall(it) }
+            world.stepTimers { invokeCall(it) }
         }
     }
 
@@ -695,7 +1089,7 @@ class GraphicsStage internal constructor(
             val compiled = try {
                 compileAction(call.source)
             } catch (exception: RuntimeException) {
-                api.reportScript(call.source, "JavaScript action failed: ${exception.message ?: "Script error"}")
+                api.reportScript(call.source, "JavaScript action failed (${callLabel(call)}): ${exception.message ?: "Script error"}")
                 return
             }
             behaviors[call.source] = compiled
@@ -705,10 +1099,15 @@ class GraphicsStage internal constructor(
         try {
             handler.call(context, api.scope(), api.scope(), arrayOf(eventObject(context, call)))
         } catch (exception: RhinoException) {
-            api.reportScript(call.source, "JavaScript action failed: ${exception.message ?: "Script error"}")
+            api.reportScript(call.source, "JavaScript action failed (${callLabel(call)}): ${exception.message ?: "Script error"}")
         } finally {
             Context.exit()
         }
+    }
+
+    private fun callLabel(call: ScriptCall): String {
+        if (call.timerId != 0) return "timer ${call.timerId}"
+        return call.targetId
     }
 
     private fun compileAction(source: String): Function {
@@ -729,13 +1128,25 @@ class GraphicsStage internal constructor(
         ScriptableObject.putProperty(event, "view", call.view)
         ScriptableObject.putProperty(event, "time", call.time)
         ScriptableObject.putProperty(event, "dt", call.dt)
-        ScriptableObject.putProperty(event, "text", "")
-        ScriptableObject.putProperty(event, "value", null)
-        ScriptableObject.putProperty(event, "checked", null)
-        ScriptableObject.putProperty(event, "from", -1)
-        ScriptableObject.putProperty(event, "index", -1)
-        ScriptableObject.putProperty(event, "place", "")
+        ScriptableObject.putProperty(event, "text", call.text)
+        ScriptableObject.putProperty(event, "value", call.value)
+        ScriptableObject.putProperty(event, "checked", call.checked)
+        ScriptableObject.putProperty(event, "from", call.from)
+        ScriptableObject.putProperty(event, "index", call.index)
+        ScriptableObject.putProperty(event, "place", call.place)
+        ScriptableObject.putProperty(event, "fields", fieldsObject(call.fields))
         return event
+    }
+
+    private fun fieldsObject(fields: Map<String, Any?>): Scriptable {
+        val result = newObject()
+        for ((key, value) in fields) put(result, key, valueToScript(value))
+        return result
+    }
+
+    private fun valueToScript(value: Any?): Any? = when (value) {
+        is List<*> -> NativeArray(value.map { valueToScript(it) }.toTypedArray())
+        else -> value
     }
 
     private fun visualSpec(kind: String, source: Scriptable): Placement {
@@ -744,7 +1155,8 @@ class GraphicsStage internal constructor(
         fields["type"] = kind
         val names = if (kind == "sprite") graphicsSpriteKeys else graphicsMeshKeys
         for (name in names) {
-            if (present(source, name)) fields[name] = scriptValue(source, name)
+            if (name == "enabled" || !present(source, name)) continue
+            fields[name] = scriptValue(source, name)
         }
         if (fields.containsKey("image")) {
             val image = jsString(fields["image"]) ?: throw IllegalArgumentException("image must be a string.")
@@ -759,7 +1171,32 @@ class GraphicsStage internal constructor(
             parent = jsString(ScriptableObject.getProperty(source, "parent"))
                 ?: throw IllegalArgumentException("parent must be a string.")
         }
-        return Placement(id, parent, poseFromFields(poseFields), listOf(compileComponent(fields)), emptyList())
+        val enabled = if (present(source, "enabled")) {
+            scriptValue(source, "enabled") as? Boolean
+                ?: throw IllegalArgumentException("enabled must be a boolean.")
+        } else {
+            true
+        }
+        val tag = if (present(source, "tag")) {
+            scriptValue(source, "tag") as? String
+                ?: throw IllegalArgumentException("tag must be a string.")
+        } else {
+            ""
+        }
+        val layer = if (present(source, "layer")) {
+            val number = scriptValue(source, "layer") as? Number
+            val value = number?.toDouble()
+            if (value == null || !value.isFinite() || value != kotlin.math.floor(value) || value < 0.0 || value > 31.0) {
+                throw IllegalArgumentException("layer must be an integer from 0 through 31.")
+            }
+            value.toInt()
+        } else {
+            0
+        }
+        return Placement(
+            id, parent, poseFromFields(poseFields), listOf(compileComponent(fields)), emptyList(),
+            enabled, tag, layer,
+        )
     }
 
     private fun guard() {
@@ -843,6 +1280,11 @@ class GraphicsStage internal constructor(
         put(result, "worldScaleX", view.world.scaleX)
         put(result, "worldScaleY", view.world.scaleY)
         put(result, "worldScaleZ", view.world.scaleZ)
+        put(result, "enabled", view.enabled)
+        put(result, "active", view.active)
+        put(result, "tag", view.tag)
+        put(result, "layer", view.layer)
+        put(result, "scene", view.scene)
         val components = arrayOfNulls<Any>(view.components.size)
         view.components.forEachIndexed { index, component -> components[index] = componentObject(component) }
         put(result, "components", NativeArray(components))
@@ -879,10 +1321,17 @@ class GraphicsStage internal constructor(
                 if (component.awake != null) put(result, "awake", component.awake)
                 if (component.start != null) put(result, "start", component.start)
                 if (component.update != null) put(result, "update", component.update)
+                if (component.fixedUpdate != null) put(result, "fixedUpdate", component.fixedUpdate)
                 if (component.lateUpdate != null) put(result, "lateUpdate", component.lateUpdate)
+                if (component.onEnable != null) put(result, "onEnable", component.onEnable)
+                if (component.onDisable != null) put(result, "onDisable", component.onDisable)
                 if (component.onDestroy != null) put(result, "onDestroy", component.onDestroy)
+                for ((actionName, action) in component.actions) put(result, actionName, action)
+                put(result, "order", component.order)
+                if (component.fields.isNotEmpty()) put(result, "fields", fieldsObject(component.fields))
             }
         }
+        put(result, "enabled", component.enabled)
         return result
     }
 
@@ -977,7 +1426,7 @@ internal class GraphicsSurface(
     controlId: String,
     background: Int,
     private val scenePath: String?
-) : TextureView(activity), TextureView.SurfaceTextureListener {
+) : TextureView(activity), TextureView.SurfaceTextureListener, GraphicsPointerTarget {
     val sceneLock = Any()
     val stage = GraphicsStage(api, this, controlId, scenePath)
     private var sceneLoaded = scenePath.isNullOrEmpty()
@@ -1127,6 +1576,7 @@ internal class GraphicsSurface(
         inFrame = true
         try {
             if (layoutWidth >= 1 && layoutHeight >= 1) {
+                activity.prepareInputFrame(nanos)
                 try {
                     stage.deliverFrame(
                         (nanos - startNanos) / 1_000_000_000.0,
@@ -1230,11 +1680,11 @@ internal class GraphicsSurface(
         val white = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder())
         white.put(byteArrayOf(255.toByte(), 255.toByte(), 255.toByte(), 255.toByte()))
         white.flip()
-        whiteTexture = uploadTexture(1, 1, white)
+        whiteTexture = uploadTexture(1, 1, white, nearest = false, repeat = false)
         return whiteTexture != 0
     }
 
-    private fun uploadTexture(width: Int, height: Int, rgba: ByteBuffer): Int {
+    private fun uploadTexture(width: Int, height: Int, rgba: ByteBuffer, nearest: Boolean, repeat: Boolean): Int {
         val ids = IntArray(1)
         GLES30.glGenTextures(1, ids, 0)
         val id = ids[0]
@@ -1246,10 +1696,12 @@ internal class GraphicsSurface(
             GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, width, height, 0,
             GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, rgba
         )
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        val filter = if (nearest) GLES30.GL_NEAREST else GLES30.GL_LINEAR
+        val wrap = if (repeat) GLES30.GL_REPEAT else GLES30.GL_CLAMP_TO_EDGE
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, filter)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, filter)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, wrap)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, wrap)
         return id
     }
 
@@ -1257,7 +1709,10 @@ internal class GraphicsSurface(
         if (path.isEmpty()) return whiteTexture
         spriteTextures[path]?.let { return it }
         val image = SpriteImages.pixels(path) ?: return whiteTexture
-        val id = uploadTexture(image.width, image.height, image.rgba)
+        val id = uploadTexture(
+            image.width, image.height, image.rgba,
+            SpriteSheets.nearest(path), SpriteSheets.repeat(path),
+        )
         if (id == 0) return whiteTexture
         spriteTextures[path] = id
         return id
@@ -1336,6 +1791,7 @@ internal class GraphicsSurface(
         val rotation = GLES30.glGetUniformLocation(spriteProgram, "u_rotation")
         val color = GLES30.glGetUniformLocation(spriteProgram, "u_color")
         val circle = GLES30.glGetUniformLocation(spriteProgram, "u_circle")
+        val uvWindow = GLES30.glGetUniformLocation(spriteProgram, "u_uv")
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(spriteProgram, "u_image"), 0)
         for (node in nodes) {
@@ -1345,6 +1801,7 @@ internal class GraphicsSurface(
             GLES30.glUniform1f(rotation, Math.toRadians(node.rotation.toDouble()).toFloat())
             GLES30.glUniform1f(circle, if (node.circle) 1f else 0f)
             GLES30.glUniform4fv(color, 1, node.color, 0)
+            GLES30.glUniform4f(uvWindow, node.u0, node.v0, node.u1, node.v1)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, spriteTexture(node.image))
             GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 6)
         }

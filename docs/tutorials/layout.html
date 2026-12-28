@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Layout and controls — Marino Framework</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header">
+    <p class="mark"><a href="index.html">Marino Framework</a></p>
+    <p class="series">Tutorials</p>
+  </header>
+  <div class="layout">
+    <nav class="contents" aria-label="Lessons">
+      <p>Lessons</p>
+      <ol>
+        <li><a href="index.html">Start</a></li>
+        <li><a href="first-application.html">A first application</a></li>
+        <li><a href="layout.html" aria-current="page">Layout and controls</a></li>
+        <li><a href="scripts.html">Scripts and events</a></li>
+        <li><a href="capabilities.html">Capabilities</a></li>
+        <li><a href="graphics.html">A graphics scene</a></li>
+        <li><a href="game-2d.html">A 2D game</a></li>
+        <li><a href="game-3d.html">A 3D room</a></li>
+        <li><a href="where-it-runs.html">Where it runs</a></li>
+      </ol>
+    </nav>
+    <main>
+      <h1>Layout and controls</h1>
+      <p class="lede">Controls nest under the parent that contains them. A vertical layout stacks them. A horizontal layout places them side by side.</p>
+
+      <h2>Rows and columns</h2>
+      <p>A <code>group</code> is an unlabeled container. Its <code>layout</code> defaults to vertical. <code>spread</code> defaults to true: children share the width, except a child with a pixel <code>width</code>, which keeps that width. Set <code>spread</code> to false to pack every child at its own width from the start.</p>
+      <p><code>align</code> is <code>start</code>, <code>center</code>, or <code>end</code>. It lines children up on the cross axis. A horizontal row defaults to center.</p>
+      <pre><code>{
+  "id": "note",
+  "type": "group",
+  "layout": {
+    "type": "vertical",
+    "spread": false,
+    "align": "start",
+    "media": [
+      { "minWidth": 720, "type": "horizontal" }
+    ]
+  },
+  "children": [
+    {
+      "id": "title",
+      "type": "textField",
+      "label": "Title",
+      "value": "",
+      "width": 280
+    },
+    {
+      "id": "body",
+      "type": "textArea",
+      "label": "Note",
+      "value": "",
+      "height": "100%",
+      "width": "100%"
+    }
+  ]
+}</code></pre>
+      <p><code>media</code> switches a layout between <code>vertical</code> and <code>horizontal</code>. <code>minWidth</code> and <code>maxWidth</code> are inclusive window widths: pixels on the web, Linux, and Windows, and dp on Android. At least one bound is required. When several rules match, the last one wins. A <code>center</code> layout does not take <code>media</code>.</p>
+      <p>The group above is a column until the window is at least 720 wide, then a row. The title keeps 280. The note takes the rest.</p>
+      <p><code>width</code> and <code>height</code> are positive integers or percentage strings from above 0% through 100%. <code>fontSize</code> is a positive integer in pixels, or a string such as <code>16px</code> or <code>12pt</code>. A point is 1/72 inch and a pixel is 1/96 inch, so those two sizes match. Android draws one pixel as one dp.</p>
+
+      <h2>Controls you will use</h2>
+      <table>
+        <thead>
+          <tr><th>Type</th><th>What it holds</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>label</code></td><td><code>text</code></td></tr>
+          <tr><td><code>button</code></td><td><code>text</code>, optional <code>clickedText</code>, optional <code>icon</code></td></tr>
+          <tr><td><code>textField</code></td><td><code>label</code>, <code>value</code>, optional <code>placeholder</code> and <code>password</code></td></tr>
+          <tr><td><code>textArea</code></td><td><code>label</code>, <code>value</code>, optional <code>highlight</code>, <code>readOnly</code>, <code>followEnd</code></td></tr>
+          <tr><td><code>checkbox</code></td><td><code>label</code>, <code>checked</code></td></tr>
+          <tr><td><code>comboBox</code>, <code>radioGroup</code>, <code>list</code></td><td><code>label</code>, <code>options</code>, <code>selectedIndex</code></td></tr>
+          <tr><td><code>slider</code></td><td><code>label</code>, <code>min</code>, <code>max</code>, <code>value</code></td></tr>
+          <tr><td><code>tabs</code></td><td><code>children</code> pages, <code>selectedIndex</code></td></tr>
+          <tr><td><code>scrollPanel</code></td><td><code>label</code>, <code>height</code>, nested <code>children</code></td></tr>
+          <tr><td><code>panel</code></td><td>A page. Leave it out of the window and mount it later</td></tr>
+          <tr><td><code>image</code></td><td>Filled later with <code>dom.setImage</code></td></tr>
+        </tbody>
+      </table>
+      <p>A button <code>icon</code> replaces the label. <code>text</code> stays the accessible name and the tooltip. Icon names include <code>add</code>, <code>save</code>, <code>open</code>, <code>delete</code>, and <code>back</code>. The README lists the full set.</p>
+      <p>Set <code>highlight</code> to <code>javascript</code> on a text area to color keywords, strings, comments, and numbers. <code>readOnly</code> true keeps the text from being edited. <code>followEnd</code> true scrolls to the end when the value changes.</p>
+      <p>Any control may set <code>backgroundColor</code>, <code>foregroundColor</code>, and a border: <code>borderStyle</code> is <code>solid</code>, <code>dashed</code>, <code>dotted</code>, or <code>none</code>. An optional <code>ui.theme</code> sets the default colors for controls that do not set their own.</p>
+      <p>A control may also set <code>media</code> with the same width bounds and a <code>visible</code> boolean. The last matching rule wins. A control with no matching rule stays visible.</p>
+
+      <h2>Menus</h2>
+      <p><code>menus</code> is the platform menu. A leaf item has <code>text</code> and <code>message</code>. The message is shown on the status line when the window has one. A leaf may also set <code>action</code> to the same <code>{ "function" }</code> shape as a button. An item with <code>items</code> opens a submenu.</p>
+      <pre><code>"menus": [
+  {
+    "label": "File",
+    "items": [
+      {
+        "text": "Save",
+        "message": "Saved",
+        "action": { "function": "notes.save()" }
+      },
+      {
+        "text": "Quit",
+        "message": "Quit",
+        "action": { "function": "api.quit()" }
+      }
+    ]
+  }
+]</code></pre>
+      <p>Leaf items that share a <code>group</code> are one radio choice. <code>dom.setMenuChoice(group, text)</code> selects a choice and does not run its action. <code>dom.setMenuEnabled(text, enabled)</code> enables or grays out every ordinary item with that text.</p>
+
+      <h2>Panels and the window size</h2>
+      <p><code>ui.controls</code> holds root controls keyed by id: panels that live in their own files, and panels mounted later. <code>dom.addPanel(id)</code> mounts a panel that is not currently shown. <code>dom.removePanel(id)</code> removes that panel and its children. An entry in <code>window.layout.children</code> may be the id of one of those roots, so a panel can live in its own file and still be placed in the window.</p>
+      <p><code>window.fullscreen</code> true asks for a fullscreen window. <code>window.orientation</code> is <code>landscape</code> or <code>portrait</code>. Android locks the activity. The browser locks the screen the same way when the page is allowed to. Linux and Windows accept the value and keep the size from <code>width</code> and <code>height</code>.</p>
+      <p><code>ui.splash</code> shows an image when the application opens. <code>splash.image</code> is a JPEG, PNG, or GIF path inside the project. <code>splash.duration</code> is milliseconds and defaults to 2000. <code>splash.backgroundColor</code> falls back to <code>window.backgroundColor</code>.</p>
+
+      <nav class="pager" aria-label="Lessons">
+        <a href="first-application.html">A first application</a>
+        <a href="scripts.html">Scripts and events</a>
+      </nav>
+    </main>
+  </div>
+</body>
+</html>

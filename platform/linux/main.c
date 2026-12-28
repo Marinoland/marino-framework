@@ -5,6 +5,7 @@
 #include "marino_icon.h"
 #include "application_desktop.h"
 #include "embedded_resources.h"
+#include "input_snapshot.h"
 #include "window_icon.h"
 #include "window_geometry.h"
 
@@ -229,6 +230,26 @@ on_activate(GtkApplication *application, gpointer user_data)
         json_object_unref(root);
         g_application_quit(G_APPLICATION(application));
         return;
+    }
+    {
+        const char *input_path = NULL;
+        if (ui_read_string(root, "input", &input_path)) {
+            char *text = marino_resource_read(input_path, NULL, &error);
+            char *load_error = NULL;
+            if (text == NULL || !input_snapshot_load_json(text, &load_error)) {
+                const char *message = load_error != NULL ? load_error
+                    : (error != NULL ? error->message : "input must be an object.");
+                g_printerr("Could not load JavaScript actions: %s\n", message);
+                g_free(load_error);
+                g_free(text);
+                g_clear_error(&error);
+                action_runtime_free(runtime);
+                json_object_unref(root);
+                g_application_quit(G_APPLICATION(application));
+                return;
+            }
+            g_free(text);
+        }
     }
     g_object_set_data_full(G_OBJECT(window), "marino-action-runtime",
                            runtime, action_runtime_free);

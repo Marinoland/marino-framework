@@ -21,6 +21,7 @@ CAPABILITIES = (
     "oauth",
     "sound",
     "workspace",
+    "net",
 )
 WEB_FILES = {
     "accelerometer": "accelerometer-api.js",
@@ -32,6 +33,7 @@ WEB_FILES = {
     "oauth": "oauth-browser.js",
     "sound": "sound-api.js",
     "workspace": "workspace-api.js",
+    "net": "net-api.js",
 }
 
 
@@ -124,6 +126,80 @@ def read_capabilities(project_dir: Path) -> list[str]:
     return [name for name in CAPABILITIES if name in selected]
 
 
+def quality_shadows(project_dir: Path) -> bool:
+    root = project_dir.resolve()
+    entry_name = f"{root.name}.mfproj"
+    entry = root / entry_name
+    data = load_json(entry, entry_name)
+    application = data.get("application")
+    if not isinstance(application, dict):
+        return True
+    quality = application.get("quality")
+    if quality is None:
+        return True
+    if not isinstance(quality, dict):
+        fail(f"{entry_name}: application.quality must be an object.")
+    if "shadows" not in quality:
+        return True
+    value = quality["shadows"]
+    if not isinstance(value, bool):
+        fail(f"{entry_name}: application.quality.shadows must be a boolean.")
+    return value
+
+
+def read_player(project_dir: Path) -> dict | None:
+    root = project_dir.resolve()
+    entry_name = f"{root.name}.mfproj"
+    data = load_json(root / entry_name, entry_name)
+    player = data.get("player")
+    if player is None:
+        return None
+    if not isinstance(player, dict):
+        fail(f"{entry_name}: player must be an object.")
+    scene = player.get("scene", "")
+    if not isinstance(scene, str):
+        fail(f"{entry_name}: player.scene must be a string.")
+    for name in ("width", "height"):
+        if name not in player:
+            continue
+        value = player[name]
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            fail(f"{entry_name}: player.{name} must be a positive integer.")
+    scenes = player.get("scenes")
+    if scenes is not None:
+        if not isinstance(scenes, list) or any(not isinstance(item, str) or item == "" for item in scenes):
+            fail(f"{entry_name}: player.scenes must be an array of scene paths.")
+        if scene not in scenes:
+            fail(f"{entry_name}: player.scene must be in player.scenes.")
+    grade = player.get("grade")
+    if grade is not None:
+        if not isinstance(grade, dict):
+            fail(f"{entry_name}: player.grade must be an object.")
+        contrast = grade.get("contrast", 1)
+        saturate = grade.get("saturate", 1)
+        brightness = grade.get("brightness", 0)
+        if isinstance(contrast, bool) or not isinstance(contrast, (int, float)) or not contrast > 0:
+            fail(f"{entry_name}: player.grade.contrast must be greater than 0.")
+        if isinstance(saturate, bool) or not isinstance(saturate, (int, float)) or not saturate > 0:
+            fail(f"{entry_name}: player.grade.saturate must be greater than 0.")
+        if isinstance(brightness, bool) or not isinstance(brightness, (int, float)) or brightness < -1 or brightness > 1:
+            fail(f"{entry_name}: player.grade.brightness must be from -1 through 1.")
+    quality = player.get("quality")
+    if quality is None:
+        return player
+    if not isinstance(quality, dict):
+        fail(f"{entry_name}: player.quality must be an object.")
+    if "shadows" in quality and not isinstance(quality["shadows"], bool):
+        fail(f"{entry_name}: player.quality.shadows must be a boolean.")
+    if "msaa" in quality:
+        msaa = quality["msaa"]
+        if isinstance(msaa, bool) or msaa not in (1, 2, 4):
+            fail("msaa must be 1, 2, or 4.")
+    if "grade" in quality and not isinstance(quality["grade"], bool):
+        fail(f"{entry_name}: player.quality.grade must be a boolean.")
+    return player
+
+
 def write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -188,9 +264,13 @@ def kotlin_text(capabilities: list[str]) -> str:
         connects.append("        activity.attachOauth(oauth)")
     if "sound" in capabilities:
         fields.append("    val sound = SoundApi()")
+    if "net" in capabilities:
+        fields.append("    val net = NetApi()")
+        attaches.append("        net.attach(scope)")
     if "accelerometer" in capabilities:
         fields.append("    val accelerometer = AccelerometerApi(activity)")
         attaches.append("        accelerometer.attach(scope)")
+        attaches.append("        input.attachSensor { accelerometer.sample() }")
         connects.append("        activity.attachAccelerometer(accelerometer)")
     if "ads" in capabilities:
         fields.append("    val ads = AdsApi(activity)")
@@ -291,6 +371,15 @@ def web_module_text(capabilities: list[str]) -> str:
             "    enumerable: true,",
             "  });",
         ])
+    if "net" in capabilities:
+        imports.append('import { NetApi } from "./net-api.js";')
+        statements.extend([
+            "  Object.defineProperty(api, \"net\", {",
+            "    value: new NetApi(),",
+            "    writable: false,",
+            "    enumerable: true,",
+            "  });",
+        ])
     if "accelerometer" in capabilities:
         imports.append('import { AccelerometerApi } from "./accelerometer-api.js";')
         statements.extend([
@@ -358,6 +447,8 @@ def main() -> None:
     )
     args = parser.parse_args()
     capabilities = read_capabilities(args.project_dir)
+    quality_shadows(args.project_dir)
+    read_player(args.project_dir)
     wrote = False
     if args.lines is not None:
         write_text(args.lines, lines_text(capabilities))

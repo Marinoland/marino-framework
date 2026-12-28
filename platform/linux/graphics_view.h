@@ -14,6 +14,9 @@ typedef struct {
     double rotation, rotation_x, rotation_y, rotation_z;
     double anchor_x, anchor_y;
     gboolean circle;
+    gboolean enabled;
+    const char *tag;
+    int layer;
     float color[4];
     const char *image;
 } GraphicsDesc;
@@ -33,7 +36,10 @@ enum {
     GRAPHICS_ANCHOR_Y = 1u << 11,
     GRAPHICS_CIRCLE = 1u << 12,
     GRAPHICS_COLOR = 1u << 13,
-    GRAPHICS_IMAGE = 1u << 14
+    GRAPHICS_IMAGE = 1u << 14,
+    GRAPHICS_ENABLED = 1u << 15,
+    GRAPHICS_TAG = 1u << 16,
+    GRAPHICS_LAYER = 1u << 17
 };
 
 typedef void (*GraphicsFrameHandler)(gpointer data, double time, int width, int height);
@@ -71,8 +77,13 @@ const char *graphics_view_sprite(GraphicsView *view, const GraphicsDesc *desc);
 const char *graphics_view_mesh(GraphicsView *view, const GraphicsDesc *desc);
 const char *graphics_view_camera(GraphicsView *view, const GraphicsDesc *desc);
 const char *graphics_view_set(GraphicsView *view, const char *id, const GraphicsDesc *desc);
+const char *graphics_view_set_enabled(GraphicsView *view, const char *id, gboolean enabled);
 const char *graphics_view_remove(GraphicsView *view, const char *id);
 const char *graphics_view_describe(GraphicsView *view, const char *id, GraphicsNodeInfo *info);
 char *graphics_view_apply_scene(GraphicsView *view);
+/* Writes graphics-control pixels for the view under (x, y), or the first view.
+ * Leaves window coordinates when the window has no graphics view. */
+gboolean graphics_view_control_point(GtkWidget *window, double x, double y,
+                                     double *out_x, double *out_y);
 
 #endif

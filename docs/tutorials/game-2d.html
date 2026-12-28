@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>A 2D game — Marino Framework</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header">
+    <p class="mark"><a href="index.html">Marino Framework</a></p>
+    <p class="series">Tutorials</p>
+  </header>
+  <div class="layout">
+    <nav class="contents" aria-label="Lessons">
+      <p>Lessons</p>
+      <ol>
+        <li><a href="index.html">Start</a></li>
+        <li><a href="first-application.html">A first application</a></li>
+        <li><a href="layout.html">Layout and controls</a></li>
+        <li><a href="scripts.html">Scripts and events</a></li>
+        <li><a href="capabilities.html">Capabilities</a></li>
+        <li><a href="graphics.html">A graphics scene</a></li>
+        <li><a href="game-2d.html" aria-current="page">A 2D game</a></li>
+        <li><a href="game-3d.html">A 3D room</a></li>
+        <li><a href="where-it-runs.html">Where it runs</a></li>
+      </ol>
+    </nav>
+    <main>
+      <h1>A 2D game</h1>
+      <p class="lede">A 2D scene is still a Marino application. The window holds a graphics control. The scene holds a floor, a character, and a camera. Keys arrive through an input map.</p>
+      <p>The Platformer project in this repository uses this shape. This lesson writes a new project, <code>~/code/marino_apps/walk/</code>, so that sample stays as it is. Build the web target to play the walk. <a href="where-it-runs.html">Where it runs</a> says what the other hosts do with the same files.</p>
+
+      <h2>Entry, window, and input</h2>
+      <p>The entry lists <code>graphics</code> and points <code>input</code> at an <code>.input.json</code> file. Each host loads that file when the application starts. The first map starts enabled.</p>
+      <pre><code>{
+  "application": {
+    "name": "Walk",
+    "id": "org.marino.walk"
+  },
+  "components": ["graphics"],
+  "includes": ["ui/ui/ui.ui"],
+  "input": "ui/ui/play.input.json"
+}</code></pre>
+      <p>An input file lists <code>maps</code>. Each map has <code>name</code> and <code>actions</code>. An action has <code>name</code>, <code>kind</code> (<code>button</code> or <code>axis2</code>), and <code>bindings</code>. A button binding has <code>code</code>. An axis binding has <code>negativeX</code>, <code>positiveX</code>, <code>negativeY</code>, and <code>positiveY</code>.</p>
+      <pre><code>{
+  "maps": [
+    {
+      "name": "play",
+      "actions": [
+        {
+          "name": "jump",
+          "kind": "button",
+          "bindings": [{ "code": "Space" }]
+        },
+        {
+          "name": "move",
+          "kind": "axis2",
+          "bindings": [
+            {
+              "negativeX": "a",
+              "positiveX": "d",
+              "negativeY": "s",
+              "positiveY": "w"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}</code></pre>
+      <p><code>api.input.action(name)</code> returns <code>{ value }</code> for a button and <code>{ x, y }</code> for an axis. Axis values stay in the range −1 through 1. A missing action throws <code>Unknown action '&lt;name&gt;'.</code> An action with no bindings is rejected with <code>an action needs bindings.</code> <code>api.input.down(code)</code>, <code>pressed(code)</code>, and <code>released(code)</code> read a key for this frame. <code>pressed</code> is true on the frame the control went down. Names include the keys <code>api.onKey</code> already delivers, plus <code>Space</code>, <code>Enter</code>, <code>Tab</code>, <code>Shift</code>, <code>Control</code>, and <code>Alt</code>.</p>
+      <p>The window matches the graphics lesson: a graphics control named <code>stage</code>, <code>scene</code> set to <code>ui/ui/play.scene</code>, and a label named <code>caption</code>. <code>window.status</code> is false so the picture can use the bottom of the window.</p>
+
+      <h2>Floor, hero, and camera</h2>
+      <p>World space points y up. The floor is a wide sprite with a static <code>body2d</code> and a <code>box2d</code>. A <code>body2d</code> is <code>static</code>, <code>kinematic</code>, or <code>dynamic</code>, and it needs a <code>box2d</code> or a <code>circle2d</code>. The hero is a kinematic character. <code>stage.move2d(id, dx, dy)</code> slides that character and returns <code>{ x, y, grounded }</code>. The call needs a <code>character2d</code> on the node.</p>
+      <pre><code>{
+  "objects": [
+    {
+      "id": "floor",
+      "x": 192,
+      "y": 16,
+      "components": [
+        {
+          "type": "sprite",
+          "width": 384,
+          "height": 32,
+          "color": "#6d7c72",
+          "space": "world"
+        },
+        { "type": "body2d", "motion": "static" },
+        { "type": "box2d", "width": 384, "height": 32 }
+      ]
+    },
+    {
+      "id": "hero",
+      "x": 64,
+      "y": 48,
+      "components": [
+        {
+          "type": "script",
+          "update": {
+            "function": "var move = api.input.action(\"move\"); api.graphics.view(\"stage\").move2d(event.targetId, move.x * 120 * event.dt, 0);"
+          }
+        },
+        {
+          "type": "sprite",
+          "width": 28,
+          "height": 32,
+          "color": "#e8c56b",
+          "space": "world"
+        },
+        { "type": "character2d", "radius": 14, "height": 32, "step": 16 },
+        { "type": "body2d", "motion": "kinematic" },
+        { "type": "box2d", "width": 28, "height": 32 }
+      ]
+    },
+    {
+      "id": "view",
+      "x": 192,
+      "y": 80,
+      "z": 10,
+      "components": [
+        {
+          "type": "camera",
+          "projection": "orthographic",
+          "size": 120,
+          "targetX": 192,
+          "targetY": 80,
+          "targetZ": 0
+        }
+      ]
+    }
+  ]
+}</code></pre>
+      <p>The update body calls <code>view</code> during <code>update</code>, after the stage exists. It reads the <code>move</code> axis and steps 120 world units per second on x. The y step stays 0, so this lesson walks along the floor and leaves a jump for later. <code>character2d</code> defaults are radius 0.5, height 1, step 0.4, and slope 50. The numbers above match a sprite that is 28 by 32.</p>
+      <p>An orthographic camera's <code>size</code> is the vertical half-extent in world units and defaults to 5. The width follows the control's aspect. The first camera component is the view when the scene has no top-level <code>camera</code> object.</p>
+      <p><code>move2d</code> and the contact against that static box run in the web world. Windows and Android run the scene script and do not provide <code>move2d</code>, so each update reports <code>JavaScript action failed (hero):</code> and the hero stays at x 64, y 48. Linux does not run the scene script. Calling <code>move2d</code> on the Linux stage throws <code>The Linux stage keeps one drawable per id.</code></p>
+
+      <h2>The caption</h2>
+      <p>The application script does not move the hero. It reads the pose and the axis, which keeps the label working on a host whose stage can <code>get</code> a node. <code>onFrame</code> runs on the stage clock.</p>
+      <pre><code>var walk = new function() {
+  this.start = function() {
+    var stage = api.graphics.view("stage");
+    stage.onFrame(function(frame) {
+      var hero;
+      var move;
+      if (frame.width &lt; 1) return;
+      hero = stage.get("hero");
+      move = { x: 0, y: 0 };
+      if (api.input &amp;&amp; api.input.action) {
+        move = api.input.action("move");
+      }
+      dom.setText("caption", "Hero x " + Math.round(hero.x) + ". Move " + move.x + ".");
+    });
+  };
+}();
+
+api.onReady(function() {
+  walk.start();
+});</code></pre>
+      <p>Build and run the web app from the framework directory:</p>
+      <pre><code>./bin/marino build "$HOME/code/marino_apps/walk" web
+./bin/marino run "$HOME/code/marino_apps/walk" web</code></pre>
+      <p>Hold D. On the web build the caption's x increases. A and D are the axis. A text field with focus still swallows plain keys before the input snapshot sees them, unless that field sets <code>plainKeys</code> or a script has called <code>dom.setViKeys(true)</code>. This window has no text field, so A and D reach the action.</p>
+
+      <h2>Tiles, text, and clips</h2>
+      <p>A <code>tilemap</code> stores <code>cell</code>, <code>columns</code>, <code>rows</code>, and row-major <code>data</code>. Empty cells are 0. Each filled cell draws at <code>column * cell</code>, <code>row * cell</code>. Non-zero cells draw even when no tileset is loaded. <code>stage.tile</code> and <code>stage.setTile</code> read and write a cell. A coordinate outside the map throws <code>Tile coordinate is outside the map.</code></p>
+      <p>A <code>.tileset.json</code> file lists frames and which ids are solid. <code>collision: true</code> on the tilemap adds static boxes for those solid ids, merged along a row. The boxes are built from a tileset the world has already defined. The player does not load the <code>.tileset.json</code> file on its own, so authoring the file does not by itself make the floor solid. The static <code>box2d</code> in this lesson is the collider the web solver already sees.</p>
+      <p>A <code>text</code> component draws glyphs from a cooked font. <code>font</code> is that file's path. An empty path draws nothing. <code>stage.set(id, { text: "3" })</code> writes the string. A value that is not a string throws <code>text must be a string.</code> The web draw list records one sprite per glyph. The caption label above is the readout that does not need a font file.</p>
+      <p>An <code>animator</code> plays a <code>.clip.json</code> clip. A track <code>path</code> of <code>x</code> writes the node's x on every sample and will pin the hero in place. A clip that should leave the position alone can sample <code>rotation</code> instead. Sampling runs after <code>update</code> and before <code>lateUpdate</code>.</p>
+
+      <nav class="pager" aria-label="Lessons">
+        <a href="graphics.html">A graphics scene</a>
+        <a href="game-3d.html">A 3D room</a>
+      </nav>
+    </main>
+  </div>
+</body>
+</html>

@@ -28,6 +28,9 @@ async function startApplication() {
   const dom = new UiDom(ui.controls, status);
   const actionRuntime = new ActionRuntime(ui.controls, dom, resources);
   actionRuntime.useAds(application.ads);
+  if (typeof application.input === "string" && application.input !== "") {
+    actionRuntime.api.input.load(JSON.parse(resources.readText(application.input)));
+  }
   await actionRuntime.prepare(ui.menus);
   const theme = ui.theme ?? {};
   const controls = document.getElementById("controls");
@@ -68,7 +71,20 @@ async function startApplication() {
     ));
   });
   actionRuntime.notifyReady();
+  const noteInputKey = (event, isDown) => {
+    const code = inputCode(event);
+    if (code === null) return;
+    const target = event.target;
+    const typing = target instanceof HTMLElement && (
+      target.tagName === "INPUT" || target.tagName === "TEXTAREA" ||
+      target.tagName === "SELECT" || target.isContentEditable
+    );
+    const visible = !typing || event.ctrlKey || event.altKey || event.metaKey ||
+      plainKeysActive(dom.viKeys, dom.hasPlainKeys(dom.focused()));
+    actionRuntime.api.input.noteKey(code, isDown, visible);
+  };
   window.addEventListener("keydown", (event) => {
+    noteInputKey(event, true);
     const ctrl = event.ctrlKey && !event.altKey && !event.metaKey;
     const alt = event.altKey && !event.ctrlKey && !event.metaKey;
     if (!ctrl && !alt) {
@@ -97,10 +113,72 @@ async function startApplication() {
     else if (alt) name = event.shiftKey ? `alt+shift+${key}` : `alt+${key}`;
     if (actionRuntime.deliverKey(name)) event.preventDefault();
   }, true);
+  window.addEventListener("keyup", (event) => noteInputKey(event, false), true);
+  window.addEventListener("pointerdown", (event) => notePointer(actionRuntime, event, true), true);
+  window.addEventListener("pointerup", (event) => notePointer(actionRuntime, event, false), true);
+  window.addEventListener("pointermove", (event) => notePointer(actionRuntime, event, event.buttons !== 0), true);
+  window.addEventListener("wheel", (event) => {
+    actionRuntime.api.input.noteWheel(event.deltaX, -event.deltaY);
+  }, { passive: true });
   watchHistoryButtons(actionRuntime);
   window.addEventListener("resize", updateResponsiveLayouts);
   watchAspectFit(windowElement);
   showSplash(application, ui, resources);
+}
+
+const touchIds = [];
+
+function inputCode(event) {
+  if (event.code === "Space") return "Space";
+  if (event.key === "Enter") return "Enter";
+  if (event.key === "Tab") return "Tab";
+  if (event.key === "Shift") return "Shift";
+  if (event.key === "Control") return "Control";
+  if (event.key === "Alt") return "Alt";
+  return keyboardName(event);
+}
+
+function mouseCode(button) {
+  if (button === 0) return "MouseLeft";
+  if (button === 1) return "MouseMiddle";
+  if (button === 2) return "MouseRight";
+  if (button === 3) return "MouseBack";
+  if (button === 4) return "MouseForward";
+  return null;
+}
+
+function pointerIndex(event) {
+  if (event.pointerType !== "touch") return 0;
+  let slot = touchIds.indexOf(event.pointerId);
+  if (slot < 0) {
+    touchIds.push(event.pointerId);
+    slot = touchIds.length - 1;
+  }
+  return slot;
+}
+
+function graphicsPoint(event) {
+  const controls = document.querySelectorAll("[data-graphics-id]");
+  let canvas = null;
+  for (const item of controls) {
+    if (item === event.target || (item.contains && item.contains(event.target))) {
+      canvas = item;
+      break;
+    }
+  }
+  if (canvas === null && controls.length > 0) canvas = controls[0];
+  if (canvas === null) return { x: event.clientX, y: event.clientY };
+  const rect = canvas.getBoundingClientRect();
+  return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+}
+
+function notePointer(runtime, event, isDown) {
+  const point = graphicsPoint(event);
+  runtime.api.input.notePointer(pointerIndex(event), point.x, point.y, isDown);
+  if (event.type === "pointerdown" || event.type === "pointerup") {
+    const code = mouseCode(event.button);
+    if (code !== null) runtime.api.input.noteKey(code, event.type === "pointerdown", true);
+  }
 }
 
 function browserMonitors() {
