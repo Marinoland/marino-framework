@@ -5,6 +5,11 @@ using System.Windows.Forms;
 
 namespace Marino.Windows;
 
+internal static class GraphicsUiHooks
+{
+    internal static Func<string, JsonElement, JavaScriptActionRuntime, Control>? Create;
+}
+
 internal sealed class BufferedFlowLayoutPanel : FlowLayoutPanel
 {
     internal BufferedFlowLayoutPanel()
@@ -1263,20 +1268,12 @@ internal sealed class ControlRenderer
                 return new WireframePanel();
             case "dialog":
                 return RenderDialog(controlId, spec);
-#if MARINO_CAP_GRAPHICS
             case "graphics":
-            {
-                Color background = UiDefinition.GetBackgroundColor(spec) ??
-                    Color.FromArgb(255, 16, 20, 24);
-                string? scene = null;
-                if (spec.TryGetProperty("scene", out JsonElement sceneValue) &&
-                    sceneValue.ValueKind == JsonValueKind.String)
+                if (GraphicsUiHooks.Create == null)
                 {
-                    scene = sceneValue.GetString();
+                    throw new InvalidDataException($"Unsupported control type: {type}");
                 }
-                return new GraphicsControl(controlId, actionRuntime.Graphics, background, scene);
-            }
-#endif
+                return GraphicsUiHooks.Create(controlId, spec, actionRuntime);
             default:
                 throw new InvalidDataException($"Unsupported control type: {type}");
         }

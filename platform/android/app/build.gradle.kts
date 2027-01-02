@@ -45,7 +45,7 @@ fun capabilityEnabled(name: String) = name in enabledCapabilities
 val generateEmbeddedResources = tasks.register<Exec>("generateEmbeddedResources") {
     val embedScript = repoDir.file("tools/embed_resources.py")
     val generatedFile = layout.buildDirectory.file(
-        "generated/marinoEmbedded/org/marino/starter/EmbeddedResourceData.kt")
+        "generated/marinoEmbedded/com/marinoland/framework/EmbeddedResourceData.kt")
     inputs.file(embedScript)
     inputs.files(fileTree(projectDirectory) {
         exclude("build/**")
@@ -187,7 +187,7 @@ val generateLauncherIcon = tasks.register<Exec>("generateLauncherIcon") {
             } else {
                 """
         <activity
-            android:name="org.marino.starter.MainActivity"
+            android:name="com.marinoland.framework.MainActivity"
             android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -216,7 +216,7 @@ $oauthActivity    </application>
 
 val generateCapabilities = tasks.register<Exec>("generateCapabilities") {
     val generatedFile = layout.buildDirectory.file(
-        "generated/marinoCapabilities/org/marino/starter/EnabledNativeApi.kt")
+        "generated/marinoCapabilities/com/marinoland/framework/EnabledNativeApi.kt")
     inputs.file(capabilityScript)
     inputs.files(fileTree(projectDirectory) {
         exclude("build/**")
@@ -257,7 +257,7 @@ val generateOauthRedirect = tasks.register("generateOauthRedirect") {
             <manifest xmlns:android="http://schemas.android.com/apk/res/android">
                 <application>
                     <activity
-                        android:name="org.marino.starter.MainActivity"
+                        android:name="com.marinoland.framework.MainActivity"
                         android:launchMode="singleTask">
                         <intent-filter>
                             <action android:name="android.intent.action.VIEW" />
@@ -361,7 +361,7 @@ if (androidReleaseRequested && androidReleaseSigning && !File(androidKeystore).i
 }
 
 android {
-    namespace = "org.marino.starter"
+    namespace = "com.marinoland.framework"
     compileSdk = 36
 
     kotlinOptions {
@@ -424,14 +424,49 @@ android {
             java.srcDir(layout.buildDirectory.dir("generated/marinoCapabilities"))
             if (capabilityEnabled("crypto")) java.srcDir("src/crypto/java")
             if (capabilityEnabled("file")) java.srcDir("src/file/java")
+            if (capabilityEnabled("file") && capabilityEnabled("file-picker")) {
+                java.srcDir("src/file-picker/java")
+            }
             if (capabilityEnabled("http")) java.srcDir("src/http/java")
             if (capabilityEnabled("oauth")) java.srcDir("src/oauth/java")
             if (capabilityEnabled("sound")) java.srcDir("src/sound/java")
             if (capabilityEnabled("net")) java.srcDir("src/net/java")
             if (capabilityEnabled("accelerometer")) java.srcDir("src/accelerometer/java")
             if (capabilityEnabled("ads")) java.srcDir("src/ads/java")
+            if (capabilityEnabled("audio-core")) java.srcDir("src/audio-core/java")
             if (capabilityEnabled("graphics")) java.srcDir("src/graphics/java")
+            if (capabilityEnabled("graphics") && capabilityEnabled("graphics-physics2d")) {
+                java.srcDir("src/graphics-physics2d/java")
+            }
+            if (capabilityEnabled("graphics") && capabilityEnabled("graphics-physics3d")) {
+                java.srcDir("src/graphics-physics3d/java")
+            }
+            if (capabilityEnabled("graphics") && capabilityEnabled("graphics-fx")) {
+                java.srcDir("src/graphics-fx/java")
+            }
+            if (capabilityEnabled("graphics") && capabilityEnabled("graphics-motion")) {
+                java.srcDir("src/graphics-motion/java")
+            }
+            if (capabilityEnabled("graphics") && capabilityEnabled("graphics-tilemap")) {
+                java.srcDir("src/graphics-tilemap/java")
+            }
+            if (capabilityEnabled("graphics") && capabilityEnabled("graphics-assets")) {
+                java.srcDir("src/graphics-assets/java")
+            }
+            if (capabilityEnabled("graphics") && capabilityEnabled("graphics-snapshot")) {
+                java.srcDir("src/graphics-snapshot/java")
+            }
+            if (capabilityEnabled("graphics-ui")) java.srcDir("src/graphics-ui/java")
             if (capabilityEnabled("workspace")) java.srcDir("src/workspace/java")
+            if (capabilityEnabled("workspace") && capabilityEnabled("workspace-core")) {
+                java.srcDir("src/workspace-core/java")
+            }
+            if (capabilityEnabled("workspace") && capabilityEnabled("workspace-editor")) {
+                java.srcDir("src/workspace-editor/java")
+            }
+            if (capabilityEnabled("workspace") && capabilityEnabled("workspace-transport")) {
+                java.srcDir("src/workspace-transport/java")
+            }
             res.srcDir(layout.buildDirectory.dir("generated/marinoRes"))
             res.srcDir(layout.buildDirectory.dir("generated/marinoIcons"))
         }

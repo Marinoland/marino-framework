@@ -1,0 +1,220 @@
+{
+  "files": {
+    "test.scene": {
+      "objects": [
+        {
+          "id": "map",
+          "components": [
+            {
+              "type": "tilemap",
+              "tileset": "g.tileset.json",
+              "cell": 1,
+              "columns": 3,
+              "rows": 2,
+              "data": [
+                0,
+                1,
+                0,
+                2,
+                0,
+                1
+              ],
+              "collision": true
+            }
+          ]
+        },
+        {
+          "id": "hero",
+          "x": 1.5,
+          "y": 3,
+          "components": [
+            {
+              "type": "character2d",
+              "radius": 0.4,
+              "height": 2
+            }
+          ]
+        }
+      ]
+    },
+    "g.tileset.json": {
+      "tiles": [
+        {
+          "id": 1,
+          "solid": true
+        },
+        {
+          "id": 2
+        }
+      ]
+    },
+    "level.nav": {
+      "cell": 0.5,
+      "polygons": [
+        {
+          "center": {
+            "x": 0,
+            "y": 0,
+            "z": 2
+          },
+          "neighbors": [
+            1
+          ]
+        },
+        {
+          "center": {
+            "x": 1,
+            "y": 0,
+            "z": 2
+          },
+          "neighbors": [
+            0,
+            2
+          ]
+        },
+        {
+          "center": {
+            "x": 2,
+            "y": 0,
+            "z": 2
+          },
+          "neighbors": [
+            1
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "test.scene",
+  "steps": [
+    {
+      "op": "tile",
+      "id": "map",
+      "column": 1,
+      "row": 0
+    },
+    {
+      "op": "tileDraw",
+      "id": "map"
+    },
+    {
+      "op": "path",
+      "id": "map",
+      "fromColumn": 0,
+      "fromRow": 0,
+      "toColumn": 2,
+      "toRow": 1
+    },
+    {
+      "op": "path",
+      "id": "map",
+      "fromColumn": 0,
+      "fromRow": 0,
+      "toColumn": 2,
+      "toRow": 0
+    },
+    {
+      "op": "move2d",
+      "id": "hero",
+      "dx": 0,
+      "dy": -3
+    },
+    {
+      "op": "setTile",
+      "id": "map",
+      "column": 1,
+      "row": 0,
+      "tile": 0
+    },
+    {
+      "op": "tile",
+      "id": "map",
+      "column": 1,
+      "row": 0
+    },
+    {
+      "op": "navPath",
+      "path": "level.nav",
+      "from": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "to": {
+        "x": 2,
+        "y": 0,
+        "z": 0
+      }
+    },
+    {
+      "op": "navBlock",
+      "path": "level.nav",
+      "x": 1,
+      "z": 0,
+      "radius": 0
+    },
+    {
+      "op": "navPath",
+      "path": "level.nav",
+      "from": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "to": {
+        "x": 2,
+        "y": 0,
+        "z": 0
+      }
+    },
+    {
+      "op": "navClear",
+      "path": "level.nav"
+    },
+    {
+      "op": "navPath",
+      "path": "level.nav",
+      "from": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "to": {
+        "x": 2,
+        "y": 0,
+        "z": 0
+      }
+    }
+  ],
+  "expect": {
+    "calls": [
+      "tile:map:1",
+      "tileDraw:map#1,0:1:0:1:1",
+      "tileDraw:map#0,1:0:1:1:1",
+      "tileDraw:map#2,1:2:1:1:1",
+      "path:map:null",
+      "path:map:null",
+      "move2d:hero:1.5:2:true",
+      "tile:map:0",
+      "navPath:null",
+      "navPath:null",
+      "navPath:null"
+    ],
+    "nodes": [
+      {
+        "id": "map",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "hero",
+        "x": 1.5,
+        "y": 2,
+        "z": 0,
+        "parent": ""
+      }
+    ]
+  }
+}

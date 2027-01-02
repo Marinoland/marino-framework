@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { createWorld, loadScene, sampleClip } from "./world-model.js";
+import { createPeer, createReplication } from "./world-late.js";
 
 function requireObject(value, message) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -108,8 +109,18 @@ function frame(world, dt, calls) {
   world.stepTimers(note);
 }
 
+const replicationState = { host: null, peers: new Map() };
+function replicationHost() {
+  if (replicationState.host === null) replicationState.host = createReplication();
+  return replicationState.host;
+}
+
 function applyStep(world, files, scenePath, step, calls) {
   const op = step.op;
+  if (op === "stats") {
+    calls.push(`stats:${JSON.stringify(world.stats())}`);
+    return;
+  }
   if (op === "capture") {
     calls.push(`capture:${world.capture()}`);
     return;
@@ -118,8 +129,92 @@ function applyStep(world, files, scenePath, step, calls) {
     world.apply(step.value);
     return;
   }
+  if (op === "replicate") {
+    replicationHost().replicate(step.path);
+    return;
+  }
+  if (op === "replPeer") {
+    const peer = createPeer(step.id);
+    peer.x = step.x || 0;
+    peer.y = step.y || 0;
+    peer.z = step.z || 0;
+    replicationHost().addPeer(peer);
+    replicationState.peers.set(step.id, peer);
+    return;
+  }
+  if (op === "replMovePeer") {
+    const peer = replicationState.peers.get(step.id);
+    if (peer) { peer.x = step.x || 0; peer.y = step.y || 0; peer.z = step.z || 0; }
+    return;
+  }
+  if (op === "replSpawn") {
+    replicationHost().spawn(step.id, step.path, {
+      x: step.x || 0, y: step.y || 0, z: step.z || 0,
+    }, step.owner || "host");
+    return;
+  }
+  if (op === "replMutate") {
+    const change = {};
+    if (step.fields !== undefined) change.fields = step.fields;
+    for (const key of ["x", "y", "z", "rotation", "rotationX", "rotationY", "rotationZ"]) {
+      if (Object.prototype.hasOwnProperty.call(step, key)) change[key] = step[key];
+    }
+    replicationHost().mutate(step.id, change);
+    return;
+  }
+  if (op === "replPublish") {
+    replicationHost().publish();
+    return;
+  }
+  if (op === "replInterest") {
+    replicationHost().interest(step.id, step.radius);
+    return;
+  }
+  if (op === "replRemote") {
+    const caller = step.caller || "host";
+    const value = step.value === undefined ? null : step.value;
+    const ok = replicationHost().remote(caller, step.id, step.name, value);
+    calls.push(`replRemote:${caller}:${step.id}:${ok}`);
+    return;
+  }
+  if (op === "replRemove") {
+    replicationHost().remove(step.id);
+    return;
+  }
+  if (op === "replNode") {
+    const peer = replicationState.peers.get(step.peer);
+    const node = peer ? peer.nodes.get(step.id) : undefined;
+    calls.push(`replNode:${step.peer}:${step.id}:${JSON.stringify(node === undefined ? null : {
+      x: node.x, y: node.y, z: node.z, fields: node.fields,
+    })}`);
+    return;
+  }
+  if (op === "replKinds") {
+    const peer = replicationState.peers.get(step.peer);
+    const kinds = peer ? peer.inbox.map((message) => message.kind) : [];
+    calls.push(`replKinds:${step.peer}:${JSON.stringify(kinds)}`);
+    return;
+  }
+  if (op === "replCalls") {
+    const peer = replicationState.peers.get(step.peer);
+    calls.push(`replCalls:${step.peer}:${peer ? peer.calls.length : 0}`);
+    return;
+  }
   if (op === "tryApply") {
     try { world.apply(step.value); } catch (error) { calls.push(`applyError:${error.message}`); }
+    return;
+  }
+  if (op === "navPath") {
+    const route = world.navPath(step.path, step.from, step.to);
+    calls.push(`navPath:${JSON.stringify(route)}`);
+    return;
+  }
+  if (op === "navBlock") {
+    world.navBlock(step.path, step.x, step.z, step.radius);
+    return;
+  }
+  if (op === "navClear") {
+    world.navClear(step.path);
     return;
   }
   if (op === "tile") {
@@ -128,6 +223,51 @@ function applyStep(world, files, scenePath, step, calls) {
   }
   if (op === "setTile") {
     world.setTile(step.id, step.column, step.row, step.tile);
+    return;
+  }
+  if (op === "setQuality") {
+    world.setQuality({ shadows: step.shadows });
+    return;
+  }
+  if (op === "shadowPasses") {
+    world.drawList();
+    calls.push(`shadowPasses:${JSON.stringify(world.shadowPasses())}`);
+    return;
+  }
+  if (op === "meshDraw") {
+    const meshId = String(step.id || "");
+    const visuals = world.visuals();
+    const visual = visuals.find((item) => item.id === meshId) ??
+      visuals.find((item) => item.kind === "mesh" && String(item.id).split("#")[0] === meshId);
+    if (visual === undefined) throw new Error(`Graphics object '${meshId}' has no sprite or mesh.`);
+    const material = visual.material;
+    calls.push(`meshDraw:${JSON.stringify({
+      mesh: visual.mesh ?? "", shape: visual.shape,
+      vertices: visual.meshVertices ?? null, uvs: visual.meshUvs ?? null,
+      materialPath: visual.materialPath ?? "",
+      material: material === undefined ? null : {
+        shader: material.shader, color: material.color, albedo: material.albedo,
+        cutoff: material.cutoff, blend: material.blend,
+      },
+    })}`);
+    return;
+  }
+  if (op === "meshCalls") {
+    world.drawList();
+    calls.push(`meshCalls:${JSON.stringify(world.meshCalls())}`);
+    return;
+  }
+  if (op === "fogFactor") {
+    calls.push(`fogFactor:${step.distance}:${world.fogFactor(step.distance)}`);
+    return;
+  }
+  if (op === "logs") {
+    world.drawList();
+    calls.push(`logs:${JSON.stringify(world.logs)}`);
+    return;
+  }
+  if (op === "renderInfo") {
+    calls.push(`renderInfo:${JSON.stringify(world.renderInfo())}`);
     return;
   }
   if (op === "path") {
@@ -186,6 +326,14 @@ function applyStep(world, files, scenePath, step, calls) {
     world.setVelocity(step.id, step.vx, step.vy);
     return;
   }
+  if (op === "setVelocity3d") {
+    world.setVelocity3d(step.id, step.vx, step.vy, step.vz);
+    return;
+  }
+  if (op === "bodyState3d") {
+    calls.push(`bodyState3d:${step.id}:${JSON.stringify(world.bodyState3d(step.id))}`);
+    return;
+  }
   if (op === "setPhysicsMatrix") {
     world.setPhysicsMatrix(step.matrix);
     return;
@@ -201,6 +349,14 @@ function applyStep(world, files, scenePath, step, calls) {
   }
   if (op === "raycast3d") {
     calls.push(`raycast3d:${JSON.stringify(world.raycast3d(step.origin, step.direction, step.mask))}`);
+    return;
+  }
+  if (op === "raycast2d") {
+    calls.push(`raycast2d:${JSON.stringify(world.raycast2d(step.x, step.y, step.dx, step.dy, step.mask))}`);
+    return;
+  }
+  if (op === "overlap2d") {
+    calls.push(`overlap2d:${JSON.stringify(world.overlap2d(step.x, step.y, step.radius, step.mask))}`);
     return;
   }
   if (op === "move2d") {
@@ -253,6 +409,20 @@ function applyStep(world, files, scenePath, step, calls) {
     world.setField(step.id, step.index, name, step.value);
     return;
   }
+  if (op === "field") {
+    const value = world.field(step.id, step.index, step.name);
+    calls.push(`field:${step.name}:${JSON.stringify(value)}`);
+    return;
+  }
+  if (op === "componentField") {
+    const list = world.components(step.id, step.type);
+    const component = list[0];
+    const present = component !== undefined &&
+      Object.prototype.hasOwnProperty.call(component, step.name);
+    const encoded = present ? JSON.stringify(component[step.name]) : "missing";
+    calls.push(`componentField:${step.type}:${step.name}:${encoded}`);
+    return;
+  }
   if (op === "broadcast") {
     world.broadcast(step.name, step.extra);
     world.drain(invoke(calls));
@@ -277,8 +447,12 @@ function applyStep(world, files, scenePath, step, calls) {
     const loaded = loadScene(sceneDocument(files, scenePath), scenePath, (resourcePath) => textFor(files, resourcePath));
     if (op === "load") world.loadScene(loaded, scenePath, invoke(calls));
     else {
+      const hadFog = world.fog !== null;
+      const hadSky = world.sky !== null;
       world.addScene(loaded, scenePath);
       world.drain(invoke(calls));
+      if (!hadFog && loaded.fog !== undefined) world.fog = loaded.fog;
+      if (!hadSky && loaded.sky !== undefined) world.sky = loaded.sky;
     }
     return;
   }
@@ -300,6 +474,26 @@ function applyStep(world, files, scenePath, step, calls) {
     world.setTrigger(step.id, step.index, step.name);
     return;
   }
+  if (op === "viewport") {
+    world.setViewport(step.width, step.height);
+    return;
+  }
+  if (op === "safeInsets") {
+    world.setSafeInsets({
+      left: step.left || 0,
+      top: step.top || 0,
+      right: step.right || 0,
+      bottom: step.bottom || 0,
+    });
+    return;
+  }
+  if (op === "layout") {
+    const rect = world.layoutOf(step.id);
+    calls.push(rect === null
+      ? `layout:${step.id}:null`
+      : `layout:${step.id}:${rect.x}:${rect.y}:${rect.width}:${rect.height}`);
+    return;
+  }
   if (op === "pointer") {
     world.offerPointer({
       type: step.type,
@@ -307,6 +501,7 @@ function applyStep(world, files, scenePath, step, calls) {
       y: step.y,
       pointerId: step.pointerId,
     });
+    world.drain(invoke(calls));
     return;
   }
   if (op === "instantiate") {
@@ -340,13 +535,36 @@ export function runFixture(document) {
     (resourcePath) => textFor(files, resourcePath),
   );
   const world = createWorld("fixture");
+  if (fixture.binaryFiles && typeof fixture.binaryFiles === "object") {
+    for (const [key, encoded] of Object.entries(fixture.binaryFiles)) {
+      world.defineMesh(key, new Uint8Array(Buffer.from(encoded, "base64")));
+    }
+  }
   if (fixture.sprites !== undefined) world.defineSprites(fixture.sprites);
+  if (fixture.fonts && typeof fixture.fonts === "object") {
+    for (const [key, doc] of Object.entries(fixture.fonts)) {
+      world.defineFont(key, doc);
+    }
+  }
   for (const key of Object.keys(files)) {
-    if (!key.endsWith(".clip.json") && !key.endsWith(".timeline.json") && !key.endsWith(".tileset.json")) continue;
+    if (key.endsWith(".json") && !key.endsWith(".clip.json") && !key.endsWith(".timeline.json") &&
+        !key.endsWith(".tileset.json") && !key.endsWith(".material.json")) {
+      const rawValue = files[key];
+      const rawDocument = typeof rawValue === "string" ? JSON.parse(rawValue) : rawValue;
+      if (rawDocument && typeof rawDocument === "object" && rawDocument.skin !== undefined &&
+          rawDocument.skin !== null) {
+        world.defineMeshMeta(key.replace(/\.json$/, ".mesh"), rawDocument);
+      }
+      continue;
+    }
+    if (!key.endsWith(".clip.json") && !key.endsWith(".timeline.json") && !key.endsWith(".tileset.json") &&
+        !key.endsWith(".nav") && !key.endsWith(".material.json")) continue;
     const value = files[key];
     const document = typeof value === "string" ? JSON.parse(value) : value;
     if (key.endsWith(".clip.json")) world.defineClip(key, document);
     else if (key.endsWith(".timeline.json")) world.defineTimeline(key, document);
+    else if (key.endsWith(".nav")) world.defineNavDoc(key, document);
+    else if (key.endsWith(".material.json")) world.defineMaterial(key, document);
     else world.defineTileset(key, document);
   }
   const calls = [];
@@ -357,6 +575,8 @@ export function runFixture(document) {
     for (const placement of loaded.placements) world.place(placement);
     world.drain(invoke(calls));
     if (loaded.camera !== null) world.setCamera(loaded.camera);
+    world.fog = loaded.fog === undefined ? null : loaded.fog;
+    world.sky = loaded.sky === undefined ? null : loaded.sky;
   } catch (error) {
     discardFresh(world, before);
     throw error;

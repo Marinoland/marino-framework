@@ -2,15 +2,6 @@ using System.Text.Json;
 
 namespace Marino.Windows;
 
-sealed class GraphicsMaterial
-{
-    internal string Shader = "lit";
-    internal string Color = "#ffffff";
-    internal string Albedo = "";
-    internal string Blend = "opaque";
-    internal double Cutoff;
-}
-
 sealed partial class GraphicsWorld
 {
     readonly Dictionary<string, GraphicsMaterial> materials = new();

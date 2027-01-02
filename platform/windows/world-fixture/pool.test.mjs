@@ -8,7 +8,7 @@ import test from "node:test";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const web = path.resolve(here, "..", "..", "web", "world-fixture.js");
-const native = path.join(here, "bin", "world-fixture.dll");
+const native = process.env.MARINO_WORLD_FIXTURE || path.join(here, "bin", "world-fixture.dll");
 const script = {
   type: "script",
   awake: { function: "pawn.awake()" },

@@ -4,6 +4,15 @@ using System.Text.Json.Nodes;
 
 namespace Marino.Windows;
 
+internal sealed class PlayerQuality
+{
+    internal int Msaa { get; init; } = 1;
+    internal bool Grade { get; init; }
+    internal float Contrast { get; init; } = 1f;
+    internal float Brightness { get; init; } = 0f;
+    internal float Saturate { get; init; } = 1f;
+}
+
 internal static class EmbeddedResources
 {
     internal static byte[] ReadBytes(string relativePath)
@@ -83,6 +92,52 @@ internal static class EmbeddedResources
                 "Resource path must be a non-empty relative path.");
         }
         return string.Join("/", parts);
+    }
+
+    internal static PlayerQuality ReadPlayerQuality()
+    {
+        string? project = null;
+        foreach (string name in EmbeddedResourceData.Files.Keys)
+        {
+            if (name.EndsWith(".mfproj", StringComparison.Ordinal) && !name.Contains('/'))
+            {
+                project = name;
+                break;
+            }
+        }
+        if (project == null) return new PlayerQuality();
+        JsonNode? root;
+        try
+        {
+            root = JsonNode.Parse(ReadText(project));
+        }
+        catch (Exception)
+        {
+            return new PlayerQuality();
+        }
+        JsonNode? player = root?["player"];
+        if (player is not JsonObject) return new PlayerQuality();
+        JsonNode? quality = player["quality"];
+        JsonNode? gradeNode = player["grade"];
+        int msaa = 1;
+        if (quality?["msaa"] is JsonValue msaaValue && msaaValue.TryGetValue<int>(out int parsed) &&
+            (parsed == 1 || parsed == 2 || parsed == 4))
+        {
+            msaa = parsed;
+        }
+        bool grade = quality?["grade"] is JsonValue gradeValue && gradeValue.TryGetValue<bool>(out bool gradeOn) && gradeOn;
+        float contrast = 1f, brightness = 0f, saturate = 1f;
+        if (gradeNode?["contrast"] is JsonValue contrastValue && contrastValue.TryGetValue<double>(out double c)) contrast = (float)c;
+        if (gradeNode?["brightness"] is JsonValue brightnessValue && brightnessValue.TryGetValue<double>(out double b)) brightness = (float)b;
+        if (gradeNode?["saturate"] is JsonValue saturateValue && saturateValue.TryGetValue<double>(out double s)) saturate = (float)s;
+        return new PlayerQuality
+        {
+            Msaa = msaa,
+            Grade = grade,
+            Contrast = contrast,
+            Brightness = brightness,
+            Saturate = saturate,
+        };
     }
 
     internal static string? SceneListError(string path)

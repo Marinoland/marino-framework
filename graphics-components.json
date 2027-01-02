@@ -451,5 +451,58 @@
         { "name": "enabled", "kind": "boolean", "default": true }
       ]
     }
+  ],
+  "buildComponents": [
+    {
+      "name": "audio-core",
+      "role": "Shared mixer and PCM WAV decoder."
+    },
+    {
+      "name": "graphics",
+      "includes": ["graphics-assets", "graphics-audio", "graphics-fx", "graphics-motion", "graphics-physics2d", "graphics-physics3d", "graphics-snapshot", "graphics-tilemap", "graphics-ui"],
+      "role": "Scene graph, sprites, meshes, cameras, graphics-assets, graphics-snapshot, graphics-fx, graphics-motion, graphics-physics2d, graphics-physics3d, graphics-tilemap, graphics-audio, and graphics-ui."
+    },
+    {
+      "name": "graphics-assets",
+      "role": "Cooked meshes, materials, and skin documents."
+    },
+    {
+      "name": "graphics-audio",
+      "includes": ["audio-core"],
+      "role": "Scene audio component, component voices, and mix groups."
+    },
+    {
+      "name": "graphics-fx",
+      "role": "Particles, trails, ribbons, and lines."
+    },
+    {
+      "name": "graphics-motion",
+      "role": "Animation, timelines, parallax, and follow."
+    },
+    {
+      "name": "graphics-physics2d",
+      "role": "2D bodies, joints, queries, character movement, and tile collision hooks."
+    },
+    {
+      "name": "graphics-physics3d",
+      "role": "3D bodies, mesh colliders, terrain, raycast, and character movement."
+    },
+    {
+      "name": "graphics-snapshot",
+      "role": "Pools, capture, apply, and stats."
+    },
+    {
+      "name": "graphics-tilemap",
+      "role": "Tilemaps and navmesh."
+    },
+    {
+      "name": "graphics-ui",
+      "role": "Controls, HUD, canvas, text, fonts, widgets, and UI layout."
+    },
+    {
+      "name": "sound",
+      "includes": ["audio-core"],
+      "role": "Script sound API. One interrupting legacy voice."
+    }
   ]
 }

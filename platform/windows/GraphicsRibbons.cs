@@ -1,7 +1,5 @@
 namespace Marino.Windows;
 
-readonly record struct RibbonPoint(double X, double Y, double Z, double Age = 0);
-
 sealed partial class GraphicsWorld
 {
     static GfxComponent NormalizeRibbon(RawObject source, string type)

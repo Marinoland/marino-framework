@@ -757,7 +757,7 @@ def baked_nav(position: list, indices: list, nav: dict) -> bytes:
             settings[key] = nav[key]
     web = Path(__file__).resolve().parent.parent / "platform" / "web"
     script = (
-        "import { bakeNav } from './world-sim.js';\n"
+        "import { bakeNav } from './graphics-tilemap.js';\n"
         "import fs from 'node:fs';\n"
         "const input = JSON.parse(fs.readFileSync(0, 'utf8'));\n"
         "const baked = bakeNav(input.triangles, input.settings);\n"

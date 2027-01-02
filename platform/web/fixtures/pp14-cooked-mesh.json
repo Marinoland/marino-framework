@@ -1,0 +1,296 @@
+{
+  "files": {
+    "test.scene": {
+      "objects": [
+        {
+          "id": "model",
+          "components": [
+            {
+              "type": "mesh",
+              "shape": "sphere",
+              "mesh": "assets/a.mesh",
+              "material": "assets/m.material.json"
+            }
+          ]
+        },
+        {
+          "id": "cam",
+          "components": [
+            {
+              "type": "camera"
+            }
+          ]
+        },
+        {
+          "id": "switcher",
+          "x": 45,
+          "components": [
+            {
+              "type": "mesh",
+              "mesh": "assets/a.mesh"
+            },
+            {
+              "type": "lod",
+              "levels": [
+                {
+                  "mesh": "assets/a.mesh",
+                  "distance": 0
+                },
+                {
+                  "mesh": "assets/far.mesh",
+                  "distance": 40
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "box0",
+          "x": 0,
+          "components": [
+            {
+              "type": "mesh",
+              "mesh": "assets/a.mesh"
+            }
+          ]
+        },
+        {
+          "id": "box1",
+          "x": 1,
+          "components": [
+            {
+              "type": "mesh",
+              "mesh": "assets/a.mesh"
+            }
+          ]
+        },
+        {
+          "id": "box2",
+          "x": 2,
+          "components": [
+            {
+              "type": "mesh",
+              "mesh": "assets/a.mesh"
+            }
+          ]
+        },
+        {
+          "id": "box3",
+          "x": 3,
+          "components": [
+            {
+              "type": "mesh",
+              "mesh": "assets/a.mesh"
+            }
+          ]
+        },
+        {
+          "id": "box4",
+          "x": 4,
+          "components": [
+            {
+              "type": "mesh",
+              "mesh": "assets/a.mesh"
+            }
+          ]
+        },
+        {
+          "id": "box5",
+          "x": 5,
+          "components": [
+            {
+              "type": "mesh",
+              "mesh": "assets/a.mesh"
+            }
+          ]
+        },
+        {
+          "id": "box6",
+          "x": 6,
+          "components": [
+            {
+              "type": "mesh",
+              "mesh": "assets/a.mesh"
+            }
+          ]
+        },
+        {
+          "id": "box7",
+          "x": 7,
+          "components": [
+            {
+              "type": "mesh",
+              "mesh": "assets/a.mesh"
+            }
+          ]
+        },
+        {
+          "id": "box8",
+          "x": 8,
+          "components": [
+            {
+              "type": "mesh",
+              "mesh": "assets/a.mesh"
+            }
+          ]
+        },
+        {
+          "id": "box9",
+          "x": 9,
+          "components": [
+            {
+              "type": "mesh",
+              "mesh": "assets/a.mesh"
+            }
+          ]
+        },
+        {
+          "id": "glass",
+          "components": [
+            {
+              "type": "mesh",
+              "mesh": "assets/a.mesh",
+              "material": "assets/glass.material.json"
+            }
+          ]
+        }
+      ]
+    },
+    "assets/m.material.json": {
+      "shader": "unlit",
+      "color": "#808080",
+      "albedo": "assets/t.png",
+      "cutoff": 0.4,
+      "blend": "opaque"
+    },
+    "assets/glass.material.json": {
+      "shader": "lit",
+      "blend": "alpha"
+    }
+  },
+  "binaryFiles": {
+    "assets/a.mesh": "TU1TSAEAAAADAAAAAwAAAAAAAAAAAAAAAAAAwAAAgL8AAAAAAAAAAAAAAAAAAABAAACAvwAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAD8AAIA/AAABAAIA",
+    "assets/far.mesh": "TU1TSAEAAAADAAAAAwAAAAAAAAAAAAAAAACgwAAAoMAAAAAAAAAAAAAAAAAAAKBAAACgwAAAAAAAAIA/AAAAAAAAAAAAAKBAAAAAAAAAAD8AAIA/AAABAAIA"
+  },
+  "scene": "test.scene",
+  "steps": [
+    {
+      "op": "meshDraw",
+      "id": "model"
+    },
+    {
+      "op": "meshDraw",
+      "id": "switcher#lod"
+    },
+    {
+      "op": "meshCalls"
+    }
+  ],
+  "expect": {
+    "calls": [
+      "meshDraw:{\"mesh\":\"assets/a.mesh\",\"shape\":\"sphere\",\"vertices\":[-2,-1,0,0,0,1,2,-1,0,0,0,1,0,1,0,0,0,1],\"uvs\":[0,0,1,0,0.5,1],\"materialPath\":\"assets/m.material.json\",\"material\":{\"shader\":\"unlit\",\"color\":\"#808080\",\"albedo\":\"assets/t.png\",\"cutoff\":0.4,\"blend\":\"opaque\"}}",
+      "meshDraw:{\"mesh\":\"assets/far.mesh\",\"shape\":\"box\",\"vertices\":[-5,-5,0,0,0,1,5,-5,0,0,0,1,0,5,0,0,0,1],\"uvs\":[0,0,1,0,0.5,1],\"materialPath\":\"\",\"material\":null}",
+      "meshCalls:[{\"key\":\"assets/a.mesh\\u0000unlit\\u0000assets/t.png\\u0000opaque\\u0000#808080\",\"mesh\":\"assets/a.mesh\",\"material\":\"unlit\\u0000assets/t.png\\u0000opaque\\u0000#808080\",\"blend\":\"opaque\",\"instances\":[{\"x\":0,\"y\":0,\"z\":0,\"rotationX\":0,\"rotationY\":0,\"rotationZ\":0,\"width\":1,\"height\":1,\"depth\":1,\"color\":\"#ffffff\"}]},{\"key\":\"assets/a.mesh\\u0000\",\"mesh\":\"assets/a.mesh\",\"material\":\"\",\"blend\":\"opaque\",\"instances\":[{\"x\":45,\"y\":0,\"z\":0,\"rotationX\":0,\"rotationY\":0,\"rotationZ\":0,\"width\":1,\"height\":1,\"depth\":1,\"color\":\"#ffffff\"}]},{\"key\":\"assets/far.mesh\\u0000\",\"mesh\":\"assets/far.mesh\",\"material\":\"\",\"blend\":\"opaque\",\"instances\":[{\"x\":45,\"y\":0,\"z\":0,\"rotationX\":0,\"rotationY\":0,\"rotationZ\":0,\"width\":1,\"height\":1,\"depth\":1,\"color\":\"#ffffff\"}]},{\"key\":\"assets/a.mesh\\u0000\",\"mesh\":\"assets/a.mesh\",\"material\":\"\",\"blend\":\"opaque\",\"instances\":[{\"x\":0,\"y\":0,\"z\":0,\"rotationX\":0,\"rotationY\":0,\"rotationZ\":0,\"width\":1,\"height\":1,\"depth\":1,\"color\":\"#ffffff\"},{\"x\":1,\"y\":0,\"z\":0,\"rotationX\":0,\"rotationY\":0,\"rotationZ\":0,\"width\":1,\"height\":1,\"depth\":1,\"color\":\"#ffffff\"},{\"x\":2,\"y\":0,\"z\":0,\"rotationX\":0,\"rotationY\":0,\"rotationZ\":0,\"width\":1,\"height\":1,\"depth\":1,\"color\":\"#ffffff\"},{\"x\":3,\"y\":0,\"z\":0,\"rotationX\":0,\"rotationY\":0,\"rotationZ\":0,\"width\":1,\"height\":1,\"depth\":1,\"color\":\"#ffffff\"},{\"x\":4,\"y\":0,\"z\":0,\"rotationX\":0,\"rotationY\":0,\"rotationZ\":0,\"width\":1,\"height\":1,\"depth\":1,\"color\":\"#ffffff\"},{\"x\":5,\"y\":0,\"z\":0,\"rotationX\":0,\"rotationY\":0,\"rotationZ\":0,\"width\":1,\"height\":1,\"depth\":1,\"color\":\"#ffffff\"},{\"x\":6,\"y\":0,\"z\":0,\"rotationX\":0,\"rotationY\":0,\"rotationZ\":0,\"width\":1,\"height\":1,\"depth\":1,\"color\":\"#ffffff\"},{\"x\":7,\"y\":0,\"z\":0,\"rotationX\":0,\"rotationY\":0,\"rotationZ\":0,\"width\":1,\"height\":1,\"depth\":1,\"color\":\"#ffffff\"},{\"x\":8,\"y\":0,\"z\":0,\"rotationX\":0,\"rotationY\":0,\"rotationZ\":0,\"width\":1,\"height\":1,\"depth\":1,\"color\":\"#ffffff\"},{\"x\":9,\"y\":0,\"z\":0,\"rotationX\":0,\"rotationY\":0,\"rotationZ\":0,\"width\":1,\"height\":1,\"depth\":1,\"color\":\"#ffffff\"}]},{\"key\":\"\",\"mesh\":\"assets/a.mesh\",\"material\":\"lit\\u0000\\u0000alpha\\u0000#ffffff\",\"blend\":\"alpha\",\"instances\":[{\"x\":0,\"y\":0,\"z\":0,\"rotationX\":0,\"rotationY\":0,\"rotationZ\":0,\"width\":1,\"height\":1,\"depth\":1,\"color\":\"#ffffff\"}]}]"
+    ],
+    "nodes": [
+      {
+        "id": "model",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "cam",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "switcher",
+        "x": 45,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "box0",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "box1",
+        "x": 1,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "box2",
+        "x": 2,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "box3",
+        "x": 3,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "box4",
+        "x": 4,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "box5",
+        "x": 5,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "box6",
+        "x": 6,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "box7",
+        "x": 7,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "box8",
+        "x": 8,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "box9",
+        "x": 9,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "glass",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      }
+    ]
+  }
+}

@@ -12,19 +12,19 @@ import {
   stopLegacy,
 } from "./sound-mixer.js";
 import {
-  decodeMesh,
   encodeMesh,
   fogFactor,
   historicalLightDirection,
   layoutRect,
-  loadMaterial,
   orthoWidth,
   planShadowPasses,
   pointAttenuation,
   primitiveMesh,
   spriteBatches,
 } from "./world-sim.js";
-import { bakeNav, graphicsScene, groupMeshCalls, navQuery } from "./world-sim.js";
+import { decodeMesh, loadMaterial } from "./graphics-assets.js";
+import { graphicsScene, groupMeshCalls } from "./world-sim.js";
+import { bakeNav, navQuery } from "./graphics-tilemap.js";
 import { createWorld, loadScene } from "./world-model.js";
 import { GraphicsApi } from "./graphics-api.js";
 
@@ -89,6 +89,20 @@ test("music and master scale a voice to 0.25", () => {
 
 test("spatial gain at distance 10 with reference 5 is 0.5", () => {
   near(spatialGain(10, 5, 1), 0.5, 1e-6);
+});
+
+test("a graphics world shares the sound mixer and stop leaves its component voice", () => {
+  const api = new SoundApi(null);
+  const alone = createWorld("alone");
+  const shared = createWorld("shared", api.mixer);
+  assert.notEqual(alone.mixer, shared.mixer);
+  assert.equal(shared.mixer, api.mixer);
+  playVoice(shared.mixer, { samples: new Float32Array([1, 1]), rate: 100, id: "loop" }, { loop: true });
+  api.play("tap");
+  api.stop();
+  assert.equal(shared.mixer.legacy.active, false);
+  assert.equal(shared.mixer.voices[0].active, true);
+  assert.equal(shared.mixer.voices[0].id, "loop");
 });
 
 test("stop silences the legacy voice and leaves a component voice", () => {
@@ -502,7 +516,8 @@ test("point attenuation at the range is one half and the historical light stays"
   assert.ok(direction.y > 0);
   const source = fs.readFileSync(new URL("./graphics-api.js", import.meta.url), "utf8");
   assert.match(source, /normalize\(vec3\(0\.4, 0\.8, 0\.5\)\)/);
-  assert.match(source, /marinoPointAttenuation/);
+  const modelSource = fs.readFileSync(new URL("./world-model.js", import.meta.url), "utf8");
+  assert.match(modelSource, /litSpriteColor\(/);
   const world = createWorld("view");
   for (let index = 0; index < 5; index += 1) {
     world.place({
@@ -826,6 +841,55 @@ test("a follow camera moves part of the way after 0.15 s", () => {
 test("the web stage forwards move2d", () => {
   const source = fs.readFileSync(new URL("./graphics-api.js", import.meta.url), "utf8");
   assert.match(source, /move2d\(id, dx, dy\) \{[^}]*this\.world\.move2d\(id, dx, dy\);/);
+});
+
+test("the live web stage plays a voice, sets a mix, reads safeArea, and sets 2D gravity", () => {
+  const previousDocument = globalThis.document;
+  const previousCss = globalThis.CSS;
+  const gl = new Proxy({}, { get: () => () => ({}) });
+  const canvas = {
+    dataset: { graphicsId: "stage" },
+    addEventListener() {},
+    getContext() { return gl; },
+  };
+  globalThis.document = { querySelector: () => canvas };
+  globalThis.CSS = { escape: (value) => value };
+  try {
+    const api = new GraphicsApi();
+    api.schedule = () => {};
+    const stage = api.view("stage");
+    stage.world.place({
+      id: "radio",
+      pose: {},
+      components: [{ type: "audio", clip: "tone", volume: 1, group: "sfx" }],
+      children: [],
+    });
+    stage.audio("radio", "play");
+    const voice = stage.world.mixer.voices.find((item) => item.id === "radio");
+    assert.equal(voice.active, true);
+    stage.audio("radio", "stop");
+    assert.equal(voice.active, false);
+    stage.mix("music", 0.25);
+    assert.equal(stage.world.mixer.groups.music, 0.25);
+    assert.throws(() => stage.mix("voice", 1), /Unknown mix group 'voice'/);
+    assert.deepEqual(stage.safeArea(), { left: 0, top: 0, right: 0, bottom: 0 });
+    stage.world.place({
+      id: "box",
+      pose: { x: 8, y: 2 },
+      components: [{ type: "body2d", motion: "static" }, { type: "box2d", width: 1, height: 1 }],
+      children: [],
+    });
+    stage.setGravity({ x: 1, y: -20 });
+    assert.deepEqual(stage.world.gravity, { x: 1, y: -20 });
+    const rows = Array.from({ length: 32 }, () => "1".repeat(32));
+    stage.setPhysicsMatrix(rows);
+    assert.equal(stage.world.physicsMatrix, rows);
+    stage.setVelocity("box", 3, 4);
+    assert.deepEqual(stage.bodyState("box"), { x: 8, y: 2, vx: 3, vy: 4, rotation: 0 });
+  } finally {
+    globalThis.document = previousDocument;
+    globalThis.CSS = previousCss;
+  }
 });
 
 test("the live web stage exposes 2D queries and respects layer masks", () => {

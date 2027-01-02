@@ -1,0 +1,371 @@
+{
+  "files": {
+    "test.scene": {
+      "camera": {
+        "x": 9,
+        "y": 8,
+        "z": 7,
+        "projection": "orthographic",
+        "size": 5
+      },
+      "objects": [
+        {
+          "id": "panel",
+          "components": [
+            {
+              "type": "sprite",
+              "image": "panel.png",
+              "width": 30,
+              "height": 30,
+              "anchorX": 0,
+              "anchorY": 0,
+              "flipX": true,
+              "slice": {
+                "left": 4,
+                "right": 4,
+                "top": 4,
+                "bottom": 4
+              }
+            }
+          ]
+        },
+        {
+          "id": "tiled",
+          "x": 40,
+          "components": [
+            {
+              "type": "sprite",
+              "image": "panel.png",
+              "width": 64,
+              "height": 32,
+              "tile": true
+            }
+          ]
+        },
+        {
+          "id": "pawn",
+          "x": 1,
+          "y": 2,
+          "components": [
+            {
+              "type": "sprite",
+              "image": "panel.png",
+              "space": "world",
+              "width": 1,
+              "height": 1
+            }
+          ]
+        },
+        {
+          "id": "eye",
+          "x": 9,
+          "y": 8,
+          "z": 7,
+          "components": [
+            {
+              "type": "camera",
+              "projection": "orthographic",
+              "size": 5
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "sprites": {
+    "panel.png": {
+      "u0": 0,
+      "v0": 0,
+      "u1": 1,
+      "v1": 1,
+      "texWidth": 32,
+      "texHeight": 32
+    }
+  },
+  "scene": "test.scene",
+  "steps": [],
+  "expect": {
+    "calls": [],
+    "nodes": [
+      {
+        "id": "panel",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "tiled",
+        "x": 40,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "pawn",
+        "x": 1,
+        "y": 2,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "eye",
+        "x": 9,
+        "y": 8,
+        "z": 7,
+        "parent": ""
+      }
+    ],
+    "draw": [
+      {
+        "kind": "sprite",
+        "x": 2,
+        "y": 2,
+        "z": 0,
+        "width": 4,
+        "height": 4,
+        "rotation": 0,
+        "anchorX": 0.5,
+        "anchorY": 0.5,
+        "circle": false,
+        "color": "#ffffff",
+        "image": "panel.png",
+        "space": "screen",
+        "tile": false,
+        "u0": 0.125,
+        "v0": 0,
+        "u1": 0,
+        "v1": 0.125,
+        "part": 0,
+        "sliced": true,
+        "id": "panel"
+      },
+      {
+        "kind": "sprite",
+        "x": 15,
+        "y": 2,
+        "z": 0,
+        "width": 22,
+        "height": 4,
+        "rotation": 0,
+        "anchorX": 0.5,
+        "anchorY": 0.5,
+        "circle": false,
+        "color": "#ffffff",
+        "image": "panel.png",
+        "space": "screen",
+        "tile": false,
+        "u0": 0.875,
+        "v0": 0,
+        "u1": 0.125,
+        "v1": 0.125,
+        "part": 1,
+        "sliced": true,
+        "id": "panel"
+      },
+      {
+        "kind": "sprite",
+        "x": 28,
+        "y": 2,
+        "z": 0,
+        "width": 4,
+        "height": 4,
+        "rotation": 0,
+        "anchorX": 0.5,
+        "anchorY": 0.5,
+        "circle": false,
+        "color": "#ffffff",
+        "image": "panel.png",
+        "space": "screen",
+        "tile": false,
+        "u0": 1,
+        "v0": 0,
+        "u1": 0.875,
+        "v1": 0.125,
+        "part": 2,
+        "sliced": true,
+        "id": "panel"
+      },
+      {
+        "kind": "sprite",
+        "x": 2,
+        "y": 15,
+        "z": 0,
+        "width": 4,
+        "height": 22,
+        "rotation": 0,
+        "anchorX": 0.5,
+        "anchorY": 0.5,
+        "circle": false,
+        "color": "#ffffff",
+        "image": "panel.png",
+        "space": "screen",
+        "tile": false,
+        "u0": 0.125,
+        "v0": 0.125,
+        "u1": 0,
+        "v1": 0.875,
+        "part": 3,
+        "sliced": true,
+        "id": "panel"
+      },
+      {
+        "kind": "sprite",
+        "x": 15,
+        "y": 15,
+        "z": 0,
+        "width": 22,
+        "height": 22,
+        "rotation": 0,
+        "anchorX": 0.5,
+        "anchorY": 0.5,
+        "circle": false,
+        "color": "#ffffff",
+        "image": "panel.png",
+        "space": "screen",
+        "tile": false,
+        "u0": 0.875,
+        "v0": 0.125,
+        "u1": 0.125,
+        "v1": 0.875,
+        "part": 4,
+        "sliced": true,
+        "id": "panel"
+      },
+      {
+        "kind": "sprite",
+        "x": 28,
+        "y": 15,
+        "z": 0,
+        "width": 4,
+        "height": 22,
+        "rotation": 0,
+        "anchorX": 0.5,
+        "anchorY": 0.5,
+        "circle": false,
+        "color": "#ffffff",
+        "image": "panel.png",
+        "space": "screen",
+        "tile": false,
+        "u0": 1,
+        "v0": 0.125,
+        "u1": 0.875,
+        "v1": 0.875,
+        "part": 5,
+        "sliced": true,
+        "id": "panel"
+      },
+      {
+        "kind": "sprite",
+        "x": 2,
+        "y": 28,
+        "z": 0,
+        "width": 4,
+        "height": 4,
+        "rotation": 0,
+        "anchorX": 0.5,
+        "anchorY": 0.5,
+        "circle": false,
+        "color": "#ffffff",
+        "image": "panel.png",
+        "space": "screen",
+        "tile": false,
+        "u0": 0.125,
+        "v0": 0.875,
+        "u1": 0,
+        "v1": 1,
+        "part": 6,
+        "sliced": true,
+        "id": "panel"
+      },
+      {
+        "kind": "sprite",
+        "x": 15,
+        "y": 28,
+        "z": 0,
+        "width": 22,
+        "height": 4,
+        "rotation": 0,
+        "anchorX": 0.5,
+        "anchorY": 0.5,
+        "circle": false,
+        "color": "#ffffff",
+        "image": "panel.png",
+        "space": "screen",
+        "tile": false,
+        "u0": 0.875,
+        "v0": 0.875,
+        "u1": 0.125,
+        "v1": 1,
+        "part": 7,
+        "sliced": true,
+        "id": "panel"
+      },
+      {
+        "kind": "sprite",
+        "x": 28,
+        "y": 28,
+        "z": 0,
+        "width": 4,
+        "height": 4,
+        "rotation": 0,
+        "anchorX": 0.5,
+        "anchorY": 0.5,
+        "circle": false,
+        "color": "#ffffff",
+        "image": "panel.png",
+        "space": "screen",
+        "tile": false,
+        "u0": 1,
+        "v0": 0.875,
+        "u1": 0.875,
+        "v1": 1,
+        "part": 8,
+        "sliced": true,
+        "id": "panel"
+      },
+      {
+        "kind": "sprite",
+        "x": 40,
+        "y": 0,
+        "z": 0,
+        "width": 64,
+        "height": 32,
+        "rotation": 0,
+        "anchorX": 0.5,
+        "anchorY": 0.5,
+        "circle": false,
+        "color": "#ffffff",
+        "image": "panel.png",
+        "space": "screen",
+        "tile": true,
+        "u0": 0,
+        "v0": 0,
+        "u1": 2,
+        "v1": 1,
+        "id": "tiled"
+      },
+      {
+        "kind": "sprite",
+        "x": 1,
+        "y": 2,
+        "z": 0,
+        "width": 1,
+        "height": 1,
+        "rotation": 0,
+        "anchorX": 0.5,
+        "anchorY": 0.5,
+        "circle": false,
+        "color": "#ffffff",
+        "image": "panel.png",
+        "space": "world",
+        "tile": false,
+        "u0": 0,
+        "v0": 0,
+        "u1": 1,
+        "v1": 1,
+        "id": "pawn"
+      }
+    ]
+  }
+}

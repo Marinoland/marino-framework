@@ -4,7 +4,6 @@ namespace Marino.Windows;
 
 sealed partial class GraphicsWorld
 {
-    internal readonly record struct NavPoint(double X, double Y, double Z);
     sealed class NavPolygon
     {
         internal NavPoint Center;

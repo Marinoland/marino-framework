@@ -341,21 +341,6 @@ sealed partial class GraphicsWorld
         return hitBody;
     }
 
-    void QueueContact2d(string id, string other, string type, double dt)
-    {
-        if (!nodes.TryGetValue(id, out WorldNode? node)) return;
-        foreach (GfxComponent script in node.Components)
-        {
-            if (script.Type != "script" || !script.Enabled) continue;
-            string? source = script.Action(type);
-            if (source == null) continue;
-            ScriptCall call = MakeCall(source, type, id, false, script.Fields);
-            call.Value = other;
-            call.Dt = dt;
-            calls.Add(call);
-        }
-    }
-
     void StepPhysics2d(double dt)
     {
         List<Body2d> bodies = CollectBodies2d();

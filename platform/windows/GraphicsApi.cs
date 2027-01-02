@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing;
+using System.Reflection;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -22,6 +23,7 @@ internal sealed class GraphicsNode
     internal string MeshPath = "";
     internal float[]? MeshVertices;
     internal float[]? MeshUvs;
+    internal bool Skinned;
     internal GraphicsMaterial? Material;
     internal double X;
     internal double Y;
@@ -312,24 +314,59 @@ internal sealed class GraphicsSceneState
     internal float ClearR = 16f / 255f;
     internal float ClearG = 20f / 255f;
     internal float ClearB = 24f / 255f;
+    internal bool FogOn;
+    internal float FogR, FogG, FogB;
+    internal string FogMode = "linear";
+    internal double FogStart, FogEnd, FogDensity;
+    internal bool SkyOn;
+    internal float SkyR, SkyG, SkyB;
+
+    internal double FogAmount(double distance)
+    {
+        if (!FogOn) return 0;
+        if (FogMode == "exp") return 1.0 - Math.Exp(-FogDensity * distance);
+        if (FogEnd == FogStart) return distance >= FogEnd ? 1 : 0;
+        double t = (distance - FogStart) / (FogEnd - FogStart);
+        return t < 0 ? 0 : t > 1 ? 1 : t;
+    }
 }
 
 public sealed class GraphicsApi
 {
     readonly Engine engine;
     readonly InputSnapshot input;
-    readonly Dictionary<string, GraphicsControl> controls = new();
+    readonly Dictionary<string, GraphicsControl> controls;
 
     public GraphicsApi(Engine engine, InputSnapshot input)
     {
         this.engine = engine;
         this.input = input;
+        controls = new();
         input.ControlReading = ControlReading;
+    }
+
+    internal GraphicsApi(Engine engine, Dictionary<string, GraphicsControl> sharedControls)
+    {
+        this.engine = engine;
+        input = new InputSnapshot(engine);
+        controls = sharedControls;
     }
 
     internal Engine Engine => engine;
 
     internal InputSnapshot Input => input;
+
+    internal Dictionary<string, GraphicsControl> SharedControls => controls;
+
+    internal GraphicsStage? EditorStage(string id)
+    {
+        if (!controls.TryGetValue(id, out GraphicsControl? control) || control.IsDisposed || control.Failed)
+        {
+            return null;
+        }
+        control.EnsureScene();
+        return control.Stage;
+    }
 
     ControlActionReading? ControlReading(string name)
     {
@@ -375,6 +412,58 @@ public sealed class GraphicsApi
         controls[id] = control;
     }
 
+    static GraphicsStage? StageTarget(JsValue stage)
+    {
+        if (!stage.IsObject()) return null;
+        object wrapper = stage.AsObject();
+        PropertyInfo? target = wrapper.GetType().GetProperty("Target");
+        return target?.GetValue(wrapper) as GraphicsStage;
+    }
+
+    public void applyScene(JsValue stage, JsValue path)
+    {
+        if (!stage.IsObject() || !path.IsString())
+        {
+            throw new JavaScriptException(new JsString("applyScene requires a stage and a scene path."));
+        }
+        string scenePath = path.AsString();
+        if (scenePath.Length == 0)
+        {
+            throw new JavaScriptException(new JsString("applyScene requires a scene path."));
+        }
+        GraphicsStage? target = StageTarget(stage);
+        if (target == null || target.IsDead || target.Control.Failed)
+        {
+            throw new JavaScriptException(new JsString("Graphics is unavailable."));
+        }
+        JsValue reader = stage.AsObject().Get("readResource");
+        Engine stageEngine = target.Engine;
+        Func<string, string>? read = null;
+        if (reader.IsObject() && reader.AsObject() is Jint.Native.Function.Function)
+        {
+            read = resource =>
+            {
+                JsValue result = stageEngine.Invoke(reader, resource);
+                if (!result.IsString())
+                {
+                    throw new JavaScriptException(new JsString(
+                        "Embedded resource '" + resource + "' was not found."));
+                }
+                return result.AsString();
+            };
+        }
+        string text;
+        try
+        {
+            text = read != null ? read(scenePath) : EmbeddedResources.ReadText(scenePath);
+        }
+        catch (Exception error)
+        {
+            throw new JavaScriptException(new JsString(error.Message));
+        }
+        GraphicsSceneFile.ApplyText(target, scenePath, text, read);
+    }
+
     public GraphicsStage view(JsValue id)
     {
         if (!id.IsString() || id.AsString().Length == 0)
@@ -409,21 +498,27 @@ public sealed class GraphicsStage
     bool hasPointer;
     JsValue pointerHandler = JsValue.Undefined;
 
-    internal GraphicsStage(GraphicsApi api, GraphicsControl control, string viewId, string? scenePath)
+    readonly string viewId;
+
+    internal GraphicsStage(GraphicsApi api, GraphicsControl control, string viewId, string? scenePath,
+        GraphicsWorld? sharedWorld = null)
     {
         this.api = api;
         this.control = control;
         this.scenePath = scenePath;
-        world = new GraphicsWorld(viewId);
+        this.viewId = viewId;
+        world = sharedWorld ?? new GraphicsWorld(viewId);
         world.TimelineLog = Console.WriteLine;
         world.TimelineScene = path => ReplaceScene(new JsString(path), true);
 #if MARINO_CAP_SOUND
         var timelineSound = new SoundApi();
         world.TimelineAudio = path => timelineSound.play(new JsString(path));
-        world.AudioPlay = SoundApi.Play;
-        world.AudioStop = SoundApi.Mixer.Stop;
-        world.AudioUpdate = SoundApi.Mixer.Update;
-        world.AudioMix = SoundApi.Mixer.Mix;
+#endif
+#if MARINO_CAP_AUDIO_CORE
+        world.AudioPlay = AudioEngine.Play;
+        world.AudioStop = AudioEngine.Mixer.Stop;
+        world.AudioUpdate = AudioEngine.Mixer.Update;
+        world.AudioMix = AudioEngine.Mixer.Mix;
 #endif
     }
 
@@ -432,6 +527,25 @@ public sealed class GraphicsStage
     internal GraphicsWorld World => world;
 
     internal Engine Engine => api.Engine;
+
+    internal GraphicsControl Control => control;
+
+    internal string ViewId => viewId;
+
+    internal bool IsDead { get; private set; }
+
+    internal GraphicsStage CreatePlayStage(GraphicsApi playApi) =>
+        new(playApi, control, viewId, scenePath, world);
+
+    internal void RetirePlay()
+    {
+        IsDead = true;
+        hasFrame = false;
+        frameHandler = JsValue.Undefined;
+        hasPointer = false;
+        pointerHandler = JsValue.Undefined;
+        behaviors.Clear();
+    }
 
     internal bool HasFrame => hasFrame;
 
@@ -668,6 +782,49 @@ public sealed class GraphicsStage
         return world.Capture();
     }
 
+    public JsObject stats()
+    {
+        Guard();
+#if !MARINO_CAP_GRAPHICS_SNAPSHOT
+        throw new JavaScriptException(new JsString("Snapshots are not in this build."));
+#else
+        var result = new JsObject(api.Engine);
+        List<VisualSnapshot> visuals = world.Visuals();
+        int spriteBatches = 0, meshCalls = 0;
+        string? lastSpriteKey = null, lastMeshKey = null;
+        bool lastSliced = false, haveSprite = false;
+        foreach (VisualSnapshot visual in visuals)
+        {
+            if (visual.Mesh)
+            {
+                string key = visual.Shape;
+                if (lastMeshKey != key) meshCalls++;
+                lastMeshKey = key; lastSpriteKey = null;
+                lastSliced = false; haveSprite = false;
+            }
+            else
+            {
+                string key = visual.Image;
+                if (!haveSprite || lastSliced || visual.HasSlice || lastSpriteKey != key)
+                {
+                    spriteBatches++;
+                    lastSpriteKey = key;
+                }
+                lastSliced = visual.HasSlice;
+                haveSprite = true;
+                lastMeshKey = null;
+            }
+        }
+        result.Set("frameMs", 0);
+        result.Set("scriptMs", 0);
+        result.Set("fixedSteps", 0);
+        result.Set("nodes", world.OrderIds().Count);
+        result.Set("drawCalls", meshCalls + spriteBatches);
+        result.Set("batches", spriteBatches);
+        return result;
+#endif
+    }
+
     public void audio(JsValue id, JsValue action)
     {
         Guard();
@@ -737,6 +894,7 @@ public sealed class GraphicsStage
 
     public JsValue raycast2d(JsValue x, JsValue y, JsValue dx, JsValue dy, JsValue mask)
     {
+#if MARINO_CAP_GRAPHICS_PHYSICS2D
         Guard();
         GraphicsWorld.RayHit2d? hit = world.Raycast2d(QueryNumber(x, "x"), QueryNumber(y, "y"),
             QueryNumber(dx, "dx"), QueryNumber(dy, "dy"), QueryMask(mask));
@@ -749,6 +907,9 @@ public sealed class GraphicsStage
         result.Set("ny", hit.Value.Ny);
         result.Set("distance", hit.Value.Distance);
         return result;
+#else
+        throw new JavaScriptException(new JsString("2D physics is not in this build."));
+#endif
     }
 
     public JsArray overlap2d(JsValue x, JsValue y, JsValue radius) =>
@@ -756,10 +917,14 @@ public sealed class GraphicsStage
 
     public JsArray overlap2d(JsValue x, JsValue y, JsValue radius, JsValue mask)
     {
+#if MARINO_CAP_GRAPHICS_PHYSICS2D
         Guard();
         List<string> ids = world.Overlap2d(QueryNumber(x, "x"), QueryNumber(y, "y"),
             QueryNumber(radius, "radius"), QueryMask(mask));
         return new JsArray(api.Engine, ids.Select(item => (JsValue)item).ToArray());
+#else
+        throw new JavaScriptException(new JsString("2D physics is not in this build."));
+#endif
     }
 
     public JsObject safeArea()
@@ -775,29 +940,42 @@ public sealed class GraphicsStage
 
     public void setGravity(JsValue value)
     {
+#if MARINO_CAP_GRAPHICS_PHYSICS2D
         Guard();
         if (!value.IsObject() || value.IsArray()) throw new JavaScriptException(new JsString("gravity must be an object."));
         var gravity = value.AsObject();
         world.SetGravity2d(QueryNumber(gravity.Get("x"), "gravity.x"), QueryNumber(gravity.Get("y"), "gravity.y"));
+#else
+        throw new JavaScriptException(new JsString("2D physics is not in this build."));
+#endif
     }
 
     public void setPhysicsMatrix(JsValue matrix)
     {
+#if MARINO_CAP_GRAPHICS_PHYSICS2D
         Guard();
         world.SetPhysicsMatrixFromJs(matrix);
+#else
+        throw new JavaScriptException(new JsString("2D physics is not in this build."));
+#endif
     }
 
     public void setVelocity(JsValue id, JsValue vx, JsValue vy)
     {
+#if MARINO_CAP_GRAPHICS_PHYSICS2D
         Guard();
         if (!id.IsString() || id.AsString().Length == 0)
             throw new JavaScriptException(new JsString("velocity requires a graphics object id."));
         world.SetVelocity2d(id.AsString(), QueryNumber(vx, "vx"), QueryNumber(vy, "vy"));
         RefreshAnimation();
+#else
+        throw new JavaScriptException(new JsString("2D physics is not in this build."));
+#endif
     }
 
     public JsObject bodyState(JsValue id)
     {
+#if MARINO_CAP_GRAPHICS_PHYSICS2D
         Guard();
         if (!id.IsString() || id.AsString().Length == 0)
             throw new JavaScriptException(new JsString("body requires a graphics object id."));
@@ -809,10 +987,14 @@ public sealed class GraphicsStage
         result.Set("vy", state.Vy);
         result.Set("rotation", state.Rotation);
         return result;
+#else
+        throw new JavaScriptException(new JsString("2D physics is not in this build."));
+#endif
     }
 
     public JsObject move2d(JsValue id, JsValue dx, JsValue dy)
     {
+#if MARINO_CAP_GRAPHICS_PHYSICS2D
         Guard();
         if (!id.IsString() || id.AsString().Length == 0)
             throw new JavaScriptException(new JsString("move2d requires a graphics object id."));
@@ -827,10 +1009,14 @@ public sealed class GraphicsStage
         result.Set("y", moved.Y);
         result.Set("grounded", moved.Grounded);
         return result;
+#else
+        throw new JavaScriptException(new JsString("2D physics is not in this build."));
+#endif
     }
 
     public JsObject move3d(JsValue id, JsValue dx, JsValue dy, JsValue dz)
     {
+#if MARINO_CAP_GRAPHICS_PHYSICS3D
         Guard();
         if (!id.IsString() || id.AsString().Length == 0)
             throw new JavaScriptException(new JsString("move3d requires a graphics object id."));
@@ -840,12 +1026,16 @@ public sealed class GraphicsStage
         var result = new JsObject(api.Engine);
         result.Set("grounded", moved.Grounded);
         return result;
+#else
+        throw new JavaScriptException(new JsString("3D physics is not in this build."));
+#endif
     }
 
     public JsValue raycast3d(JsValue origin, JsValue direction) => raycast3d(origin, direction, JsValue.Undefined);
 
     public JsValue raycast3d(JsValue origin, JsValue direction, JsValue mask)
     {
+#if MARINO_CAP_GRAPHICS_PHYSICS3D
         Guard();
         if (!origin.IsObject() || origin.IsArray()) throw new JavaScriptException(new JsString("origin must be an object."));
         if (!direction.IsObject() || direction.IsArray()) throw new JavaScriptException(new JsString("direction must be an object."));
@@ -861,19 +1051,27 @@ public sealed class GraphicsStage
         result.Set("nx", hit.Value.Nx); result.Set("ny", hit.Value.Ny); result.Set("nz", hit.Value.Nz);
         result.Set("distance", hit.Value.Distance);
         return result;
+#else
+        throw new JavaScriptException(new JsString("3D physics is not in this build."));
+#endif
     }
 
     public void setVelocity3d(JsValue id, JsValue vx, JsValue vy, JsValue vz)
     {
+#if MARINO_CAP_GRAPHICS_PHYSICS3D
         Guard();
         if (!id.IsString() || id.AsString().Length == 0)
             throw new JavaScriptException(new JsString("velocity3d requires a graphics object id."));
         world.SetVelocity3d(id.AsString(), QueryNumber(vx, "vx"), QueryNumber(vy, "vy"), QueryNumber(vz, "vz"));
         RefreshAnimation();
+#else
+        throw new JavaScriptException(new JsString("3D physics is not in this build."));
+#endif
     }
 
     public JsObject bodyState3d(JsValue id)
     {
+#if MARINO_CAP_GRAPHICS_PHYSICS3D
         Guard();
         if (!id.IsString() || id.AsString().Length == 0)
             throw new JavaScriptException(new JsString("body3d requires a graphics object id."));
@@ -882,6 +1080,37 @@ public sealed class GraphicsStage
         result.Set("x", state.X); result.Set("y", state.Y); result.Set("z", state.Z);
         result.Set("vx", state.Vx); result.Set("vy", state.Vy); result.Set("vz", state.Vz);
         return result;
+#else
+        throw new JavaScriptException(new JsString("3D physics is not in this build."));
+#endif
+    }
+
+    public void replicate(JsValue path)
+    {
+        Guard();
+        if (!path.IsString() || path.AsString().Length == 0)
+            throw new JavaScriptException(new JsString("replicate requires a path."));
+        world.Replicate(path.AsString());
+    }
+
+    public bool remote(JsValue id, JsValue name, JsValue value)
+    {
+        Guard();
+        if (!id.IsString() || id.AsString().Length == 0)
+            throw new JavaScriptException(new JsString("remote requires a graphics object id."));
+        if (!name.IsString() || name.AsString().Length == 0)
+            throw new JavaScriptException(new JsString("remote requires a name."));
+        if (!value.IsNull() && !value.IsBoolean() && !value.IsNumber() && !value.IsString())
+            throw new JavaScriptException(new JsString("remote value must be a number, string, boolean, or null."));
+        return world.Remote(id.AsString(), name.AsString());
+    }
+
+    public void interest(JsValue id, JsValue radius)
+    {
+        Guard();
+        if (!id.IsString() || id.AsString().Length == 0)
+            throw new JavaScriptException(new JsString("interest requires a graphics object id."));
+        world.Interest(id.AsString(), QueryNumber(radius, "radius"));
     }
 
     public void setComponentEnabled(JsValue id, JsValue index, JsValue enabled)
@@ -1418,6 +1647,7 @@ public sealed class GraphicsStage
                     MeshPath = visual.MeshPath,
                     MeshVertices = visual.MeshVertices,
                     MeshUvs = visual.MeshUvs,
+                    Skinned = visual.Skinned,
                     Material = visual.Material,
                     X = visual.Plane ? visual.X + planeX * visual.RightX + planeY * visual.DownX : x,
                     Y = visual.Plane ? visual.Y + planeX * visual.RightY + planeY * visual.DownY : y,
@@ -1532,6 +1762,22 @@ public sealed class GraphicsStage
             scene.CameraSize = camera.Size;
             scene.Near = camera.Near;
             scene.Far = camera.Far;
+        }
+        scene.FogOn = world.Fog != null;
+        if (world.Fog != null)
+        {
+            float[] fogColor = GraphicsWorld.ToColor(world.Fog.Color);
+            scene.FogR = fogColor[0]; scene.FogG = fogColor[1]; scene.FogB = fogColor[2];
+            scene.FogMode = world.Fog.Mode;
+            scene.FogStart = world.Fog.Start;
+            scene.FogEnd = world.Fog.End;
+            scene.FogDensity = world.Fog.Density;
+        }
+        scene.SkyOn = world.Sky != null && world.Sky.Faces == null && world.Sky.Color != null;
+        if (scene.SkyOn)
+        {
+            float[] skyColor = GraphicsWorld.ToColor(world.Sky!.Color!);
+            scene.SkyR = skyColor[0]; scene.SkyG = skyColor[1]; scene.SkyB = skyColor[2];
         }
     }
 
@@ -1829,7 +2075,37 @@ public sealed class GraphicsStage
                 break;
         }
         result.Set("enabled", component.Enabled);
+        if (component.Stored != null)
+        {
+            foreach (KeyValuePair<string, object?> pair in component.Stored)
+            {
+                if (pair.Key == "type" || result.HasProperty(pair.Key)) continue;
+                result.Set(pair.Key, StoredJs(pair.Value));
+            }
+        }
         return result;
+    }
+
+    JsValue StoredJs(object? value)
+    {
+        if (value == null) return JsValue.Null;
+        if (value is bool flag) return flag;
+        if (value is string text) return text;
+        if (value is double number) return number;
+        if (value is int whole) return (double)whole;
+        if (value is Dictionary<string, object?> map)
+        {
+            var obj = new JsObject(api.Engine);
+            foreach (KeyValuePair<string, object?> pair in map) obj.Set(pair.Key, StoredJs(pair.Value));
+            return obj;
+        }
+        if (value is System.Collections.IList list)
+        {
+            var items = new JsValue[list.Count];
+            for (int index = 0; index < list.Count; index++) items[index] = StoredJs(list[index]);
+            return new JsArray(api.Engine, items);
+        }
+        return value.ToString() ?? "";
     }
 
     JsObject FieldsObject(Dictionary<string, object>? fields)
@@ -1899,6 +2175,38 @@ static class GraphicsSceneFile
             throw;
         }
     }
+
+    internal static void ApplyText(GraphicsStage stage, string scenePath, string text, Func<string, string>? reader)
+    {
+        List<string> before = stage.World.OrderIds();
+        Func<string, string>? saved = GraphicsWorld.ResourceText;
+        GraphicsWorld.ResourceText = reader;
+        try
+        {
+            LoadedScene loaded = GraphicsWorld.LoadText(text, scenePath);
+            foreach (Realized placement in loaded.Placements) stage.World.Place(placement);
+            stage.World.Drain(stage.InvokeCall);
+            if (loaded.Camera != null)
+            {
+                CameraState next = stage.World.PeekCamera(loaded.Camera, projection: loaded.CameraProjection);
+                string? error = GraphicsMath.CameraError(
+                    next.X, next.Y, next.Z, next.TargetX, next.TargetY, next.TargetZ, next.Fov);
+                if (error != null) throw new JavaScriptException(new JsString(error));
+                stage.World.CommitCamera(next);
+            }
+            stage.FinishWorldEdit();
+        }
+        catch
+        {
+            stage.World.DiscardFresh(before);
+            stage.FinishWorldEdit();
+            throw;
+        }
+        finally
+        {
+            GraphicsWorld.ResourceText = saved;
+        }
+    }
 }
 
 internal sealed class GraphicsControl : Control
@@ -1945,6 +2253,20 @@ internal sealed class GraphicsControl : Control
     }
 
     internal GraphicsStage Stage { get; }
+
+    private GraphicsStage? playStage;
+
+    internal GraphicsStage ActiveStage => playStage ?? Stage;
+
+    internal void BeginPlay(GraphicsStage stage)
+    {
+        playStage = stage;
+    }
+
+    internal void EndPlay(GraphicsStage stage)
+    {
+        if (ReferenceEquals(playStage, stage)) playStage = null;
+    }
 
     internal bool Failed => failed;
 
@@ -2014,7 +2336,7 @@ internal sealed class GraphicsControl : Control
         base.OnHandleCreated(e);
         try
         {
-            device = GraphicsDevice.TryCreate(Handle, PhysicalWidth, PhysicalHeight);
+            device = GraphicsDevice.TryCreate(Handle, PhysicalWidth, PhysicalHeight, EmbeddedResources.ReadPlayerQuality());
         }
         catch (Exception exception)
         {
@@ -2029,7 +2351,7 @@ internal sealed class GraphicsControl : Control
     {
         int[] pointers = activePointers.ToArray();
         activePointers.Clear();
-        foreach (int id in pointers) Stage.DeliverPointerWithId("cancel", 0, 0, id);
+        foreach (int id in pointers) ActiveStage.DeliverPointerWithId("cancel", 0, 0, id);
         base.OnHandleDestroyed(e);
     }
 
@@ -2039,7 +2361,7 @@ internal sealed class GraphicsControl : Control
         ResizeDevice();
         if (sceneLoaded && Stage != null)
         {
-            try { Stage.SyncFromWorld(); }
+            try { ActiveStage.SyncFromWorld(); }
             catch (Exception exception) { Report(exception.Message); }
             Invalidate();
         }
@@ -2074,7 +2396,7 @@ internal sealed class GraphicsControl : Control
             {
                 if (kind == PointerCaptureChanged)
                 {
-                    if (activePointers.Remove(id)) Stage.DeliverPointerWithId("cancel", 0, 0, id);
+                    if (activePointers.Remove(id)) ActiveStage.DeliverPointerWithId("cancel", 0, 0, id);
                 }
                 else
                 {
@@ -2085,7 +2407,7 @@ internal sealed class GraphicsControl : Control
                     string type = canceled ? "cancel" : kind == PointerDown ? "down" : kind == PointerUp ? "up" : "move";
                     if (type == "down") activePointers.Add(id);
                     if (type is "up" or "cancel") activePointers.Remove(id);
-                    Stage.DeliverPointerWithId(type, position.X, position.Y, id);
+                    ActiveStage.DeliverPointerWithId(type, position.X, position.Y, id);
                 }
                 message.Result = IntPtr.Zero;
                 return;
@@ -2099,14 +2421,14 @@ internal sealed class GraphicsControl : Control
         base.OnMouseDown(e);
         if (e.Button != MouseButtons.Left || failed) return;
         Capture = true;
-        Stage.DeliverPointer("down", e.X, e.Y);
+        ActiveStage.DeliverPointer("down", e.X, e.Y);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
         if (failed) return;
-        Stage.DeliverPointer("move", e.X, e.Y);
+        ActiveStage.DeliverPointer("move", e.X, e.Y);
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
@@ -2114,7 +2436,7 @@ internal sealed class GraphicsControl : Control
         base.OnMouseUp(e);
         if (e.Button != MouseButtons.Left) return;
         Capture = false;
-        if (!failed) Stage.DeliverPointer("up", e.X, e.Y);
+        if (!failed) ActiveStage.DeliverPointer("up", e.X, e.Y);
     }
 
     protected override void Dispose(bool disposing)
@@ -2143,7 +2465,8 @@ internal sealed class GraphicsControl : Control
             return;
         }
         api.Input.PrepareFrame();
-        if (Stage.IsPaused)
+        GraphicsStage active = ActiveStage;
+        if (active.IsPaused)
         {
             api.Input.BeginFrame();
             timer.Stop();
@@ -2157,13 +2480,13 @@ internal sealed class GraphicsControl : Control
             lastTick = now;
             haveTick = true;
             everTicked = true;
-            Stage.StepWorld(dt);
-            if (!failed && !Stage.IsPaused && Stage.HasFrame && ClientSize.Width >= 1 && ClientSize.Height >= 1)
+            active.StepWorld(dt);
+            if (!failed && !active.IsPaused && active.HasFrame && ClientSize.Width >= 1 && ClientSize.Height >= 1)
             {
-                Stage.DeliverFrame(now, ClientSize.Width, ClientSize.Height);
+                active.DeliverFrame(now, ClientSize.Width, ClientSize.Height);
             }
             if (!failed) Invalidate();
-            if (!failed) Stage.RefreshAnimation();
+            if (!failed) active.RefreshAnimation();
         }
         finally
         {
@@ -2185,12 +2508,13 @@ internal sealed class GraphicsControl : Control
     void Draw()
     {
         if (drawing || device == null || failed || !IsHandleCreated) return;
-        Stage.ApplyClear(BackColor.R, BackColor.G, BackColor.B);
+        GraphicsStage active = ActiveStage;
+        active.ApplyClear(BackColor.R, BackColor.G, BackColor.B);
         drawing = true;
         try
         {
             float scale = (float)(DeviceDpi / 96.0);
-            device.Render(Stage.Scene, PhysicalWidth, PhysicalHeight, scale);
+            device.Render(active.Scene, PhysicalWidth, PhysicalHeight, scale);
         }
         catch (Exception exception)
         {

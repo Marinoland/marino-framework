@@ -81,8 +81,10 @@ internal static class Program
             foreach (JsonProperty property in binaries.EnumerateObject())
                 binaryFiles[property.Name] = Convert.FromBase64String(property.Value.GetString() ?? "");
         }
+#if MARINO_CAP_GRAPHICS_ASSETS
         GraphicsMeshAssets.ResourceBytes = path => binaryFiles.TryGetValue(path, out byte[]? bytes)
             ? bytes : throw new FileNotFoundException($"Embedded resource '{path}' was not found.");
+#endif
         GraphicsWorld.ResourceText = path =>
         {
             if (!files.TryGetValue(path, out string? text))
@@ -134,6 +136,7 @@ internal static class Program
         }
         LoadedScene loaded = GraphicsWorld.LoadText(sceneText, scenePath);
         PlaceLoaded(world, loaded, calls);
+        var replication = new ReplicationFixture();
         if (hasSteps)
         {
             foreach (JsonElement step in steps.EnumerateArray())
@@ -142,7 +145,7 @@ internal static class Program
                 {
                     throw new InvalidOperationException("A fixture step must be an object.");
                 }
-                ApplyStep(world, files, scenePath, step, calls);
+                ApplyStep(world, files, scenePath, step, calls, replication);
                 world.UpdateAudio();
                 world.CheckSprites();
             }
@@ -211,6 +214,8 @@ internal static class Program
             Drain(world, calls);
             if (loaded.Camera != null)
                 world.CommitCamera(world.PeekCamera(loaded.Camera, projection: loaded.CameraProjection));
+            world.Fog = loaded.Fog;
+            world.Sky = loaded.Sky;
         }
         catch
         {
@@ -249,13 +254,14 @@ internal static class Program
         world.StepTimers(call => calls.Add(FormatCall(call)));
     }
 
-    static void ApplyStep(GraphicsWorld world, Dictionary<string, string> files, string scenePath, JsonElement step, List<string> calls)
+    static void ApplyStep(GraphicsWorld world, Dictionary<string, string> files, string scenePath, JsonElement step, List<string> calls, ReplicationFixture replication)
     {
         if (!step.TryGetProperty("op", out JsonElement opElement) || opElement.ValueKind != JsonValueKind.String)
         {
             throw new InvalidOperationException("Unknown fixture op ''.");
         }
         string op = opElement.GetString() ?? "";
+        if (replication.Handle(op, step, calls)) return;
         switch (op)
         {
             case "project":
@@ -287,6 +293,41 @@ internal static class Program
                     throw new InvalidOperationException("count must be a finite number.");
                 world.Emit(StepString(step, "id"), amount);
                 return;
+            case "stats":
+                {
+                    List<VisualSnapshot> visualList = world.Visuals();
+                    int spriteBatches = 0, meshCalls = 0;
+                    string? lastSprite = null, lastMesh = null;
+                    bool lastSliced = false, haveSprite = false;
+                    foreach (VisualSnapshot visual in visualList)
+                    {
+                        if (visual.Mesh)
+                        {
+                            string key = visual.Shape;
+                            if (lastMesh != key) meshCalls++;
+                            lastMesh = key; lastSprite = null;
+                            lastSliced = false; haveSprite = false;
+                        }
+                        else
+                        {
+                            if (!haveSprite || lastSliced || visual.HasSlice || visual.Image != lastSprite)
+                            {
+                                spriteBatches++;
+                                lastSprite = visual.Image;
+                            }
+                            lastSliced = visual.HasSlice;
+                            haveSprite = true;
+                            lastMesh = null;
+                        }
+                    }
+                    int nodeCount = world.OrderIds().Count;
+                    var stats = new Dictionary<string, object> {
+                        ["frameMs"] = 0, ["scriptMs"] = 0, ["fixedSteps"] = 0, ["nodes"] = nodeCount,
+                        ["drawCalls"] = meshCalls + spriteBatches, ["batches"] = spriteBatches,
+                    };
+                    calls.Add("stats:" + JsonSerializer.Serialize(stats));
+                }
+                return;
             case "capture":
                 calls.Add("capture:" + world.Capture());
                 return;
@@ -298,6 +339,27 @@ internal static class Program
                 JsonElement candidate = step.GetProperty("value");
                 try { world.ApplyCaptureJson(candidate.ValueKind == JsonValueKind.String ? candidate.GetString() ?? "" : candidate.GetRawText()); }
                 catch (Exception error) { calls.Add("applyError:" + error.Message); }
+                return;
+            case "setQuality":
+                if (!step.TryGetProperty("shadows", out JsonElement shadowsElement) ||
+                    (shadowsElement.ValueKind != JsonValueKind.True && shadowsElement.ValueKind != JsonValueKind.False))
+                    throw new InvalidOperationException("quality.shadows must be a boolean.");
+                world.SetQuality(shadowsElement.GetBoolean());
+                return;
+            case "shadowPasses":
+                world.Visuals();
+                calls.Add("shadowPasses:" + world.ShadowPassesJson());
+                return;
+            case "fogFactor":
+                double fogDistance = step.GetProperty("distance").GetDouble();
+                calls.Add($"fogFactor:{JsNumber(fogDistance)}:{JsNumber(world.FogFactor(fogDistance))}");
+                return;
+            case "logs":
+                world.Visuals();
+                calls.Add("logs:" + world.LogsJson());
+                return;
+            case "renderInfo":
+                calls.Add("renderInfo:" + world.RenderInfoJson());
                 return;
             case "tile":
                 string tileId = StepString(step, "id");
@@ -393,7 +455,7 @@ internal static class Program
                 return;
             case "meshDraw":
                 string meshId = StepString(step, "id");
-                VisualSnapshot meshVisual = world.Visual(meshId);
+                VisualSnapshot meshVisual = world.VisualById(meshId) ?? world.Visual(meshId);
                 calls.Add("meshDraw:" + JsonSerializer.Serialize(new
                 {
                     mesh = meshVisual.MeshPath, shape = meshVisual.Shape,
@@ -406,6 +468,9 @@ internal static class Program
                         blend = meshVisual.Material.Blend,
                     },
                 }));
+                return;
+            case "meshCalls":
+                calls.Add("meshCalls:" + world.MeshCallsJson());
                 return;
             case "primitiveMesh":
                 string shape = StepString(step, "shape");
@@ -479,6 +544,7 @@ internal static class Program
                 world.Release(StepString(step, "id"));
                 Drain(world, calls);
                 return;
+#if MARINO_CAP_GRAPHICS_PHYSICS2D
             case "setGravity":
                 world.SetGravity2d(step.GetProperty("x").GetDouble(), step.GetProperty("y").GetDouble());
                 return;
@@ -495,6 +561,22 @@ internal static class Program
                 {
                     x = body.X, y = body.Y, vx = body.Vx, vy = body.Vy, rotation = body.Rotation,
                 }));
+                return;
+#endif
+#if MARINO_CAP_GRAPHICS_PHYSICS3D
+            case "bodyState3d":
+                string body3dId = StepString(step, "id");
+                var state3d = world.BodyState3d(body3dId);
+                calls.Add($"bodyState3d:{body3dId}:" + JsonSerializer.Serialize(new
+                {
+                    x = state3d.X, y = state3d.Y, z = state3d.Z,
+                    vx = state3d.Vx, vy = state3d.Vy, vz = state3d.Vz,
+                }));
+                return;
+            case "setVelocity3d":
+                world.SetVelocity3d(StepString(step, "id"),
+                    step.GetProperty("vx").GetDouble(), step.GetProperty("vy").GetDouble(),
+                    step.GetProperty("vz").GetDouble());
                 return;
             case "move3d":
                 string move3dId = StepString(step, "id");
@@ -515,6 +597,46 @@ internal static class Program
                     nx = hit3d.Value.Nx, ny = hit3d.Value.Ny, nz = hit3d.Value.Nz, distance = hit3d.Value.Distance,
                 })));
                 return;
+#endif
+#if MARINO_CAP_GRAPHICS_PHYSICS2D
+            case "raycast2d":
+            {
+                uint rayMask2d = uint.MaxValue;
+                if (step.TryGetProperty("mask", out JsonElement rayMaskElement) &&
+                    rayMaskElement.ValueKind == JsonValueKind.Number && rayMaskElement.TryGetDouble(out double rayMask))
+                    rayMask2d = unchecked((uint)(long)rayMask);
+                if (!step.TryGetProperty("x", out JsonElement rayX) || !rayX.TryGetDouble(out double rayOriginX))
+                    throw new InvalidOperationException("x must be a finite number.");
+                if (!step.TryGetProperty("y", out JsonElement rayY) || !rayY.TryGetDouble(out double rayOriginY))
+                    throw new InvalidOperationException("y must be a finite number.");
+                if (!step.TryGetProperty("dx", out JsonElement rayDx) || !rayDx.TryGetDouble(out double rayDirX))
+                    throw new InvalidOperationException("dx must be a finite number.");
+                if (!step.TryGetProperty("dy", out JsonElement rayDy) || !rayDy.TryGetDouble(out double rayDirY))
+                    throw new InvalidOperationException("dy must be a finite number.");
+                GraphicsWorld.RayHit2d? hit2d = world.Raycast2d(rayOriginX, rayOriginY, rayDirX, rayDirY, rayMask2d);
+                calls.Add("raycast2d:" + (hit2d == null ? "null" : JsonSerializer.Serialize(new
+                {
+                    id = hit2d.Value.Id, x = hit2d.Value.X, y = hit2d.Value.Y,
+                    nx = hit2d.Value.Nx, ny = hit2d.Value.Ny, distance = hit2d.Value.Distance,
+                })));
+                return;
+            }
+            case "overlap2d":
+            {
+                uint overlapMask2d = uint.MaxValue;
+                if (step.TryGetProperty("mask", out JsonElement overlapMaskElement) &&
+                    overlapMaskElement.ValueKind == JsonValueKind.Number && overlapMaskElement.TryGetDouble(out double overlapMask))
+                    overlapMask2d = unchecked((uint)(long)overlapMask);
+                if (!step.TryGetProperty("x", out JsonElement overlapX) || !overlapX.TryGetDouble(out double overlapAtX))
+                    throw new InvalidOperationException("x must be a finite number.");
+                if (!step.TryGetProperty("y", out JsonElement overlapY) || !overlapY.TryGetDouble(out double overlapAtY))
+                    throw new InvalidOperationException("y must be a finite number.");
+                if (!step.TryGetProperty("radius", out JsonElement overlapRadius) || !overlapRadius.TryGetDouble(out double overlapAtRadius))
+                    throw new InvalidOperationException("radius must be a finite number.");
+                List<string> overlapIds = world.Overlap2d(overlapAtX, overlapAtY, overlapAtRadius, overlapMask2d);
+                calls.Add("overlap2d:" + JsonSerializer.Serialize(overlapIds));
+                return;
+            }
             case "move2d":
                 string moveId = StepString(step, "id");
                 if (!step.TryGetProperty("dx", out JsonElement dxElement) || !dxElement.TryGetDouble(out double dx))
@@ -524,6 +646,7 @@ internal static class Program
                 GraphicsWorld.CharacterMove2d moved = world.Move2d(moveId, dx, dy);
                 calls.Add($"move2d:{moveId}:{JsNumber(moved.X)}:{JsNumber(moved.Y)}:{(moved.Grounded ? "true" : "false")}");
                 return;
+#endif
             case "frame":
                 if (!step.TryGetProperty("dt", out JsonElement dtElement) || !dtElement.TryGetDouble(out double dt))
                 {
@@ -724,6 +847,20 @@ internal static class Program
                     calls.Add("pointer:" + (consumed ? "true" : "false"));
                 Drain(world, calls);
                 return;
+            case "field":
+            {
+                object readValue = world.FieldValue(StepString(step, "id"), StepIndex(step, "field"), StepString(step, "name"));
+                calls.Add($"field:{StepString(step, "name")}:{GraphicsWorld.Canonical(readValue)}");
+                return;
+            }
+            case "componentField":
+            {
+                string fieldType = StepString(step, "type");
+                string fieldKey = StepString(step, "name");
+                string? encoded = world.ComponentField(StepString(step, "id"), fieldType, fieldKey);
+                calls.Add($"componentField:{fieldType}:{fieldKey}:{encoded ?? "missing"}");
+                return;
+            }
             default:
                 throw new InvalidOperationException($"Unknown fixture op '{op}'.");
         }
@@ -903,4 +1040,210 @@ internal static class Program
         }
         return System.Text.Encoding.UTF8.GetString(stream.ToArray());
     }
+    sealed class ReplNode
+    {
+        public string Id = "", Path = "", Owner = "host";
+        public double X, Y, Z, Rotation, RotationX, RotationY, RotationZ;
+        public bool Dirty;
+        public Dictionary<string, JsonElement> Fields = new();
+        public ReplNode Clone()
+        {
+            var copy = new ReplNode { Id = Id, Path = Path, Owner = Owner, X = X, Y = Y, Z = Z,
+                Rotation = Rotation, RotationX = RotationX, RotationY = RotationY, RotationZ = RotationZ, Dirty = Dirty };
+            foreach (var item in Fields) copy.Fields[item.Key] = item.Value;
+            return copy;
+        }
+    }
+
+    sealed class ReplPeer
+    {
+        public string Id = "";
+        public double X, Y, Z;
+        public List<string> Kinds = new();
+        public int Calls;
+        public Dictionary<string, ReplNode> Nodes = new();
+    }
+
+    sealed class ReplicationFixture
+    {
+        readonly HashSet<string> replicated = new();
+        readonly Dictionary<string, ReplNode> nodes = new();
+        readonly Dictionary<string, ReplPeer> peers = new();
+        readonly Dictionary<string, double> interest = new();
+
+        static double Number(JsonElement step, string name, double fallback = 0)
+        {
+            return step.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.Number &&
+                value.TryGetDouble(out double number) ? number : fallback;
+        }
+
+        static string FieldsText(Dictionary<string, JsonElement> fields)
+        {
+            return "{" + string.Join(",", fields.Select(item =>
+                $"{JsonSerializer.Serialize(item.Key)}:{item.Value.GetRawText()}")) + "}";
+        }
+
+        public bool Handle(string op, JsonElement step, List<string> calls)
+        {
+            switch (op)
+            {
+                case "replicate":
+                    replicated.Add(StepString(step, "path"));
+                    return true;
+                case "replPeer":
+                {
+                    var peer = new ReplPeer { Id = StepString(step, "id"), X = Number(step, "x"), Y = Number(step, "y"), Z = Number(step, "z") };
+                    peers[peer.Id] = peer;
+                    return true;
+                }
+                case "replMovePeer":
+                {
+                    string id = StepString(step, "id");
+                    if (peers.TryGetValue(id, out ReplPeer? peer))
+                    {
+                        peer.X = Number(step, "x");
+                        peer.Y = Number(step, "y");
+                        peer.Z = Number(step, "z");
+                    }
+                    return true;
+                }
+                case "replSpawn":
+                {
+                    var node = new ReplNode
+                    {
+                        Id = StepString(step, "id"),
+                        Path = StepString(step, "path"),
+                        X = Number(step, "x"),
+                        Y = Number(step, "y"),
+                        Z = Number(step, "z"),
+                        Owner = step.TryGetProperty("owner", out JsonElement owner) && owner.ValueKind == JsonValueKind.String
+                            ? owner.GetString() ?? "host" : "host"
+                    };
+                    nodes[node.Id] = node;
+                    foreach (ReplPeer peer in peers.Values)
+                    {
+                        peer.Kinds.Add("spawn");
+                        peer.Nodes[node.Id] = new ReplNode { Id = node.Id, Path = node.Path, X = node.X, Y = node.Y, Z = node.Z };
+                    }
+                    return true;
+                }
+                case "replMutate":
+                {
+                    string id = StepString(step, "id");
+                    if (!nodes.TryGetValue(id, out ReplNode? node)) return true;
+                    if (step.TryGetProperty("fields", out JsonElement fields) && fields.ValueKind == JsonValueKind.Object)
+                    {
+                        foreach (JsonProperty property in fields.EnumerateObject()) node.Fields[property.Name] = property.Value.Clone();
+                    }
+                    if (step.TryGetProperty("x", out _)) node.X = Number(step, "x");
+                    if (step.TryGetProperty("y", out _)) node.Y = Number(step, "y");
+                    if (step.TryGetProperty("z", out _)) node.Z = Number(step, "z");
+                    if (step.TryGetProperty("rotation", out _)) node.Rotation = Number(step, "rotation");
+                    if (step.TryGetProperty("rotationX", out _)) node.RotationX = Number(step, "rotationX");
+                    if (step.TryGetProperty("rotationY", out _)) node.RotationY = Number(step, "rotationY");
+                    if (step.TryGetProperty("rotationZ", out _)) node.RotationZ = Number(step, "rotationZ");
+                    node.Dirty = true;
+                    return true;
+                }
+                case "replPublish":
+                {
+                    var changed = new List<ReplNode>();
+                    foreach (ReplNode node in nodes.Values)
+                    {
+                        if (!node.Dirty) continue;
+                        changed.Add(node.Clone());
+                        node.Dirty = false;
+                    }
+                    if (changed.Count == 0) return true;
+                    foreach (ReplPeer peer in peers.Values)
+                    {
+                        var visible = changed.Where(node =>
+                        {
+                            double radius = interest.TryGetValue(node.Id, out double value) ? value : 0;
+                            if (!(radius > 0)) return true;
+                            double dx = peer.X - node.X, dy = peer.Y - node.Y, dz = peer.Z - node.Z;
+                            return Math.Sqrt(dx * dx + dy * dy + dz * dz) <= radius;
+                        }).ToList();
+                        if (visible.Count == 0) continue;
+                        peer.Kinds.Add("state");
+                        foreach (ReplNode item in visible)
+                        {
+                            if (!peer.Nodes.TryGetValue(item.Id, out ReplNode? target))
+                            {
+                                target = new ReplNode { Id = item.Id };
+                                peer.Nodes[item.Id] = target;
+                            }
+                            target.X = item.X; target.Y = item.Y; target.Z = item.Z;
+                            target.Rotation = item.Rotation; target.RotationX = item.RotationX;
+                            target.RotationY = item.RotationY; target.RotationZ = item.RotationZ;
+                            foreach (var field in item.Fields) target.Fields[field.Key] = field.Value;
+                        }
+                    }
+                    return true;
+                }
+                case "replInterest":
+                    interest[StepString(step, "id")] = Number(step, "radius");
+                    return true;
+                case "replRemote":
+                {
+                    string caller = step.TryGetProperty("caller", out JsonElement callerElement) && callerElement.ValueKind == JsonValueKind.String
+                        ? callerElement.GetString() ?? "host" : "host";
+                    string id = StepString(step, "id");
+                    string name = StepString(step, "name");
+                    bool ok = false;
+                    if (nodes.TryGetValue(id, out ReplNode? node) && (caller == "host" || caller == node.Owner))
+                    {
+                        ok = true;
+                        foreach (ReplPeer peer in peers.Values)
+                        {
+                            peer.Kinds.Add("call");
+                            if (peer.Nodes.ContainsKey(id)) peer.Calls += 1;
+                        }
+                    }
+                    calls.Add($"replRemote:{caller}:{id}:{(ok ? "true" : "false")}");
+                    return true;
+                }
+                case "replRemove":
+                {
+                    string id = StepString(step, "id");
+                    nodes.Remove(id);
+                    foreach (ReplPeer peer in peers.Values)
+                    {
+                        peer.Kinds.Add("remove");
+                        peer.Nodes.Remove(id);
+                    }
+                    return true;
+                }
+                case "replNode":
+                {
+                    string peerId = StepString(step, "peer");
+                    string id = StepString(step, "id");
+                    if (peers.TryGetValue(peerId, out ReplPeer? peer) && peer.Nodes.TryGetValue(id, out ReplNode? node))
+                    {
+                        calls.Add($"replNode:{peerId}:{id}:{{\"x\":{JsNumber(node.X)},\"y\":{JsNumber(node.Y)},\"z\":{JsNumber(node.Z)},\"fields\":{FieldsText(node.Fields)}}}");
+                    }
+                    else calls.Add($"replNode:{peerId}:{id}:null");
+                    return true;
+                }
+                case "replKinds":
+                {
+                    string peerId = StepString(step, "peer");
+                    string kinds = peers.TryGetValue(peerId, out ReplPeer? peer)
+                        ? "[" + string.Join(",", peer.Kinds.Select(kind => $"\"{kind}\"")) + "]"
+                        : "[]";
+                    calls.Add($"replKinds:{peerId}:{kinds}");
+                    return true;
+                }
+                case "replCalls":
+                {
+                    string peerId = StepString(step, "peer");
+                    int count = peers.TryGetValue(peerId, out ReplPeer? peer) ? peer.Calls : 0;
+                    calls.Add($"replCalls:{peerId}:{count}");
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
 }

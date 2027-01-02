@@ -1,0 +1,132 @@
+{
+  "expect": {},
+  "files": {
+    "ui/play.scene": {
+      "objects": [
+        {
+          "id": "flat",
+          "components": [
+            {
+              "type": "script",
+              "update": { "function": "note()" },
+              "fields": { "speed": 3 }
+            },
+            { "type": "sprite", "color": "#112233", "camera": "main", "lit": true },
+            { "type": "mesh", "mesh": "box.mesh" },
+            { "type": "camera", "clear": "none", "depth": 2, "fov": 45 },
+            { "type": "stick", "action": "move" },
+            { "type": "touchButton", "action": "jump" },
+            { "type": "animator", "default": "idle" },
+            { "type": "audio", "clip": "hit", "playOnAwake": false },
+            { "type": "listener" },
+            { "type": "body2d", "motion": "static" },
+            { "type": "box2d", "width": 4, "height": 2 },
+            { "type": "circle2d", "radius": 3 },
+            { "type": "material2d", "friction": 1 },
+            { "type": "character2d", "height": 2 },
+            { "type": "canvas", "mode": "world" },
+            { "type": "rect", "width": 40 },
+            { "type": "button", "text": "Go" },
+            { "type": "slider", "value": 1 },
+            { "type": "toggle", "checked": true },
+            { "type": "parallax", "factorX": 2 },
+            { "type": "light", "kind": "point", "color": "#abcdef" },
+            { "type": "tilemap", "tileset": "ground", "data": [1, 0] },
+            { "type": "particles", "image": "spark" },
+            { "type": "trail", "color": "#010203" },
+            {
+              "type": "line",
+              "points": [
+                { "x": 1, "y": 2, "z": 3 },
+                { "x": 4, "y": 5, "z": 6 }
+              ]
+            },
+            { "type": "timeline", "source": "cut.timeline.json", "playOnAwake": false },
+            { "type": "distance2d", "other": "flat", "max": 4 },
+            { "type": "hinge2d", "other": "flat", "anchorX": 1 },
+            { "type": "follow", "target": "flat" },
+            { "type": "text", "text": "Hi", "size": 12 },
+            { "type": "skin", "mesh": "hero.mesh" },
+            { "type": "ik2", "end": "hand" },
+            { "type": "lod", "levels": [{ "mesh": "far.mesh", "distance": 10 }] },
+            { "type": "terrain", "mesh": "ground.mesh" }
+          ]
+        },
+        {
+          "id": "solid",
+          "components": [
+            { "type": "body3d", "motion": "static" },
+            { "type": "mesh3d", "mesh": "rock.mesh" },
+            { "type": "box3d", "depth": 2 },
+            { "type": "sphere3d", "radius": 1 },
+            { "type": "capsule3d", "height": 3 },
+            { "type": "material3d", "bounce": 1 },
+            { "type": "character3d", "radius": 1 }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "ui/play.scene",
+  "steps": [
+    { "op": "field", "id": "flat", "index": 0, "name": "speed" },
+    { "op": "componentField", "id": "flat", "type": "script", "name": "order" },
+    { "op": "componentField", "id": "flat", "type": "sprite", "name": "color" },
+    { "op": "componentField", "id": "flat", "type": "sprite", "name": "camera" },
+    { "op": "componentField", "id": "flat", "type": "sprite", "name": "lit" },
+    { "op": "componentField", "id": "flat", "type": "sprite", "name": "width" },
+    { "op": "componentField", "id": "flat", "type": "mesh", "name": "mesh" },
+    { "op": "componentField", "id": "flat", "type": "mesh", "name": "shape" },
+    { "op": "componentField", "id": "flat", "type": "camera", "name": "clear" },
+    { "op": "componentField", "id": "flat", "type": "camera", "name": "depth" },
+    { "op": "componentField", "id": "flat", "type": "camera", "name": "fov" },
+    { "op": "componentField", "id": "flat", "type": "camera", "name": "rect" },
+    { "op": "componentField", "id": "flat", "type": "stick", "name": "action" },
+    { "op": "componentField", "id": "flat", "type": "touchButton", "name": "action" },
+    { "op": "componentField", "id": "flat", "type": "animator", "name": "default" },
+    { "op": "componentField", "id": "flat", "type": "audio", "name": "clip" },
+    { "op": "componentField", "id": "flat", "type": "audio", "name": "group" },
+    { "op": "componentField", "id": "flat", "type": "listener", "name": "enabled" },
+    { "op": "componentField", "id": "flat", "type": "body2d", "name": "motion" },
+    { "op": "componentField", "id": "flat", "type": "box2d", "name": "width" },
+    { "op": "componentField", "id": "flat", "type": "circle2d", "name": "radius" },
+    { "op": "componentField", "id": "flat", "type": "material2d", "name": "friction" },
+    { "op": "componentField", "id": "flat", "type": "character2d", "name": "height" },
+    { "op": "componentField", "id": "flat", "type": "canvas", "name": "mode" },
+    { "op": "componentField", "id": "flat", "type": "rect", "name": "width" },
+    { "op": "componentField", "id": "flat", "type": "button", "name": "text" },
+    { "op": "componentField", "id": "flat", "type": "slider", "name": "value" },
+    { "op": "componentField", "id": "flat", "type": "toggle", "name": "checked" },
+    { "op": "componentField", "id": "flat", "type": "parallax", "name": "factorX" },
+    { "op": "componentField", "id": "flat", "type": "light", "name": "kind" },
+    { "op": "componentField", "id": "flat", "type": "light", "name": "color" },
+    { "op": "componentField", "id": "flat", "type": "tilemap", "name": "tileset" },
+    { "op": "componentField", "id": "flat", "type": "tilemap", "name": "data" },
+    { "op": "componentField", "id": "flat", "type": "particles", "name": "image" },
+    { "op": "componentField", "id": "flat", "type": "particles", "name": "max" },
+    { "op": "componentField", "id": "flat", "type": "trail", "name": "color" },
+    { "op": "componentField", "id": "flat", "type": "line", "name": "points" },
+    { "op": "componentField", "id": "flat", "type": "timeline", "name": "source" },
+    { "op": "componentField", "id": "flat", "type": "distance2d", "name": "other" },
+    { "op": "componentField", "id": "flat", "type": "distance2d", "name": "max" },
+    { "op": "componentField", "id": "flat", "type": "hinge2d", "name": "other" },
+    { "op": "componentField", "id": "flat", "type": "hinge2d", "name": "anchorX" },
+    { "op": "componentField", "id": "flat", "type": "follow", "name": "target" },
+    { "op": "componentField", "id": "flat", "type": "text", "name": "text" },
+    { "op": "componentField", "id": "flat", "type": "text", "name": "size" },
+    { "op": "componentField", "id": "flat", "type": "skin", "name": "mesh" },
+    { "op": "componentField", "id": "flat", "type": "ik2", "name": "end" },
+    { "op": "componentField", "id": "flat", "type": "ik2", "name": "upper" },
+    { "op": "componentField", "id": "flat", "type": "lod", "name": "levels" },
+    { "op": "componentField", "id": "flat", "type": "terrain", "name": "mesh" },
+    { "op": "componentField", "id": "solid", "type": "body3d", "name": "motion" },
+    { "op": "componentField", "id": "solid", "type": "mesh3d", "name": "mesh" },
+    { "op": "componentField", "id": "solid", "type": "box3d", "name": "depth" },
+    { "op": "componentField", "id": "solid", "type": "sphere3d", "name": "radius" },
+    { "op": "componentField", "id": "solid", "type": "capsule3d", "name": "height" },
+    { "op": "componentField", "id": "solid", "type": "material3d", "name": "bounce" },
+    { "op": "componentField", "id": "solid", "type": "character3d", "name": "radius" },
+    { "op": "setField", "id": "flat", "index": 0, "name": "speed", "value": 4 },
+    { "op": "field", "id": "flat", "index": 0, "name": "speed" }
+  ]
+}

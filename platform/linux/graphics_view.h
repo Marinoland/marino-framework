@@ -1,6 +1,8 @@
 #ifndef MARINO_GRAPHICS_VIEW_H
 #define MARINO_GRAPHICS_VIEW_H
 
+#include "graphics_world.h"
+
 #include <gtk/gtk.h>
 
 typedef struct _GraphicsView GraphicsView;
@@ -71,6 +73,25 @@ void graphics_view_set_handlers(GraphicsView *view,
                                 GraphicsReportHandler report,
                                 gpointer data,
                                 GDestroyNotify destroy);
+/* Swap handlers without calling the previous destroy. The play stage saves
+ * the editor handlers and restores them on dispose. */
+void graphics_view_replace_handlers(GraphicsView *view,
+                                    GraphicsFrameHandler frame,
+                                    GraphicsPointerHandler pointer,
+                                    GraphicsReportHandler report,
+                                    gpointer data,
+                                    GDestroyNotify destroy);
+typedef struct {
+    GraphicsFrameHandler frame;
+    GraphicsPointerHandler pointer;
+    GraphicsReportHandler report;
+    gpointer data;
+    GDestroyNotify destroy;
+} GraphicsViewHandlers;
+/* Save and restore handler slots without destroying the stored data. A play
+ * stage swaps in its own handlers and puts the editor handlers back on stop. */
+void graphics_view_get_handlers(const GraphicsView *view, GraphicsViewHandlers *handlers);
+void graphics_view_restore_handlers(GraphicsView *view, const GraphicsViewHandlers *handlers);
 void graphics_view_set_animating(GraphicsView *view, gboolean animating);
 
 const char *graphics_view_sprite(GraphicsView *view, const GraphicsDesc *desc);
@@ -81,6 +102,11 @@ const char *graphics_view_set_enabled(GraphicsView *view, const char *id, gboole
 const char *graphics_view_remove(GraphicsView *view, const char *id);
 const char *graphics_view_describe(GraphicsView *view, const char *id, GraphicsNodeInfo *info);
 char *graphics_view_apply_scene(GraphicsView *view);
+GraphicsWorld *graphics_view_world(GraphicsView *view);
+void graphics_view_set_script_invoke(GraphicsView *view, GraphicsWorldInvoke invoke, gpointer data);
+/* Rebuilds the draw list from the world. Returns a static error string. */
+const char *graphics_view_sync(GraphicsView *view);
+const char *graphics_view_drain(GraphicsView *view);
 /* Writes graphics-control pixels for the view under (x, y), or the first view.
  * Leaves window coordinates when the window has no graphics view. */
 gboolean graphics_view_control_point(GtkWidget *window, double x, double y,

@@ -16,7 +16,19 @@ static char *js_number(double value)
     if (isnan(value)) return g_strdup("NaN");
     if (isinf(value)) return g_strdup(value > 0.0 ? "Infinity" : "-Infinity");
     if (value == 0.0) return g_strdup("0");
-    g_ascii_formatd(buffer, sizeof buffer, "%.15g", value);
+    {
+        int precision;
+        for (precision = 15; precision <= 17; precision++) {
+            char format[8];
+            char *end = NULL;
+            g_snprintf(format, sizeof format, "%%.%dg", precision);
+            g_ascii_formatd(buffer, sizeof buffer, format, value);
+            if (strtod(buffer, &end) == value && end != NULL && *end == '\0') {
+                return g_strdup(buffer);
+            }
+        }
+    }
+    g_ascii_formatd(buffer, sizeof buffer, "%.17g", value);
     return g_strdup(buffer);
 }
 
@@ -78,13 +90,15 @@ static char *read_files(const char *path, gpointer user_data, char **error)
 
 static void record_call(gpointer data, const char *source, const char *type,
                         const char *target_id, double time, double dt,
-                        const char *fields_json, const char *extra_json)
+                        const char *fields_json, const char *extra_json,
+                        int timer_id)
 {
     GPtrArray *calls = data;
     char *number = js_number(dt);
     GString *line = g_string_new("");
     (void) source;
     (void) time;
+    (void) timer_id;
     g_string_printf(line, "%s:%s:%s",
                     type != NULL ? type : "",
                     target_id != NULL ? target_id : "",
@@ -153,6 +167,7 @@ static char *place_loaded(GraphicsWorld *world, const GraphicsLoadedScene *loade
         }
         error = own(graphics_world_set_camera(world, &camera));
     }
+    if (error == NULL) graphics_loaded_apply_environment((GraphicsLoadedScene *) loaded, world, TRUE);
     if (error != NULL) graphics_world_discard_added(world, before);
     g_hash_table_destroy(before);
     return error;
@@ -173,6 +188,7 @@ static char *step_frame(GraphicsWorld *world, JsonObject *step, GPtrArray *calls
     if (error == NULL) error = drain_calls(world, calls);
     if (error == NULL) error = own(graphics_world_queue_phase(world, "lateUpdate"));
     if (error == NULL) error = drain_calls(world, calls);
+    if (error == NULL) error = own(graphics_world_finish_frame(world));
     if (error == NULL) error = own(graphics_world_step_timers(world, record_call, calls));
     return error;
 }
@@ -584,9 +600,11 @@ static char *step_load(GraphicsWorld *world, JsonObject *files, JsonObject *step
     if (additive) {
         error = own(graphics_world_add_scene(world, loaded.placements, &loaded.camera, path));
         if (error == NULL) error = drain_calls(world, calls);
+        if (error == NULL) graphics_loaded_apply_environment(&loaded, world, FALSE);
     } else {
         error = own(graphics_world_load_scene(world, loaded.placements, &loaded.camera, path,
                                              record_call, calls));
+        if (error == NULL) graphics_loaded_apply_environment(&loaded, world, TRUE);
     }
     graphics_loaded_scene_clear(&loaded);
     return error;
@@ -671,7 +689,7 @@ static char *step_set_trigger(GraphicsWorld *world, JsonObject *step)
     return own(graphics_world_set_trigger(world, id, index, name));
 }
 
-static char *step_pointer(GraphicsWorld *world, JsonObject *step)
+static char *step_pointer(GraphicsWorld *world, JsonObject *step, GPtrArray *calls)
 {
     const char *type = step_string(step, "type");
     double x = 0.0;
@@ -682,6 +700,67 @@ static char *step_pointer(GraphicsWorld *world, JsonObject *step)
     json_number(json_object_get_member(step, "x"), &x);
     json_number(json_object_get_member(step, "y"), &y);
     graphics_world_offer_pointer(world, type, x, y, pointer_id);
+    return drain_calls(world, calls);
+}
+
+static char *define_fonts(GraphicsWorld *world, JsonObject *fixture)
+{
+    JsonNode *node;
+    JsonObject *table;
+    GList *members;
+    GList *link;
+    char *error = NULL;
+    if (!json_object_has_member(fixture, "fonts")) return NULL;
+    node = json_object_get_member(fixture, "fonts");
+    if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) return g_strdup("fonts must be an object.");
+    table = json_node_get_object(node);
+    members = json_object_get_members(table);
+    for (link = members; error == NULL && link != NULL; link = link->next) {
+        const char *key = link->data;
+        char *text = json_text(json_object_get_member(table, key));
+        error = own(graphics_world_define_font(world, key, text));
+        g_free(text);
+    }
+    g_list_free(members);
+    return error;
+}
+
+static char *step_viewport(GraphicsWorld *world, JsonObject *step)
+{
+    double width = 0.0, height = 0.0;
+    if (!json_number(json_object_get_member(step, "width"), &width)) return g_strdup("width must be a finite number.");
+    if (!json_number(json_object_get_member(step, "height"), &height)) return g_strdup("height must be a finite number.");
+    graphics_world_set_viewport(world, width, height);
+    return NULL;
+}
+
+static char *step_safe_insets(GraphicsWorld *world, JsonObject *step)
+{
+    double left = 0.0, top = 0.0, right = 0.0, bottom = 0.0;
+    json_number(json_object_get_member(step, "left"), &left);
+    json_number(json_object_get_member(step, "top"), &top);
+    json_number(json_object_get_member(step, "right"), &right);
+    json_number(json_object_get_member(step, "bottom"), &bottom);
+    graphics_world_set_safe_insets(world, left, top, right, bottom);
+    return NULL;
+}
+
+static char *step_layout(GraphicsWorld *world, JsonObject *step, GPtrArray *calls)
+{
+    const char *id = step_id(step);
+    GraphicsLayoutRect rect;
+    if (!graphics_world_layout(world, id, &rect)) {
+        g_ptr_array_add(calls, g_strdup_printf("layout:%s:null", id));
+        return NULL;
+    }
+    {
+        char *xs = js_number(rect.x);
+        char *ys = js_number(rect.y);
+        char *ws = js_number(rect.width);
+        char *hs = js_number(rect.height);
+        g_ptr_array_add(calls, g_strdup_printf("layout:%s:%s:%s:%s:%s", id, xs, ys, ws, hs));
+        g_free(xs); g_free(ys); g_free(ws); g_free(hs);
+    }
     return NULL;
 }
 
@@ -770,6 +849,1027 @@ static char *define_file_clips(GraphicsWorld *world, JsonObject *files)
     return error;
 }
 
+static void timeline_log_callback(const char *message, gpointer data)
+{
+    GPtrArray *calls = data;
+    g_ptr_array_add(calls, g_strdup_printf("timelineLog:%s", message != NULL ? message : ""));
+}
+
+static void timeline_audio_callback(const char *path, gpointer data)
+{
+    GPtrArray *calls = data;
+    g_ptr_array_add(calls, g_strdup_printf("timelineAudio:%s", path != NULL ? path : ""));
+}
+
+static void timeline_scene_callback(const char *path, gpointer data)
+{
+    GPtrArray *calls = data;
+    g_ptr_array_add(calls, g_strdup_printf("timelineLoad:%s", path != NULL ? path : ""));
+}
+
+static char *define_file_tilesets(GraphicsWorld *world, JsonObject *files)
+{
+    GList *members = json_object_get_members(files);
+    GList *link;
+    char *error = NULL;
+    for (link = members; link != NULL; link = link->next) {
+        const char *key = link->data;
+        size_t length = strlen(key);
+        JsonNode *node;
+        char *text;
+        if (length < 13 || strcmp(key + length - 13, ".tileset.json") != 0) continue;
+        node = json_object_get_member(files, key);
+        if (node == NULL) continue;
+        text = json_text(node);
+        if (text == NULL) continue;
+        error = own(graphics_world_define_tileset(world, key, text));
+        g_free(text);
+        if (error != NULL) break;
+    }
+    g_list_free(members);
+    return error;
+}
+
+static char *fixture_tile_reader(const char *path, gpointer user_data)
+{
+    JsonObject *files = user_data;
+    JsonNode *node = files != NULL && path != NULL ? json_object_get_member(files, path) : NULL;
+    if (node == NULL) return NULL;
+    return json_text(node);
+}
+
+static char *define_file_navs(GraphicsWorld *world, JsonObject *files)
+{
+    GList *members = json_object_get_members(files);
+    GList *link;
+    char *error = NULL;
+    for (link = members; error == NULL && link != NULL; link = link->next) {
+        const char *key = link->data;
+        size_t length;
+        char *text;
+        JsonNode *node;
+        if (key == NULL) continue;
+        length = strlen(key);
+        if (length < 4 || strcmp(key + length - 4, ".nav") != 0) continue;
+        node = json_object_get_member(files, key);
+        if (node != NULL && JSON_NODE_HOLDS_VALUE(node) &&
+            json_node_get_value_type(node) == G_TYPE_STRING) {
+            text = g_strdup(json_node_get_string(node));
+        } else {
+            text = json_text(node);
+        }
+        if (text == NULL) {
+            error = g_strdup_printf("Navmesh '%s' is not valid JSON.", key);
+            break;
+        }
+        error = own(graphics_world_define_nav(world, key, text));
+        g_free(text);
+    }
+    g_list_free(members);
+    return error;
+}
+
+static char *define_file_mesh_meta(GraphicsWorld *world, JsonObject *files)
+{
+    GList *members = json_object_get_members(files);
+    GList *link;
+    char *error = NULL;
+    for (link = members; link != NULL && error == NULL; link = link->next) {
+        const char *key = link->data;
+        size_t length;
+        JsonNode *node;
+        char *text;
+        char *mesh_path;
+        JsonObject *root;
+        JsonParser *parser;
+        gboolean has_skin = FALSE;
+        if (key == NULL) continue;
+        length = strlen(key);
+        if (length < 6 || strcmp(key + length - 5, ".json") != 0) continue;
+        if ((length >= 14 && strcmp(key + length - 14, ".timeline.json") == 0) ||
+            (length >= 14 && strcmp(key + length - 14, ".material.json") == 0) ||
+            (length >= 13 && strcmp(key + length - 13, ".tileset.json") == 0) ||
+            (length >= 10 && strcmp(key + length - 10, ".clip.json") == 0)) continue;
+        node = json_object_get_member(files, key);
+        if (node == NULL) continue;
+        text = json_text(node);
+        if (text == NULL) continue;
+        parser = json_parser_new();
+        if (json_parser_load_from_data(parser, text, -1, NULL)) {
+            JsonNode *top = json_parser_get_root(parser);
+            root = top != NULL && JSON_NODE_HOLDS_OBJECT(top) ? json_node_get_object(top) : NULL;
+            has_skin = root != NULL && json_object_has_member(root, "skin") &&
+                JSON_NODE_HOLDS_OBJECT(json_object_get_member(root, "skin"));
+        }
+        g_object_unref(parser);
+        if (has_skin) {
+            mesh_path = g_strndup(key, length - 5);
+            {
+                char *mesh_key = g_strconcat(mesh_path, ".mesh", NULL);
+                error = own(graphics_world_define_mesh_meta(world, mesh_key, text));
+                g_free(mesh_key);
+            }
+            g_free(mesh_path);
+        }
+        g_free(text);
+    }
+    g_list_free(members);
+    return error;
+}
+
+static char *define_file_materials(GraphicsWorld *world, JsonObject *files)
+{
+    GList *members = json_object_get_members(files);
+    GList *link;
+    char *error = NULL;
+    for (link = members; link != NULL && error == NULL; link = link->next) {
+        const char *key = link->data;
+        size_t length;
+        JsonNode *node;
+        char *text;
+        if (key == NULL) continue;
+        length = strlen(key);
+        if (length < 14 || strcmp(key + length - 14, ".material.json") != 0) continue;
+        node = json_object_get_member(files, key);
+        if (node == NULL) continue;
+        text = json_text(node);
+        if (text == NULL) continue;
+        error = own(graphics_world_define_material(world, key, text));
+        g_free(text);
+    }
+    g_list_free(members);
+    return error;
+}
+
+static char *define_file_timelines(GraphicsWorld *world, JsonObject *files)
+{
+    GList *members = json_object_get_members(files);
+    GList *link;
+    char *error = NULL;
+    for (link = members; error == NULL && link != NULL; link = link->next) {
+        const char *key = link->data;
+        size_t length;
+        char *text;
+        char *read_error = NULL;
+        JsonNode *node;
+        if (key == NULL) continue;
+        length = strlen(key);
+        if (length < 14 || strcmp(key + length - 14, ".timeline.json") != 0) continue;
+        node = json_object_get_member(files, key);
+        if (node != NULL && JSON_NODE_HOLDS_VALUE(node) &&
+            json_node_get_value_type(node) == G_TYPE_STRING) {
+            text = g_strdup(json_node_get_string(node));
+        } else {
+            text = json_text(node);
+        }
+        if (text == NULL) {
+            error = g_strdup_printf("Timeline '%s' is not valid JSON.", key);
+            break;
+        }
+        error = own(graphics_world_define_timeline(world, key, text));
+        g_free(text);
+        (void) read_error;
+    }
+    g_list_free(members);
+    return error;
+}
+
+static char *step_field(GraphicsWorld *world, JsonObject *step, GPtrArray *calls)
+{
+    JsonNode *index_node = json_object_get_member(step, "index");
+    const char *name = step_string(step, "name");
+    GraphicsField *field = NULL;
+    char *encoded;
+    char *error;
+    int index = 0;
+    if (name == NULL) name = "";
+    if (!json_index(index_node, &index)) return g_strdup("field requires a component index.");
+    error = own(graphics_world_field(world, step_id(step), index, name, &field));
+    if (error != NULL) return error;
+    encoded = graphics_field_canonical(field);
+    g_ptr_array_add(calls, g_strdup_printf("field:%s:%s", name, encoded != NULL ? encoded : "null"));
+    g_free(encoded);
+    graphics_field_free(field);
+    return NULL;
+}
+
+static char *step_component_field(GraphicsWorld *world, JsonObject *step, GPtrArray *calls)
+{
+    const char *type = step_string(step, "type");
+    const char *name = step_string(step, "name");
+    if (type == NULL) type = "";
+    if (name == NULL) name = "";
+    char *encoded = NULL;
+    char *error = own(graphics_world_component_field(world, step_id(step), type, name, &encoded));
+    if (error != NULL) {
+        g_free(encoded);
+        return error;
+    }
+    g_ptr_array_add(calls, g_strdup_printf("componentField:%s:%s:%s",
+                                           type, name, encoded != NULL ? encoded : "missing"));
+    g_free(encoded);
+    return NULL;
+}
+
+static char *step_set_gravity(GraphicsWorld *world, JsonObject *step)
+{
+    double x = 0.0, y = 0.0;
+    if (!json_number(json_object_get_member(step, "x"), &x)) return g_strdup("gravity.x must be a finite number.");
+    if (!json_number(json_object_get_member(step, "y"), &y)) return g_strdup("gravity.y must be a finite number.");
+    return own(graphics_world_set_gravity(world, x, y));
+}
+
+static char *step_set_velocity(GraphicsWorld *world, JsonObject *step)
+{
+    double vx = 0.0, vy = 0.0;
+    if (!json_number(json_object_get_member(step, "vx"), &vx)) return g_strdup("vx must be a finite number.");
+    if (!json_number(json_object_get_member(step, "vy"), &vy)) return g_strdup("vy must be a finite number.");
+    return own(graphics_world_set_velocity(world, step_id(step), vx, vy));
+}
+
+static char *step_set_physics_matrix(GraphicsWorld *world, JsonObject *step)
+{
+    JsonNode *node = json_object_get_member(step, "matrix");
+    JsonArray *array;
+    const char *rows[32];
+    guint i;
+    if (node == NULL || !JSON_NODE_HOLDS_ARRAY(node)) {
+        return g_strdup("physics matrix must be 32 strings.");
+    }
+    array = json_node_get_array(node);
+    if (json_array_get_length(array) != 32) {
+        return g_strdup("physics matrix must be 32 strings.");
+    }
+    for (i = 0; i < 32; i++) {
+        JsonNode *item = json_array_get_element(array, i);
+        if (item == NULL || !JSON_NODE_HOLDS_VALUE(item) ||
+            json_node_get_value_type(item) != G_TYPE_STRING) {
+            return g_strdup("physics matrix must be 32 strings.");
+        }
+        rows[i] = json_node_get_string(item);
+    }
+    return own(graphics_world_set_physics_matrix(world, rows));
+}
+
+static char *step_body_state(GraphicsWorld *world, JsonObject *step, GPtrArray *calls)
+{
+    const char *id = step_id(step);
+    GraphicsBodyState2d state;
+    JsonObject *object;
+    JsonNode *node;
+    char *encoded;
+    char *error;
+    memset(&state, 0, sizeof state);
+    error = own(graphics_world_body_state(world, id, &state));
+    if (error != NULL) return error;
+    object = json_object_new();
+    json_object_set_double_member(object, "x", state.x);
+    json_object_set_double_member(object, "y", state.y);
+    json_object_set_double_member(object, "vx", state.vx);
+    json_object_set_double_member(object, "vy", state.vy);
+    json_object_set_double_member(object, "rotation", state.rotation);
+    node = json_node_new(JSON_NODE_OBJECT);
+    json_node_set_object(node, object);
+    json_object_unref(object);
+    encoded = json_text(node);
+    json_node_unref(node);
+    g_ptr_array_add(calls, g_strdup_printf("bodyState:%s:%s", id, encoded));
+    g_free(encoded);
+    return NULL;
+}
+
+static char *step_move2d(GraphicsWorld *world, JsonObject *step, GPtrArray *calls)
+{
+    const char *id = step_id(step);
+    double dx = 0.0, dy = 0.0;
+    GraphicsMoveResult2d moved;
+    char *xs, *ys;
+    char *error;
+    if (!json_number(json_object_get_member(step, "dx"), &dx)) return g_strdup("dx must be a finite number.");
+    if (!json_number(json_object_get_member(step, "dy"), &dy)) return g_strdup("dy must be a finite number.");
+    memset(&moved, 0, sizeof moved);
+    error = own(graphics_world_move2d(world, id, dx, dy, &moved));
+    if (error != NULL) return error;
+    xs = js_number(moved.x);
+    ys = js_number(moved.y);
+    g_ptr_array_add(calls, g_strdup_printf("move2d:%s:%s:%s:%s", id, xs, ys,
+                                           moved.grounded ? "true" : "false"));
+    g_free(xs);
+    g_free(ys);
+    return NULL;
+}
+
+static char *step_raycast2d(GraphicsWorld *world, JsonObject *step, GPtrArray *calls)
+{
+    double x = 0.0, y = 0.0, dx = 0.0, dy = 0.0, mask_num = 0.0;
+    guint32 mask = 0xffffffffu;
+    gboolean has_hit = FALSE;
+    GraphicsRaycastHit2d hit;
+    char *error;
+    if (!json_number(json_object_get_member(step, "x"), &x)) return g_strdup("x must be a finite number.");
+    if (!json_number(json_object_get_member(step, "y"), &y)) return g_strdup("y must be a finite number.");
+    if (!json_number(json_object_get_member(step, "dx"), &dx)) return g_strdup("dx must be a finite number.");
+    if (!json_number(json_object_get_member(step, "dy"), &dy)) return g_strdup("dy must be a finite number.");
+    if (json_object_has_member(step, "mask") &&
+        json_number(json_object_get_member(step, "mask"), &mask_num)) {
+        mask = (guint32) ((guint64) mask_num & 0xffffffffu);
+    }
+    memset(&hit, 0, sizeof hit);
+    error = own(graphics_world_raycast2d(world, x, y, dx, dy, mask, &has_hit, &hit));
+    if (error != NULL) {
+        g_free(hit.id);
+        return error;
+    }
+    if (!has_hit) {
+        g_free(hit.id);
+        g_ptr_array_add(calls, g_strdup("raycast2d:null"));
+        return NULL;
+    }
+    {
+        JsonObject *object = json_object_new();
+        JsonNode *node;
+        char *encoded;
+        json_object_set_string_member(object, "id", hit.id != NULL ? hit.id : "");
+        json_object_set_double_member(object, "x", hit.x);
+        json_object_set_double_member(object, "y", hit.y);
+        json_object_set_double_member(object, "nx", hit.nx);
+        json_object_set_double_member(object, "ny", hit.ny);
+        json_object_set_double_member(object, "distance", hit.distance);
+        node = json_node_new(JSON_NODE_OBJECT);
+        json_node_set_object(node, object);
+        json_object_unref(object);
+        encoded = json_text(node);
+        json_node_unref(node);
+        g_ptr_array_add(calls, g_strdup_printf("raycast2d:%s", encoded));
+        g_free(encoded);
+        g_free(hit.id);
+    }
+    return NULL;
+}
+
+static char *step_overlap2d(GraphicsWorld *world, JsonObject *step, GPtrArray *calls)
+{
+    double x = 0.0, y = 0.0, radius = 0.0, mask_num = 0.0;
+    guint32 mask = 0xffffffffu;
+    GPtrArray *ids = NULL;
+    JsonArray *array;
+    JsonNode *node;
+    char *encoded;
+    char *error;
+    guint i;
+    if (!json_number(json_object_get_member(step, "x"), &x)) return g_strdup("x must be a finite number.");
+    if (!json_number(json_object_get_member(step, "y"), &y)) return g_strdup("y must be a finite number.");
+    if (!json_number(json_object_get_member(step, "radius"), &radius)) return g_strdup("radius must be a finite number.");
+    if (json_object_has_member(step, "mask") &&
+        json_number(json_object_get_member(step, "mask"), &mask_num)) {
+        mask = (guint32) ((guint64) mask_num & 0xffffffffu);
+    }
+    error = own(graphics_world_overlap2d(world, x, y, radius, mask, &ids));
+    if (error != NULL) {
+        if (ids != NULL) g_ptr_array_free(ids, TRUE);
+        return error;
+    }
+    array = json_array_new();
+    for (i = 0; ids != NULL && i < ids->len; i++) {
+        json_array_add_string_element(array, g_ptr_array_index(ids, i));
+    }
+    if (ids != NULL) g_ptr_array_free(ids, TRUE);
+    node = json_node_new(JSON_NODE_ARRAY);
+    json_node_set_array(node, array);
+    json_array_unref(array);
+    encoded = json_text(node);
+    json_node_unref(node);
+    g_ptr_array_add(calls, g_strdup_printf("overlap2d:%s", encoded));
+    g_free(encoded);
+    return NULL;
+}
+
+static char *define_audio_clips(GraphicsWorld *world, JsonObject *fixture)
+{
+    JsonNode *node;
+    JsonObject *table;
+    GList *members;
+    GList *link;
+    char *error = NULL;
+    if (!json_object_has_member(fixture, "audioClips")) return NULL;
+    node = json_object_get_member(fixture, "audioClips");
+    if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) return g_strdup("audioClips must be an object.");
+    table = json_node_get_object(node);
+    members = json_object_get_members(table);
+    for (link = members; error == NULL && link != NULL; link = link->next) {
+        const char *key = link->data;
+        JsonObject *definition = json_node_get_object(json_object_get_member(table, key));
+        JsonArray *sample_nodes;
+        float *samples;
+        int count, index;
+        double rate = 44100.0, channels = 1.0;
+        if (definition == NULL) { error = g_strdup("an audio clip must be an object."); break; }
+        sample_nodes = json_object_has_member(definition, "samples")
+            ? json_node_get_array(json_object_get_member(definition, "samples")) : NULL;
+        count = sample_nodes != NULL ? (int) json_array_get_length(sample_nodes) : 0;
+        samples = g_new0(float, count > 0 ? count : 1);
+        for (index = 0; index < count; index++) {
+            double value = 0.0;
+            if (!json_number(json_array_get_element(sample_nodes, index), &value)) value = 0.0;
+            samples[index] = (float) value;
+        }
+        json_number(json_object_get_member(definition, "rate"), &rate);
+        if (!json_object_has_member(definition, "rate")) rate = 44100.0;
+        if (json_object_has_member(definition, "channels")) {
+            json_number(json_object_get_member(definition, "channels"), &channels);
+        }
+        if (channels != 1.0 && channels != 2.0) channels = 1.0;
+        error = own(graphics_world_define_audio(world, key, samples, count / (int) channels,
+                                                (int) channels, (int) rate));
+        g_free(samples);
+    }
+    g_list_free(members);
+    return error;
+}
+
+static char *step_capture(GraphicsWorld *world, GPtrArray *calls)
+{
+    GPtrArray *ids = graphics_world_live_order(world);
+    JsonArray *nodes = json_array_new();
+    char *encoded;
+    guint index;
+    JsonObject *root = json_object_new();
+    for (index = 0; ids != NULL && index < ids->len; index++) {
+        const char *id = g_ptr_array_index(ids, index);
+        GraphicsNodeDetail *detail = NULL;
+        JsonObject *item = json_object_new();
+        JsonArray *parts = json_array_new();
+        guint part_index;
+        if (graphics_world_node(world, id, &detail) != NULL || detail == NULL) continue;
+        json_object_set_string_member(item, "id", detail->id);
+        json_object_set_string_member(item, "scene", detail->scene != NULL ? detail->scene : "");
+        json_object_set_double_member(item, "x", detail->local.x);
+        json_object_set_double_member(item, "y", detail->local.y);
+        json_object_set_double_member(item, "z", detail->local.z);
+        json_object_set_double_member(item, "rotation", detail->local.rotation);
+        json_object_set_double_member(item, "rotationX", detail->local.rotation_x);
+        json_object_set_double_member(item, "rotationY", detail->local.rotation_y);
+        json_object_set_double_member(item, "rotationZ", detail->local.rotation_z);
+        for (part_index = 0; detail->parts != NULL && part_index < detail->parts->len; part_index++) {
+            GraphicsPart *part = g_ptr_array_index(detail->parts, part_index);
+            JsonObject *entry = json_object_new();
+            JsonObject *fields = json_object_new();
+            GList *members;
+            GList *link;
+            json_object_set_int_member(entry, "index", (gint64) part_index);
+            members = part->record != NULL ? json_object_get_members(part->record) : NULL;
+            for (link = members; link != NULL; link = link->next) {
+                const char *name = link->data;
+                if (g_str_equal(name, "type")) continue;
+                json_object_set_member(fields, name,
+                    json_node_copy(json_object_get_member(part->record, name)));
+            }
+            g_list_free(members);
+            json_object_set_object_member(entry, "fields", fields);
+            json_array_add_object_element(parts, entry);
+        }
+        json_object_set_array_member(item, "components", parts);
+        json_array_add_object_element(nodes, item);
+        graphics_node_detail_free(detail);
+    }
+    g_ptr_array_free(ids, TRUE);
+    json_object_set_array_member(root, "nodes", nodes);
+    {
+        JsonNode *node = json_node_new(JSON_NODE_OBJECT);
+        json_node_set_object(node, root);
+        encoded = json_text(node);
+        json_node_unref(node);
+    }
+    json_object_unref(root);
+    g_ptr_array_add(calls, g_strdup_printf("capture:%s", encoded));
+    g_free(encoded);
+    return NULL;
+}
+
+static char *step_audio(GraphicsWorld *world, JsonObject *step)
+{
+    const char *id = step_id(step);
+    const char *action = step_string(step, "action");
+    return own(graphics_world_audio(world, id, action != NULL ? action : ""));
+}
+
+static char *step_mix(GraphicsWorld *world, JsonObject *step)
+{
+    const char *group = step_string(step, "group");
+    double volume = 0.0;
+    if (!json_number(json_object_get_member(step, "volume"), &volume)) {
+        return g_strdup("volume must be a finite number.");
+    }
+    return own(graphics_world_mix(world, group != NULL ? group : "", volume));
+}
+
+static char *step_legacy_play(GraphicsWorld *world, JsonObject *step)
+{
+    const char *clip = step_string(step, "clip");
+    return own(graphics_world_play_legacy(world, clip != NULL ? clip : ""));
+}
+
+static char *step_decode_wav(GraphicsWorld *world, JsonObject *step)
+{
+    const char *clip = step_string(step, "clip");
+    const char *data = step_string(step, "data");
+    gsize length = 0;
+    guint8 *bytes;
+    char *error;
+    if (clip == NULL) clip = "";
+    if (data == NULL) data = "";
+    bytes = g_base64_decode(data, &length);
+    error = own(graphics_world_decode_audio_wav(world, clip, bytes, length));
+    g_free(bytes);
+    return error;
+}
+
+static char *step_render_audio(GraphicsWorld *world, JsonObject *step, GPtrArray *calls)
+{
+    int frames = 0;
+    gint16 *output;
+    JsonArray *values;
+    JsonNode *node;
+    char *encoded;
+    int index;
+    if (!json_integer(json_object_get_member(step, "frames"), &frames) || frames < 1) {
+        return g_strdup("frames must be an integer.");
+    }
+    output = graphics_world_render_audio(world, frames, NULL);
+    values = json_array_new();
+    for (index = 0; index < frames * 2; index++) {
+        json_array_add_int_element(values, output != NULL ? output[index] : 0);
+    }
+    g_free(output);
+    node = json_node_new(JSON_NODE_ARRAY);
+    json_node_set_array(node, values);
+    json_array_unref(values);
+    encoded = json_text(node);
+    json_node_unref(node);
+    g_ptr_array_add(calls, g_strdup_printf("renderAudio:%s", encoded));
+    g_free(encoded);
+    return NULL;
+}
+
+static void fixture_json_string(GString *out, const char *text)
+{
+    const unsigned char *cursor = (const unsigned char *) (text != NULL ? text : "");
+    g_string_append_c(out, '"');
+    while (*cursor != '\0') {
+        if (*cursor == '"' || *cursor == '\\') {
+            g_string_append_c(out, '\\');
+            g_string_append_c(out, (char) *cursor);
+        } else if (*cursor < 0x20) {
+            g_string_append_printf(out, "\\u%04x", *cursor);
+        } else {
+            g_string_append_c(out, (char) *cursor);
+        }
+        cursor++;
+    }
+    g_string_append_c(out, '"');
+}
+
+static char *fixture_mesh_draw(GraphicsWorld *world, const char *id, GPtrArray *calls)
+{
+    GPtrArray *visuals = graphics_world_visuals(world);
+    GraphicsVisual *visual = NULL;
+    guint index;
+    GString *out;
+    for (index = 0; index < visuals->len; index++) {
+        GraphicsVisual *candidate = g_ptr_array_index(visuals, index);
+        if (candidate->id != NULL && g_str_equal(candidate->id, id)) { visual = candidate; break; }
+    }
+    if (visual == NULL) {
+        g_ptr_array_free(visuals, TRUE);
+        return g_strdup_printf("Graphics object '%s' has no sprite or mesh.", id);
+    }
+    out = g_string_new("meshDraw:{\"mesh\":");
+    fixture_json_string(out, visual->mesh != NULL && visual->mesh_path != NULL ? visual->mesh_path : "");
+    g_string_append(out, ",\"shape\":");
+    fixture_json_string(out, visual->shape != NULL ? visual->shape : "box");
+    g_string_append(out, ",\"vertices\":");
+    {
+        const float *render_vertices = visual->skinned && visual->skin_vertices != NULL
+            ? (const float *) visual->skin_vertices->data
+            : (visual->mesh != NULL ? visual->mesh->render_vertices : NULL);
+        guint render_count = visual->mesh != NULL
+            ? visual->mesh->render_vertex_count * 6u : 0u;
+        if (render_vertices != NULL) {
+            guint vertex;
+            g_string_append_c(out, '[');
+            for (vertex = 0; vertex < render_count; vertex++) {
+                char *number = js_number((double) render_vertices[vertex]);
+                if (vertex > 0) g_string_append_c(out, ',');
+                g_string_append(out, number);
+                g_free(number);
+            }
+            g_string_append_c(out, ']');
+        } else out = g_string_append(out, "null");
+    }
+    g_string_append(out, ",\"uvs\":");
+    if (visual->mesh != NULL && visual->mesh->render_uvs != NULL) {
+        guint vertex;
+        g_string_append_c(out, '[');
+        for (vertex = 0; vertex < visual->mesh->render_vertex_count * 2u; vertex++) {
+            char *number = js_number((double) visual->mesh->render_uvs[vertex]);
+            if (vertex > 0) g_string_append_c(out, ',');
+            g_string_append(out, number);
+            g_free(number);
+        }
+        g_string_append_c(out, ']');
+    } else out = g_string_append(out, "null");
+    g_string_append(out, ",\"materialPath\":");
+    fixture_json_string(out, visual->material_path != NULL ? visual->material_path : "");
+    g_string_append(out, ",\"material\":");
+    if (visual->material == NULL) out = g_string_append(out, "null");
+    else {
+        char *cutoff = js_number(visual->material->cutoff);
+        g_string_append(out, "{\"shader\":");
+        fixture_json_string(out, visual->material->shader);
+        g_string_append(out, ",\"color\":");
+        fixture_json_string(out, visual->material->color);
+        g_string_append(out, ",\"albedo\":");
+        fixture_json_string(out, visual->material->albedo);
+        g_string_append(out, ",\"cutoff\":");
+        g_string_append(out, cutoff);
+        g_string_append(out, ",\"blend\":");
+        fixture_json_string(out, visual->material->blend);
+        g_string_append_c(out, '}');
+        g_free(cutoff);
+    }
+    g_string_append_c(out, '}');
+    g_ptr_array_add(calls, g_string_free(out, FALSE));
+    g_ptr_array_free(visuals, TRUE);
+    return NULL;
+}
+
+
+#define REPL_NODES 32
+#define REPL_PEERS 8
+#define REPL_FIELDS 16
+#define REPL_KINDS 128
+
+typedef struct {
+    char key[64];
+    char *value;
+} ReplField;
+
+typedef struct {
+    char id[64];
+    char path[128];
+    char owner[64];
+    double x, y, z, rotation, rotation_x, rotation_y, rotation_z;
+    gboolean dirty;
+    ReplField fields[REPL_FIELDS];
+    int field_count;
+} ReplNode;
+
+typedef struct {
+    char id[64];
+    double x, y, z;
+    ReplNode nodes[REPL_NODES];
+    int node_count;
+    const char *kinds[REPL_KINDS];
+    int kind_count;
+    int calls;
+} ReplPeer;
+
+typedef struct {
+    char id[64];
+    double radius;
+} ReplInterest;
+
+static ReplNode repl_nodes[REPL_NODES];
+static int repl_node_count;
+static ReplPeer repl_peers[REPL_PEERS];
+static int repl_peer_count;
+static ReplInterest repl_interest[REPL_NODES];
+static int repl_interest_count;
+
+static void repl_reset(void)
+{
+    repl_node_count = 0;
+    repl_peer_count = 0;
+    repl_interest_count = 0;
+}
+
+static double repl_number(JsonObject *step, const char *name, double fallback)
+{
+    double value = 0.0;
+    if (json_number(json_object_get_member(step, name), &value)) return value;
+    return fallback;
+}
+
+static ReplNode *repl_find_node(ReplNode *nodes, int *count, const char *id)
+{
+    int index;
+    for (index = 0; index < *count; index++) {
+        if (g_str_equal(nodes[index].id, id)) return &nodes[index];
+    }
+    return NULL;
+}
+
+static ReplPeer *repl_find_peer(const char *id)
+{
+    int index;
+    for (index = 0; index < repl_peer_count; index++) {
+        if (g_str_equal(repl_peers[index].id, id)) return &repl_peers[index];
+    }
+    return NULL;
+}
+
+static void repl_copy_node(ReplNode *target, const ReplNode *source)
+{
+    int index;
+    *target = *source;
+    target->field_count = source->field_count;
+    for (index = 0; index < source->field_count; index++) {
+        g_strlcpy(target->fields[index].key, source->fields[index].key, sizeof target->fields[index].key);
+        target->fields[index].value = g_strdup(source->fields[index].value);
+    }
+}
+
+static void repl_set_field(ReplNode *node, const char *key, const char *raw)
+{
+    int index;
+    for (index = 0; index < node->field_count; index++) {
+        if (g_str_equal(node->fields[index].key, key)) {
+            g_free(node->fields[index].value);
+            node->fields[index].value = g_strdup(raw);
+            return;
+        }
+    }
+    if (node->field_count >= REPL_FIELDS) return;
+    g_strlcpy(node->fields[node->field_count].key, key, sizeof node->fields[node->field_count].key);
+    node->fields[node->field_count].value = g_strdup(raw);
+    node->field_count += 1;
+}
+
+static void repl_merge_fields(ReplNode *node, JsonObject *fields)
+{
+    GList *members;
+    GList *link;
+    if (fields == NULL) return;
+    members = json_object_get_members(fields);
+    for (link = members; link != NULL; link = link->next) {
+        const char *name = link->data;
+        JsonNode *value = json_object_get_member(fields, name);
+        if (value != NULL) {
+            char *raw = json_text(value);
+            repl_set_field(node, name, raw);
+            g_free(raw);
+        }
+    }
+    g_list_free(members);
+}
+
+static void repl_append_kind(ReplPeer *peer, const char *kind)
+{
+    if (peer->kind_count < REPL_KINDS) peer->kinds[peer->kind_count++] = kind;
+}
+
+static void repl_peer_spawn(ReplPeer *peer, const ReplNode *node)
+{
+    ReplNode *target;
+    if (repl_find_node(peer->nodes, &peer->node_count, node->id) != NULL) return;
+    if (peer->node_count >= REPL_NODES) return;
+    target = &peer->nodes[peer->node_count++];
+    memset(target, 0, sizeof *target);
+    g_strlcpy(target->id, node->id, sizeof target->id);
+    g_strlcpy(target->path, node->path, sizeof target->path);
+    target->x = node->x;
+    target->y = node->y;
+    target->z = node->z;
+}
+
+static void repl_peer_remove(ReplPeer *peer, const char *id)
+{
+    int index;
+    for (index = 0; index < peer->node_count; index++) {
+        if (!g_str_equal(peer->nodes[index].id, id)) continue;
+        peer->nodes[index] = peer->nodes[peer->node_count - 1];
+        peer->node_count -= 1;
+        return;
+    }
+}
+
+static char *repl_step(JsonObject *step, const char *op, GPtrArray *calls, gboolean *handled)
+{
+    JsonNode *fields_node;
+    *handled = TRUE;
+    if (g_str_equal(op, "replicate")) {
+        return NULL;
+    }
+    if (g_str_equal(op, "replPeer")) {
+        ReplPeer *peer;
+        if (repl_peer_count >= REPL_PEERS) return NULL;
+        peer = &repl_peers[repl_peer_count++];
+        memset(peer, 0, sizeof *peer);
+        g_strlcpy(peer->id, step_string(step, "id") != NULL ? step_string(step, "id") : "", sizeof peer->id);
+        peer->x = repl_number(step, "x", 0.0);
+        peer->y = repl_number(step, "y", 0.0);
+        peer->z = repl_number(step, "z", 0.0);
+        return NULL;
+    }
+    if (g_str_equal(op, "replMovePeer")) {
+        ReplPeer *peer = repl_find_peer(step_string(step, "id") != NULL ? step_string(step, "id") : "");
+        if (peer != NULL) {
+            peer->x = repl_number(step, "x", 0.0);
+            peer->y = repl_number(step, "y", 0.0);
+            peer->z = repl_number(step, "z", 0.0);
+        }
+        return NULL;
+    }
+    if (g_str_equal(op, "replSpawn")) {
+        ReplNode *node;
+        int index;
+        if (repl_node_count >= REPL_NODES) return NULL;
+        node = &repl_nodes[repl_node_count++];
+        memset(node, 0, sizeof *node);
+        g_strlcpy(node->id, step_string(step, "id") != NULL ? step_string(step, "id") : "", sizeof node->id);
+        g_strlcpy(node->path, step_string(step, "path") != NULL ? step_string(step, "path") : "", sizeof node->path);
+        g_strlcpy(node->owner, step_string(step, "owner") != NULL ? step_string(step, "owner") : "host", sizeof node->owner);
+        node->x = repl_number(step, "x", 0.0);
+        node->y = repl_number(step, "y", 0.0);
+        node->z = repl_number(step, "z", 0.0);
+        for (index = 0; index < repl_peer_count; index++) {
+            repl_append_kind(&repl_peers[index], "spawn");
+            repl_peer_spawn(&repl_peers[index], node);
+        }
+        return NULL;
+    }
+    if (g_str_equal(op, "replMutate")) {
+        ReplNode *node = repl_find_node(repl_nodes, &repl_node_count,
+            step_string(step, "id") != NULL ? step_string(step, "id") : "");
+        if (node == NULL) return NULL;
+        fields_node = json_object_get_member(step, "fields");
+        if (fields_node != NULL && JSON_NODE_HOLDS_OBJECT(fields_node)) {
+            repl_merge_fields(node, json_node_get_object(fields_node));
+        }
+        if (json_object_has_member(step, "x")) node->x = repl_number(step, "x", node->x);
+        if (json_object_has_member(step, "y")) node->y = repl_number(step, "y", node->y);
+        if (json_object_has_member(step, "z")) node->z = repl_number(step, "z", node->z);
+        if (json_object_has_member(step, "rotation")) node->rotation = repl_number(step, "rotation", node->rotation);
+        if (json_object_has_member(step, "rotationX")) node->rotation_x = repl_number(step, "rotationX", node->rotation_x);
+        if (json_object_has_member(step, "rotationY")) node->rotation_y = repl_number(step, "rotationY", node->rotation_y);
+        if (json_object_has_member(step, "rotationZ")) node->rotation_z = repl_number(step, "rotationZ", node->rotation_z);
+        node->dirty = TRUE;
+        return NULL;
+    }
+    if (g_str_equal(op, "replPublish")) {
+        ReplNode changed[REPL_NODES];
+        int changed_count = 0;
+        int index;
+        for (index = 0; index < repl_node_count; index++) {
+            if (!repl_nodes[index].dirty) continue;
+            repl_copy_node(&changed[changed_count++], &repl_nodes[index]);
+            repl_nodes[index].dirty = FALSE;
+        }
+        if (changed_count == 0) return NULL;
+        for (index = 0; index < repl_peer_count; index++) {
+            ReplPeer *peer = &repl_peers[index];
+            ReplNode visible[REPL_NODES];
+            int visible_count = 0;
+            int item;
+            for (item = 0; item < changed_count; item++) {
+                ReplNode *node = &changed[item];
+                double radius = 0.0;
+                int interest_index;
+                gboolean inside = TRUE;
+                for (interest_index = 0; interest_index < repl_interest_count; interest_index++) {
+                    if (g_str_equal(repl_interest[interest_index].id, node->id)) {
+                        radius = repl_interest[interest_index].radius;
+                        break;
+                    }
+                }
+                if (radius > 0.0) {
+                    double dx = peer->x - node->x;
+                    double dy = peer->y - node->y;
+                    double dz = peer->z - node->z;
+                    inside = sqrt(dx * dx + dy * dy + dz * dz) <= radius;
+                }
+                if (inside) repl_copy_node(&visible[visible_count++], node);
+            }
+            if (visible_count == 0) continue;
+            repl_append_kind(peer, "state");
+            for (item = 0; item < visible_count; item++) {
+                ReplNode *node = &visible[item];
+                ReplNode *target = repl_find_node(peer->nodes, &peer->node_count, node->id);
+                if (target == NULL) {
+                    if (peer->node_count >= REPL_NODES) continue;
+                    target = &peer->nodes[peer->node_count++];
+                    memset(target, 0, sizeof *target);
+                    g_strlcpy(target->id, node->id, sizeof target->id);
+                }
+                target->x = node->x;
+                target->y = node->y;
+                target->z = node->z;
+                target->rotation = node->rotation;
+                target->rotation_x = node->rotation_x;
+                target->rotation_y = node->rotation_y;
+                target->rotation_z = node->rotation_z;
+                {
+                    int field_index;
+                    for (field_index = 0; field_index < node->field_count; field_index++) {
+                        repl_set_field(target, node->fields[field_index].key, node->fields[field_index].value);
+                    }
+                }
+            }
+        }
+        return NULL;
+    }
+    if (g_str_equal(op, "replInterest")) {
+        const char *id = step_string(step, "id") != NULL ? step_string(step, "id") : "";
+        if (repl_interest_count < REPL_NODES) {
+            ReplInterest *entry = &repl_interest[repl_interest_count++];
+            g_strlcpy(entry->id, id, sizeof entry->id);
+            entry->radius = repl_number(step, "radius", 0.0);
+        }
+        return NULL;
+    }
+    if (g_str_equal(op, "replRemote")) {
+        const char *caller = step_string(step, "caller") != NULL ? step_string(step, "caller") : "host";
+        const char *id = step_string(step, "id") != NULL ? step_string(step, "id") : "";
+        ReplNode *node = repl_find_node(repl_nodes, &repl_node_count, id);
+        gboolean ok = node != NULL && (g_str_equal(caller, "host") || g_str_equal(caller, node->owner));
+        int index;
+        if (ok) {
+            for (index = 0; index < repl_peer_count; index++) {
+                repl_append_kind(&repl_peers[index], "call");
+                if (repl_find_node(repl_peers[index].nodes, &repl_peers[index].node_count, id) != NULL) {
+                    repl_peers[index].calls += 1;
+                }
+            }
+        }
+        g_ptr_array_add(calls, g_strdup_printf("replRemote:%s:%s:%s", caller, id, ok ? "true" : "false"));
+        return NULL;
+    }
+    if (g_str_equal(op, "replRemove")) {
+        const char *id = step_string(step, "id") != NULL ? step_string(step, "id") : "";
+        int index;
+        for (index = 0; index < repl_node_count; index++) {
+            if (!g_str_equal(repl_nodes[index].id, id)) continue;
+            repl_nodes[index] = repl_nodes[repl_node_count - 1];
+            repl_node_count -= 1;
+            break;
+        }
+        for (index = 0; index < repl_peer_count; index++) {
+            repl_append_kind(&repl_peers[index], "remove");
+            repl_peer_remove(&repl_peers[index], id);
+        }
+        return NULL;
+    }
+    if (g_str_equal(op, "replNode")) {
+        const char *peer_id = step_string(step, "peer") != NULL ? step_string(step, "peer") : "";
+        const char *id = step_string(step, "id") != NULL ? step_string(step, "id") : "";
+        ReplPeer *peer = repl_find_peer(peer_id);
+        ReplNode *node = peer != NULL ? repl_find_node(peer->nodes, &peer->node_count, id) : NULL;
+        GString *line = g_string_new("replNode:");
+        g_string_append_printf(line, "%s:%s:", peer_id, id);
+        if (node == NULL) {
+            g_string_append(line, "null");
+        } else {
+            char *nx = js_number(node->x);
+            char *ny = js_number(node->y);
+            char *nz = js_number(node->z);
+            int index;
+            g_string_append_printf(line, "{\"x\":%s,\"y\":%s,\"z\":%s,\"fields\":{", nx, ny, nz);
+            for (index = 0; index < node->field_count; index++) {
+                if (index > 0) g_string_append_c(line, ',');
+                g_string_append_printf(line, "\"%s\":%s", node->fields[index].key, node->fields[index].value);
+            }
+            g_string_append(line, "}}");
+            g_free(nx);
+            g_free(ny);
+            g_free(nz);
+        }
+        g_ptr_array_add(calls, g_string_free(line, FALSE));
+        return NULL;
+    }
+    if (g_str_equal(op, "replKinds")) {
+        const char *peer_id = step_string(step, "peer") != NULL ? step_string(step, "peer") : "";
+        ReplPeer *peer = repl_find_peer(peer_id);
+        GString *line = g_string_new("replKinds:");
+        int index;
+        g_string_append_printf(line, "%s:[", peer_id);
+        for (index = 0; peer != NULL && index < peer->kind_count; index++) {
+            if (index > 0) g_string_append_c(line, ',');
+            g_string_append_printf(line, "\"%s\"", peer->kinds[index]);
+        }
+        g_string_append_c(line, ']');
+        g_ptr_array_add(calls, g_string_free(line, FALSE));
+        return NULL;
+    }
+    if (g_str_equal(op, "replCalls")) {
+        const char *peer_id = step_string(step, "peer") != NULL ? step_string(step, "peer") : "";
+        ReplPeer *peer = repl_find_peer(peer_id);
+        g_ptr_array_add(calls, g_strdup_printf("replCalls:%s:%d", peer_id, peer != NULL ? peer->calls : 0));
+        return NULL;
+    }
+    *handled = FALSE;
+    return NULL;
+}
+
 static char *apply_step(GraphicsWorld *world, JsonObject *files, const char *scene_path,
                         JsonObject *step, GPtrArray *calls)
 {
@@ -781,6 +1881,67 @@ static char *apply_step(GraphicsWorld *world, JsonObject *files, const char *sce
         return g_strdup("Unknown fixture op ''.");
     }
     op = json_node_get_string(op_node);
+    {
+        gboolean handled = FALSE;
+        char *repl_error = repl_step(step, op, calls, &handled);
+        if (repl_error != NULL || handled) return repl_error;
+    }
+    if (g_str_equal(op, "setQuality")) {
+        JsonNode *shadows_node = json_object_get_member(step, "shadows");
+        if (shadows_node == NULL || !JSON_NODE_HOLDS_VALUE(shadows_node) ||
+            json_node_get_value_type(shadows_node) != G_TYPE_BOOLEAN) {
+            return g_strdup("quality.shadows must be a boolean.");
+        }
+        graphics_world_set_quality(world, json_node_get_boolean(shadows_node));
+        return NULL;
+    }
+    if (g_str_equal(op, "meshDraw")) {
+        return fixture_mesh_draw(world, json_object_get_string_member_with_default(step, "id", ""), calls);
+    }
+    if (g_str_equal(op, "meshCalls")) {
+        char *json = graphics_world_mesh_calls_json(world);
+        g_ptr_array_add(calls, g_strdup_printf("meshCalls:%s", json != NULL ? json : "[]"));
+        g_free(json);
+        return NULL;
+    }
+    if (g_str_equal(op, "shadowPasses")) {
+        char *json;
+        GPtrArray *visuals = graphics_world_visuals(world);
+        if (visuals != NULL) g_ptr_array_free(visuals, TRUE);
+        json = graphics_world_shadow_passes_json(world);
+        g_ptr_array_add(calls, g_strdup_printf("shadowPasses:%s", json != NULL ? json : "[]"));
+        g_free(json);
+        return NULL;
+    }
+    if (g_str_equal(op, "fogFactor")) {
+        double distance = 0.0;
+        char *num;
+        char *value;
+        if (!json_number(json_object_get_member(step, "distance"), &distance)) {
+            return g_strdup("distance must be a finite number.");
+        }
+        num = js_number(distance);
+        value = js_number(graphics_world_fog_factor(world, distance));
+        g_ptr_array_add(calls, g_strdup_printf("fogFactor:%s:%s", num, value));
+        g_free(num);
+        g_free(value);
+        return NULL;
+    }
+    if (g_str_equal(op, "logs")) {
+        char *json;
+        GPtrArray *visuals = graphics_world_visuals(world);
+        if (visuals != NULL) g_ptr_array_free(visuals, TRUE);
+        json = graphics_world_logs_json(world);
+        g_ptr_array_add(calls, g_strdup_printf("logs:%s", json != NULL ? json : "[]"));
+        g_free(json);
+        return NULL;
+    }
+    if (g_str_equal(op, "renderInfo")) {
+        char *json = graphics_world_render_info_json(world);
+        g_ptr_array_add(calls, g_strdup_printf("renderInfo:%s", json != NULL ? json : "{}"));
+        g_free(json);
+        return NULL;
+    }
     if (g_str_equal(op, "frame")) return step_frame(world, step, calls);
     if (g_str_equal(op, "phase")) return step_phase(world, step, calls);
     if (g_str_equal(op, "set")) return step_set(world, step, calls);
@@ -801,7 +1962,316 @@ static char *apply_step(GraphicsWorld *world, JsonObject *files, const char *sce
     if (g_str_equal(op, "sample")) return step_sample(world, step);
     if (g_str_equal(op, "setParameter")) return step_set_parameter(world, step);
     if (g_str_equal(op, "setTrigger")) return step_set_trigger(world, step);
-    if (g_str_equal(op, "pointer")) return step_pointer(world, step);
+    if (g_str_equal(op, "pointer")) return step_pointer(world, step, calls);
+    if (g_str_equal(op, "field")) return step_field(world, step, calls);
+    if (g_str_equal(op, "componentField")) return step_component_field(world, step, calls);
+    if (g_str_equal(op, "setGravity")) return step_set_gravity(world, step);
+    if (g_str_equal(op, "setVelocity3d")) {
+        double vx = 0.0, vy = 0.0, vz = 0.0;
+        if (!json_number(json_object_get_member(step, "vx"), &vx)) return g_strdup("vx must be a finite number.");
+        if (!json_number(json_object_get_member(step, "vy"), &vy)) return g_strdup("vy must be a finite number.");
+        if (!json_number(json_object_get_member(step, "vz"), &vz)) return g_strdup("vz must be a finite number.");
+        return own(graphics_world_set_velocity3d(world, step_id(step), vx, vy, vz));
+    }
+    if (g_str_equal(op, "bodyState3d")) {
+        const char *id = step_id(step);
+        GraphicsBodyState3d state;
+        char *xs, *ys, *zs, *vxs, *vys, *vzs;
+        char *error;
+        memset(&state, 0, sizeof state);
+        error = own(graphics_world_body_state3d(world, id, &state));
+        if (error != NULL) return error;
+        xs = js_number(state.x); ys = js_number(state.y); zs = js_number(state.z);
+        vxs = js_number(state.vx); vys = js_number(state.vy); vzs = js_number(state.vz);
+        g_ptr_array_add(calls, g_strdup_printf(
+            "bodyState3d:%s:{\"x\":%s,\"y\":%s,\"z\":%s,\"vx\":%s,\"vy\":%s,\"vz\":%s}",
+            id, xs, ys, zs, vxs, vys, vzs));
+        g_free(xs); g_free(ys); g_free(zs); g_free(vxs); g_free(vys); g_free(vzs);
+        return NULL;
+    }
+    if (g_str_equal(op, "move3d")) {
+        const char *id = step_id(step);
+        double dx = 0.0, dy = 0.0, dz = 0.0;
+        gboolean grounded = FALSE;
+        const char *error;
+        if (!json_number(json_object_get_member(step, "dx"), &dx)) return g_strdup("dx must be a finite number.");
+        if (!json_number(json_object_get_member(step, "dy"), &dy)) return g_strdup("dy must be a finite number.");
+        if (!json_number(json_object_get_member(step, "dz"), &dz)) return g_strdup("dz must be a finite number.");
+        error = graphics_world_move3d(world, id, dx, dy, dz, &grounded);
+        if (error != NULL) return g_strdup(error);
+        g_ptr_array_add(calls, g_strdup_printf("move3d:%s:%s", id, grounded ? "true" : "false"));
+        return NULL;
+    }
+    if (g_str_equal(op, "raycast3d")) {
+        JsonObject *origin = NULL, *direction = NULL;
+        JsonNode *onode = json_object_get_member(step, "origin");
+        JsonNode *dnode = json_object_get_member(step, "direction");
+        double ox = 0.0, oy = 0.0, oz = 0.0, dx = 0.0, dy = 0.0, dz = 0.0, mask_num = 0.0;
+        guint32 mask = 0xffffffffu;
+        GraphicsRaycastHit3d hit;
+        const char *error;
+        if (onode == NULL || !JSON_NODE_HOLDS_OBJECT(onode) ||
+            dnode == NULL || !JSON_NODE_HOLDS_OBJECT(dnode)) {
+            return g_strdup("origin must be an object.");
+        }
+        origin = json_node_get_object(onode);
+        direction = json_node_get_object(dnode);
+        if (!json_number(json_object_get_member(origin, "x"), &ox)) return g_strdup("origin.x must be a finite number.");
+        if (!json_number(json_object_get_member(origin, "y"), &oy)) return g_strdup("origin.y must be a finite number.");
+        if (!json_number(json_object_get_member(origin, "z"), &oz)) return g_strdup("origin.z must be a finite number.");
+        if (!json_number(json_object_get_member(direction, "x"), &dx)) return g_strdup("direction.x must be a finite number.");
+        if (!json_number(json_object_get_member(direction, "y"), &dy)) return g_strdup("direction.y must be a finite number.");
+        if (!json_number(json_object_get_member(direction, "z"), &dz)) return g_strdup("direction.z must be a finite number.");
+        if (json_object_has_member(step, "mask") && json_number(json_object_get_member(step, "mask"), &mask_num)) {
+            mask = (guint32) ((guint64) mask_num & 0xffffffffu);
+        }
+        memset(&hit, 0, sizeof hit);
+        error = graphics_world_raycast3d(world, ox, oy, oz, dx, dy, dz, mask, &hit);
+        if (error != NULL) {
+            g_free(hit.id);
+            return g_strdup(error);
+        }
+        if (!hit.hit) {
+            g_free(hit.id);
+            g_ptr_array_add(calls, g_strdup("raycast3d:null"));
+            return NULL;
+        }
+        {
+            char *xs = js_number(hit.x), *ys = js_number(hit.y), *zs = js_number(hit.z);
+            char *nxs = js_number(hit.nx), *nys = js_number(hit.ny), *nzs = js_number(hit.nz);
+            char *ds = js_number(hit.distance);
+            g_ptr_array_add(calls, g_strdup_printf(
+                "raycast3d:{\"id\":\"%s\",\"x\":%s,\"y\":%s,\"z\":%s,"
+                "\"nx\":%s,\"ny\":%s,\"nz\":%s,\"distance\":%s}",
+                hit.id != NULL ? hit.id : "", xs, ys, zs, nxs, nys, nzs, ds));
+            g_free(xs); g_free(ys); g_free(zs); g_free(nxs); g_free(nys); g_free(nzs); g_free(ds);
+        }
+        g_free(hit.id);
+        return NULL;
+    }
+    if (g_str_equal(op, "setVelocity")) return step_set_velocity(world, step);
+    if (g_str_equal(op, "setPhysicsMatrix")) return step_set_physics_matrix(world, step);
+    if (g_str_equal(op, "bodyState")) return step_body_state(world, step, calls);
+    if (g_str_equal(op, "move2d")) return step_move2d(world, step, calls);
+    if (g_str_equal(op, "raycast2d")) return step_raycast2d(world, step, calls);
+    if (g_str_equal(op, "overlap2d")) return step_overlap2d(world, step, calls);
+    if (g_str_equal(op, "viewport")) return step_viewport(world, step);
+    if (g_str_equal(op, "safeInsets")) return step_safe_insets(world, step);
+    if (g_str_equal(op, "layout")) return step_layout(world, step, calls);
+    if (g_str_equal(op, "stats")) {
+        char *stats = graphics_world_stats_json(world);
+        g_ptr_array_add(calls, g_strdup_printf("stats:%s", stats));
+        g_free(stats);
+        return NULL;
+    }
+    if (g_str_equal(op, "capture")) return step_capture(world, calls);
+    if (g_str_equal(op, "apply")) {
+        JsonNode *value = json_object_get_member(step, "value");
+        char *text = NULL;
+        const char *world_error = NULL;
+        if (value != NULL && JSON_NODE_HOLDS_VALUE(value) &&
+            json_node_get_value_type(value) == G_TYPE_STRING) {
+            text = g_strdup(json_node_get_string(value));
+        } else if (value != NULL) {
+            text = json_text(value);
+        } else {
+            text = g_strdup("null");
+        }
+        world_error = graphics_world_apply_capture(world, text);
+        g_free(text);
+        if (world_error != NULL) return g_strdup(world_error);
+        return NULL;
+    }
+    if (g_str_equal(op, "tryApply")) {
+        JsonNode *value = json_object_get_member(step, "value");
+        char *text = NULL;
+        const char *world_error = NULL;
+        if (value != NULL && JSON_NODE_HOLDS_VALUE(value) &&
+            json_node_get_value_type(value) == G_TYPE_STRING) {
+            text = g_strdup(json_node_get_string(value));
+        } else if (value != NULL) {
+            text = json_text(value);
+        } else {
+            text = g_strdup("null");
+        }
+        world_error = graphics_world_apply_capture(world, text);
+        g_free(text);
+        if (world_error != NULL) {
+            g_ptr_array_add(calls, g_strdup_printf("applyError:%s", world_error));
+        }
+        return NULL;
+    }
+    if (g_str_equal(op, "audio")) return step_audio(world, step);
+    if (g_str_equal(op, "mix")) return step_mix(world, step);
+    if (g_str_equal(op, "legacyPlay")) return step_legacy_play(world, step);
+    if (g_str_equal(op, "legacyStop")) { graphics_world_stop_legacy(world); return NULL; }
+    if (g_str_equal(op, "decodeWav")) return step_decode_wav(world, step);
+    if (g_str_equal(op, "renderAudio")) return step_render_audio(world, step, calls);
+    if (g_str_equal(op, "tile")) {
+        const char *id = step_string(step, "id");
+        double column = 0.0, row = 0.0, tile = 0.0;
+        if (!json_number(json_object_get_member(step, "column"), &column) ||
+            !json_number(json_object_get_member(step, "row"), &row)) {
+            return g_strdup("tile requires finite coordinates.");
+        }
+        graphics_world_tile(world, id != NULL ? id : "", column, row, &tile);
+        g_ptr_array_add(calls, g_strdup_printf("tile:%s:%g", id != NULL ? id : "", tile));
+        return NULL;
+    }
+    if (g_str_equal(op, "setTile")) {
+        const char *id = step_string(step, "id");
+        double column = 0.0, row = 0.0, tile = 0.0;
+        if (!json_number(json_object_get_member(step, "column"), &column) ||
+            !json_number(json_object_get_member(step, "row"), &row) ||
+            !json_number(json_object_get_member(step, "tile"), &tile)) {
+            return g_strdup("setTile requires finite numbers.");
+        }
+        return own(graphics_world_set_tile(world, id != NULL ? id : "", column, row, tile));
+    }
+    if (g_str_equal(op, "tileDraw")) {
+        const char *id = step_string(step, "id");
+        GPtrArray *visuals = graphics_world_visuals(world);
+        guint i;
+        for (i = 0; visuals != NULL && i < visuals->len; i++) {
+            GraphicsVisual *visual = g_ptr_array_index(visuals, i);
+            if (!visual->tile || !g_str_has_prefix(visual->id, id != NULL ? id : "")) continue;
+            g_ptr_array_add(calls, g_strdup_printf("tileDraw:%s:%g:%g:%g:%g", visual->id,
+                visual->x, visual->y, visual->width, visual->height));
+        }
+        return NULL;
+    }
+    if (g_str_equal(op, "path")) {
+        const char *id = step_string(step, "id");
+        double fc = 0.0, fr = 0.0, tc = 0.0, tr = 0.0;
+        char *json = NULL;
+        if (!json_number(json_object_get_member(step, "fromColumn"), &fc) ||
+            !json_number(json_object_get_member(step, "fromRow"), &fr) ||
+            !json_number(json_object_get_member(step, "toColumn"), &tc) ||
+            !json_number(json_object_get_member(step, "toRow"), &tr)) {
+            return g_strdup("path requires finite tile coordinates.");
+        }
+        graphics_world_tile_path(world, id != NULL ? id : "", fc, fr, tc, tr, &json);
+        g_ptr_array_add(calls, g_strdup_printf("path:%s:%s", id != NULL ? id : "", json != NULL ? json : "null"));
+        g_free(json);
+        return NULL;
+    }
+    if (g_str_equal(op, "navPath")) {
+        const char *path = step_string(step, "path");
+        JsonNode *from = json_object_get_member(step, "from");
+        JsonNode *to = json_object_get_member(step, "to");
+        JsonObject *fo = from != NULL && JSON_NODE_HOLDS_OBJECT(from) ? json_node_get_object(from) : NULL;
+        JsonObject *to_obj = to != NULL && JSON_NODE_HOLDS_OBJECT(to) ? json_node_get_object(to) : NULL;
+        double fx = fo != NULL ? json_object_get_double_member(fo, "x") : 0.0;
+        double fz = fo != NULL ? json_object_get_double_member(fo, "z") : 0.0;
+        double tx = to_obj != NULL ? json_object_get_double_member(to_obj, "x") : 0.0;
+        double tz = to_obj != NULL ? json_object_get_double_member(to_obj, "z") : 0.0;
+        char *json = NULL;
+        char *err = own(graphics_world_nav_path(world, path != NULL ? path : "", fx, fz, tx, tz, &json));
+        if (err != NULL) return err;
+        g_ptr_array_add(calls, g_strdup_printf("navPath:%s", json != NULL ? json : "null"));
+        g_free(json);
+        return NULL;
+    }
+    if (g_str_equal(op, "navBlock")) {
+        const char *path = step_string(step, "path");
+        double x = 0.0, z = 0.0, radius = 0.0;
+        if (!json_number(json_object_get_member(step, "x"), &x) ||
+            !json_number(json_object_get_member(step, "z"), &z) ||
+            !json_number(json_object_get_member(step, "radius"), &radius) || radius < 0.0) {
+            return g_strdup("navBlock requires finite coordinates and a non-negative radius.");
+        }
+        graphics_world_nav_block(world, path != NULL ? path : "", x, z, radius);
+        return NULL;
+    }
+    if (g_str_equal(op, "navClear")) {
+        const char *path = step_string(step, "path");
+        graphics_world_nav_clear(world, path != NULL ? path : "");
+        return NULL;
+    }
+    if (g_str_equal(op, "pool")) {
+        const char *path = step_string(step, "path");
+        double count = 0.0;
+        char *id = NULL;
+        const char *error;
+        if (!json_number(json_object_get_member(step, "count"), &count)) return g_strdup("count must be from 1 through 200.");
+        if (count != floor(count) || count < 1 || count > 200) return g_strdup("count must be from 1 through 200.");
+        error = graphics_world_pool(world, path != NULL ? path : "", (int) count, &id);
+        if (error != NULL) return g_strdup(error);
+        { char *drain = drain_calls(world, calls); if (drain != NULL) { g_free(id); return drain; } }
+        g_ptr_array_add(calls, g_strdup_printf("pool:%s", id != NULL ? id : ""));
+        g_free(id);
+        return NULL;
+    }
+    if (g_str_equal(op, "acquire")) {
+        const char *pool_id = step_string(step, "pool");
+        double x = 0.0, y = 0.0, z = 0.0;
+        char *id = NULL;
+        const char *error;
+        if (!json_number(json_object_get_member(step, "x"), &x)) return g_strdup("x must be a finite number.");
+        if (!json_number(json_object_get_member(step, "y"), &y)) return g_strdup("y must be a finite number.");
+        if (!json_number(json_object_get_member(step, "z"), &z)) return g_strdup("z must be a finite number.");
+        error = graphics_world_acquire(world, pool_id != NULL ? pool_id : "", x, y, z, &id);
+        if (error != NULL) return g_strdup(error);
+        { char *drain = drain_calls(world, calls); if (drain != NULL) { g_free(id); return drain; } }
+        g_ptr_array_add(calls, g_strdup_printf("acquire:%s", id != NULL ? id : ""));
+        g_free(id);
+        return NULL;
+    }
+    if (g_str_equal(op, "release")) {
+        const char *id = step_string(step, "id");
+        const char *error = graphics_world_release(world, id);
+        if (error != NULL) return g_strdup(error);
+        return drain_calls(world, calls);
+    }
+    if (g_str_equal(op, "emit")) {
+        const char *id = step_string(step, "id");
+        double count = 0.0;
+        JsonNode *count_node = json_object_get_member(step, "count");
+        if (!json_number(count_node, &count)) return g_strdup("count must be a finite number.");
+        return own(graphics_world_emit_particles(world, id != NULL ? id : "", count));
+    }
+    if (g_str_equal(op, "particles")) {
+        const char *id = step_string(step, "id");
+        GPtrArray *visuals = graphics_world_visuals(world);
+        char *prefix = g_strdup_printf("%s#particle", id != NULL ? id : "");
+        guint index;
+        for (index = 0; visuals != NULL && index < visuals->len; index++) {
+            GraphicsVisual *visual = g_ptr_array_index(visuals, index);
+            char *xs, *ys, *ws;
+            if (visual->id == NULL || !g_str_has_prefix(visual->id, prefix) ||
+                (visual->kind != GRAPHICS_PART_SPRITE && visual->kind != GRAPHICS_PART_MESH)) continue;
+            xs = js_number(visual->x); ys = js_number(visual->y); ws = js_number(visual->width);
+            g_ptr_array_add(calls, g_strdup_printf("particle:%s:%s:%s:%s",
+                                                   id != NULL ? id : "", xs, ys, ws));
+            g_free(xs); g_free(ys); g_free(ws);
+        }
+        g_free(prefix);
+        if (visuals != NULL) g_ptr_array_free(visuals, TRUE);
+        return NULL;
+    }
+    if (g_str_equal(op, "timeline")) {
+        const char *id = step_string(step, "id");
+        const char *action = step_string(step, "action");
+        return own(graphics_world_timeline(world, id != NULL ? id : "", action != NULL ? action : ""));
+    }
+    if (g_str_equal(op, "trailSamples")) {
+        const char *id = step_string(step, "id");
+        char *json = NULL;
+        char *err = own(graphics_world_trail_samples(world, id != NULL ? id : "", &json));
+        if (err != NULL) return err;
+        g_ptr_array_add(calls, g_strdup_printf("trailSamples:%s", json != NULL ? json : "[]"));
+        g_free(json);
+        return NULL;
+    }
+    if (g_str_equal(op, "ribbonDraw")) {
+        const char *id = step_string(step, "id");
+        char *json = NULL;
+        char *err = own(graphics_world_ribbon(world, id != NULL ? id : "", &json));
+        if (err != NULL) return err;
+        g_ptr_array_add(calls, g_strdup_printf("ribbonDraw:%s", json != NULL ? json : "[]"));
+        g_free(json);
+        return NULL;
+    }
     return g_strdup_printf("Unknown fixture op '%s'.", op);
 }
 
@@ -860,6 +2330,87 @@ static char *snapshot_nodes(GraphicsWorld *world, JsonArray **nodes_out)
     return NULL;
 }
 
+static JsonArray *snapshot_draw(GraphicsWorld *world)
+{
+    GPtrArray *visuals = graphics_world_visuals(world);
+    JsonArray *draw = json_array_new();
+    guint index;
+    for (index = 0; visuals != NULL && index < visuals->len; index++) {
+        GraphicsVisual *visual = g_ptr_array_index(visuals, index);
+        JsonObject *item = json_object_new();
+        json_object_set_string_member(item, "kind",
+                                      visual->kind == GRAPHICS_PART_MESH ? "mesh" : "sprite");
+        json_object_set_string_member(item, "id", visual->id != NULL ? visual->id : "");
+        json_object_set_double_member(item, "x", visual->x);
+        json_object_set_double_member(item, "y", visual->y);
+        json_object_set_double_member(item, "z", visual->z);
+        json_object_set_double_member(item, "width", visual->width);
+        json_object_set_double_member(item, "height", visual->height);
+        json_object_set_string_member(item, "color", visual->color != NULL ? visual->color : "#ffffff");
+        json_object_set_string_member(item, "image", visual->image != NULL ? visual->image : "");
+        if (visual->kind == GRAPHICS_PART_MESH) {
+            json_object_set_double_member(item, "depth", visual->depth);
+            json_object_set_double_member(item, "rotationX", visual->rotation_x);
+            json_object_set_double_member(item, "rotationY", visual->rotation_y);
+            json_object_set_double_member(item, "rotationZ", visual->rotation_z);
+            json_object_set_string_member(item, "shape", visual->shape != NULL ? visual->shape : "box");
+        } else {
+            json_object_set_double_member(item, "rotation", visual->rotation);
+            json_object_set_double_member(item, "anchorX", visual->anchor_x);
+            json_object_set_double_member(item, "anchorY", visual->anchor_y);
+            json_object_set_boolean_member(item, "circle", visual->circle);
+            json_object_set_string_member(item, "space",
+                                          visual->space_name != NULL && visual->space_name[0] != '\0'
+                                          ? visual->space_name : "screen");
+            json_object_set_boolean_member(item, "tile", visual->tile);
+            json_object_set_double_member(item, "u0", visual->u0);
+            json_object_set_double_member(item, "v0", visual->v0);
+            json_object_set_double_member(item, "u1", visual->u1);
+            json_object_set_double_member(item, "v1", visual->v1);
+            if (visual->part >= 0) json_object_set_int_member(item, "part", visual->part);
+            if (visual->sliced) json_object_set_boolean_member(item, "sliced", TRUE);
+        }
+        json_array_add_object_element(draw, item);
+    }
+    if (visuals != NULL) g_ptr_array_free(visuals, TRUE);
+    return draw;
+}
+
+static char *define_binary_meshes(GraphicsWorld *world, JsonObject *fixture)
+{
+    JsonNode *node = json_object_get_member(fixture, "binaryFiles");
+    JsonObject *files;
+    GList *members;
+    GList *link;
+    if (node == NULL) return NULL;
+    if (!JSON_NODE_HOLDS_OBJECT(node)) return g_strdup("binaryFiles must be an object.");
+    files = json_node_get_object(node);
+    members = json_object_get_members(files);
+    for (link = members; link != NULL; link = link->next) {
+        const char *key = link->data;
+        JsonNode *value = json_object_get_member(files, key);
+        const char *encoded;
+        gsize length = 0;
+        guint8 *bytes;
+        const char *error;
+        if (value == NULL || !JSON_NODE_HOLDS_VALUE(value) ||
+            json_node_get_value_type(value) != G_TYPE_STRING) {
+            g_list_free(members);
+            return g_strdup("binaryFiles must be strings.");
+        }
+        encoded = json_node_get_string(value);
+        bytes = g_base64_decode(encoded != NULL ? encoded : "", &length);
+        error = graphics_world_define_mesh3d_bytes(world, key, bytes, length);
+        g_free(bytes);
+        if (error != NULL) {
+            g_list_free(members);
+            return g_strdup(error);
+        }
+    }
+    g_list_free(members);
+    return NULL;
+}
+
 static char *run_fixture(JsonObject *fixture, char **json_out)
 {
     JsonNode *files_node;
@@ -909,10 +2460,28 @@ static char *run_fixture(JsonObject *fixture, char **json_out)
     if (error != NULL) return error;
     world = graphics_world_new("fixture");
     calls = g_ptr_array_new_with_free_func(g_free);
-    error = define_sprites(world, fixture);
+    error = define_binary_meshes(world, fixture);
+    if (error == NULL) error = define_file_materials(world, files);
+    if (error == NULL) error = define_file_mesh_meta(world, files);
+    if (error == NULL) error = define_sprites(world, fixture);
+    if (error == NULL) error = define_fonts(world, fixture);
+    if (error == NULL) error = define_audio_clips(world, fixture);
     if (error == NULL) error = define_file_clips(world, files);
+    if (error == NULL) error = define_file_timelines(world, files);
+    if (error == NULL) error = define_file_navs(world, files);
+    if (error == NULL) error = define_file_tilesets(world, files);
+    graphics_world_set_tile_reader(world, fixture_tile_reader, files);
+    graphics_world_set_pool_reader(world, read_files, files);
+    {
+        JsonNode *audio_node = json_object_get_member(fixture, "timelineAudio");
+        gboolean audio_on = audio_node == NULL || json_node_get_boolean(audio_node);
+        graphics_world_set_timeline_callbacks(world, timeline_log_callback,
+                                              audio_on ? timeline_audio_callback : NULL,
+                                              timeline_scene_callback, calls);
+    }
     if (error == NULL) error = place_loaded(world, &loaded, calls);
     graphics_loaded_scene_clear(&loaded);
+    repl_reset();
     for (index = 0; error == NULL && steps != NULL && index < json_array_get_length(steps); index++) {
         JsonNode *step = json_array_get_element(steps, index);
         if (!JSON_NODE_HOLDS_OBJECT(step)) {
@@ -920,6 +2489,7 @@ static char *run_fixture(JsonObject *fixture, char **json_out)
             break;
         }
         error = apply_step(world, files, scene_path, json_node_get_object(step), calls);
+        if (error == NULL) error = own(graphics_world_update_audio(world));
         if (error == NULL) error = own(graphics_world_check_sprites(world));
     }
     if (error == NULL) error = own(graphics_world_check_sprites(world));
@@ -936,6 +2506,7 @@ static char *run_fixture(JsonObject *fixture, char **json_out)
     }
     json_object_set_array_member(root, "calls", call_array);
     json_object_set_array_member(root, "nodes", nodes);
+    json_object_set_array_member(root, "draw", snapshot_draw(world));
     json_object_set_double_member(root, "alpha", graphics_world_alpha(world));
     if (json_object_has_member(fixture, "recordActions")) {
         JsonNode *record = json_object_get_member(fixture, "recordActions");

@@ -106,6 +106,7 @@ sealed partial class GraphicsWorld
     internal Action<string>? TimelineScene;
     internal Action<string>? TimelineLog;
 
+#if MARINO_CAP_GRAPHICS_MOTION
     static GfxComponent NormalizeTimeline(RawObject source)
     {
         RejectUnknown(source, new[] { "source", "playOnAwake", "enabled" }, "timeline");
@@ -207,6 +208,19 @@ sealed partial class GraphicsWorld
         }
     }
 
+#else
+    internal void DefineTimeline(string path, string json)
+    {
+        throw Fail("Motion is not in this build.");
+    }
+
+    internal void Timeline(string id, string action)
+    {
+        throw Fail("Motion is not in this build.");
+    }
+#endif
+
+#if MARINO_CAP_GRAPHICS_MOTION
     static GfxComponent NormalizeParallax(RawObject source)
     {
         RejectUnknown(source, new[] { "factorX", "factorY", "factorZ", "enabled" }, "parallax");
@@ -252,6 +266,9 @@ sealed partial class GraphicsWorld
         }
     }
 
+#endif
+
+#if MARINO_CAP_GRAPHICS_MOTION
     static GfxComponent NormalizeFollow(RawObject source)
     {
         RejectUnknown(source, new[] { "target", "smooth", "deadX", "deadY", "deadZ", "enabled" }, "follow");
@@ -264,6 +281,8 @@ sealed partial class GraphicsWorld
         if (source.Has("enabled")) result.Enabled = ReadBool(source.Get("enabled"), "enabled");
         return result;
     }
+
+#endif
 
     static GfxComponent NormalizeIk2(RawObject source)
     {
@@ -392,6 +411,7 @@ sealed partial class GraphicsWorld
         }
     }
 
+#if MARINO_CAP_GRAPHICS_MOTION
     static (double Position, double Velocity) FollowAxis(double current, double target, double dead,
         double velocity, double smooth, double dt)
     {
@@ -406,10 +426,15 @@ sealed partial class GraphicsWorld
         return (goal + (change + temp) * decay, (velocity - omega * temp) * decay);
     }
 
+#endif
+
     internal void FinishFrame()
     {
         if (Paused) return;
+#if MARINO_CAP_GRAPHICS_FX
         StepTrails();
+#endif
+#if MARINO_CAP_GRAPHICS_MOTION
         foreach (string id in order)
         {
             WorldNode node = nodes[id];
@@ -423,6 +448,7 @@ sealed partial class GraphicsWorld
             if (node.ParentId.Length == 0) { node.Pose.X = x.Position; node.Pose.Y = y.Position; node.Pose.Z = z.Position; }
             follow.FollowVx = x.Velocity; follow.FollowVy = y.Velocity; follow.FollowVz = z.Velocity;
         }
+#endif
         UpdateAudio();
     }
 
@@ -451,6 +477,7 @@ sealed partial class GraphicsWorld
         };
     }
 
+#if MARINO_CAP_GRAPHICS_MOTION
     internal void DefineClip(string path, string json)
     {
         if (string.IsNullOrEmpty(path)) throw Fail("Clip '' was not found.");
@@ -498,9 +525,32 @@ sealed partial class GraphicsWorld
         parameter.Flag = true;
     }
 
+#else
+    internal void DefineClip(string path, string json)
+    {
+        throw Fail("Motion is not in this build.");
+    }
+
+    internal void ApplyClipJson(string id, string json, double time)
+    {
+        throw Fail("Motion is not in this build.");
+    }
+
+    internal void SetParameter(string id, int index, string name, bool isBoolean, bool flag, double number)
+    {
+        throw Fail("Motion is not in this build.");
+    }
+
+    internal void SetTrigger(string id, int index, string name)
+    {
+        throw Fail("Motion is not in this build.");
+    }
+#endif
+
     internal void SampleAnimation()
     {
         if (Paused) return;
+#if MARINO_CAP_GRAPHICS_MOTION
         foreach (string id in OrderIds())
         {
             if (!nodes.TryGetValue(id, out WorldNode? node) || node.Removing || !Active(node)) continue;
@@ -534,9 +584,12 @@ sealed partial class GraphicsWorld
                 PlayClip(node, animator, state, FrameDt);
             }
         }
+#endif
         SolveIk();
+#if MARINO_CAP_GRAPHICS_MOTION
         ApplyParallax();
         StepTimelines();
+#endif
     }
 
     internal bool OfferPointer(string type, double x, double y, int pointerId)
@@ -692,6 +745,7 @@ sealed partial class GraphicsWorld
         return stored;
     }
 
+#if MARINO_CAP_GRAPHICS_MOTION
     static GfxComponent NormalizeAnimator(RawObject source)
     {
         RejectUnknown(source, AnimatorKeys, "animator");
@@ -855,6 +909,8 @@ sealed partial class GraphicsWorld
         return stored;
     }
 
+#endif
+
     static string ReadEnum(RawValue value, string name, string first, string second)
     {
         string text = ReadTextValue(value, name);
@@ -955,6 +1011,7 @@ sealed partial class GraphicsWorld
         throw Fail("a clip key needs a value.");
     }
 
+#if MARINO_CAP_GRAPHICS_MOTION
     void ApplyTracks(WorldNode node, ClipAsset clip, double time)
     {
         foreach (ClipTrack track in clip.Tracks)
@@ -1126,15 +1183,6 @@ sealed partial class GraphicsWorld
         GfxComponent part = node.Components[index];
         if (part.Type != "animator") throw Fail("component is not an animator.");
         return part;
-    }
-
-    static AnimState? FindState(GfxComponent animator, string name)
-    {
-        foreach (AnimState state in animator.AnimStates)
-        {
-            if (state.Name == name) return state;
-        }
-        return null;
     }
 
     static void EnterState(GfxComponent animator, string name)
@@ -1315,6 +1363,17 @@ sealed partial class GraphicsWorld
         ScriptCall call = MakeCall(source, "clip", node.Id, false, null);
         call.Value = time;
         calls.Add(call);
+    }
+
+#endif
+
+    static AnimState? FindState(GfxComponent animator, string name)
+    {
+        foreach (AnimState state in animator.AnimStates)
+        {
+            if (state.Name == name) return state;
+        }
+        return null;
     }
 
     bool HitControl(double x, double y, out WorldNode? node, out GfxComponent? part, out int index, out Pose? pose)

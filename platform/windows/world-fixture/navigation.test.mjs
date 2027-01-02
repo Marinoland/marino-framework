@@ -5,10 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { bakeNav, navQuery } from "../../web/world-sim.js";
+import { bakeNav, navQuery } from "../../web/graphics-tilemap.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const native = path.join(here, "bin", "world-fixture.dll");
+const native = process.env.MARINO_WORLD_FIXTURE || path.join(here, "bin", "world-fixture.dll");
 const navPath = "imported/level.gltf.nav";
 const tools = path.resolve(here, "..", "..", "..", "tools");
 const point = (x, z, y = 0) => ({ x, y, z });

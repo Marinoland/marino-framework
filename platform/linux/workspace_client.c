@@ -5,6 +5,22 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#if defined __has_include
+#  if __has_include("marino_capabilities.h")
+#    include "marino_capabilities.h"
+#  endif
+#endif
+#ifndef MARINO_CAP_WORKSPACE_CORE
+#define MARINO_CAP_WORKSPACE_CORE 1
+#endif
+#ifndef MARINO_CAP_WORKSPACE_EDITOR
+#define MARINO_CAP_WORKSPACE_EDITOR 1
+#endif
+#ifndef MARINO_CAP_WORKSPACE_TRANSPORT
+#define MARINO_CAP_WORKSPACE_TRANSPORT 1
+#endif
+
+
 #define WORKSPACE_TEXT_MAX_BYTES ((gsize) 8 * 1024 * 1024)
 #define WORKSPACE_BINARY_MAX_BYTES ((gsize) 64 * 1024 * 1024)
 
@@ -646,6 +662,14 @@ decode_base64(const char *text, guint8 **data_out, gsize *length_out, char **err
     return TRUE;
 }
 
+static JSValueRef
+capability_rejected(JSContextRef context, JSObjectRef this_object, const char *message, JSValueRef *exception)
+{
+    WorkspaceClient *client = JSObjectGetPrivate(this_object);
+    return promise_rejected(context, client, message, exception);
+}
+
+#if MARINO_CAP_WORKSPACE_CORE
 static JSValueRef
 workspace_projects(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
                    size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
@@ -1324,6 +1348,31 @@ workspace_create(JSContextRef context, JSObjectRef function, JSObjectRef this_ob
     }
 }
 
+#else
+#define WORKSPACE_STUB(name, message) \
+static JSValueRef \
+name(JSContextRef context, JSObjectRef function, JSObjectRef this_object, \
+     size_t argument_count, const JSValueRef arguments[], JSValueRef *exception) \
+{ \
+    (void) function; \
+    (void) argument_count; \
+    (void) arguments; \
+    return capability_rejected(context, this_object, message, exception); \
+}
+WORKSPACE_STUB(workspace_projects, "Workspace documents are not in this build.")
+WORKSPACE_STUB(workspace_list, "Workspace documents are not in this build.")
+WORKSPACE_STUB(workspace_read, "Workspace documents are not in this build.")
+WORKSPACE_STUB(workspace_read_bytes, "Workspace documents are not in this build.")
+WORKSPACE_STUB(workspace_write, "Workspace documents are not in this build.")
+WORKSPACE_STUB(workspace_write_bytes, "Workspace documents are not in this build.")
+WORKSPACE_STUB(workspace_mkdir, "Workspace documents are not in this build.")
+WORKSPACE_STUB(workspace_remove, "Workspace documents are not in this build.")
+WORKSPACE_STUB(workspace_rename, "Workspace documents are not in this build.")
+WORKSPACE_STUB(workspace_create, "Workspace documents are not in this build.")
+#undef WORKSPACE_STUB
+#endif
+
+#if MARINO_CAP_WORKSPACE_EDITOR
 static void
 on_import_finish(GObject *source_object, GAsyncResult *result, gpointer user_data)
 {
@@ -1524,6 +1573,19 @@ workspace_import(JSContextRef context, JSObjectRef function, JSObjectRef this_ob
     return promise;
 }
 
+#else
+static JSValueRef
+workspace_import(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+                 size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    (void) function;
+    (void) argument_count;
+    (void) arguments;
+    return capability_rejected(context, this_object, "Workspace editor is not in this build.", exception);
+}
+#endif
+
+#if MARINO_CAP_WORKSPACE_TRANSPORT
 struct _BuildJob {
     WorkspaceClient *client;
     WorkspaceRequest *req;
@@ -1582,14 +1644,7 @@ command_failure_message(const char *label, const char *output)
     return message;
 }
 
-static gboolean
-valid_platform_name(const char *platform)
-{
-    return g_strcmp0(platform, "linux") == 0 ||
-           g_strcmp0(platform, "windows") == 0 ||
-           g_strcmp0(platform, "android") == 0 ||
-           g_strcmp0(platform, "web") == 0;
-}
+
 
 static gboolean regular_script(const char *repo, const char *name);
 static GSubprocess *spawn_repo_script(const char *repo, const char *action, const char *platform,
@@ -1886,6 +1941,18 @@ maybe_finish(BuildJob *job)
     free_build_job(job);
 }
 
+#endif
+
+static gboolean
+valid_platform_name(const char *platform)
+{
+    return g_strcmp0(platform, "linux") == 0 ||
+           g_strcmp0(platform, "windows") == 0 ||
+           g_strcmp0(platform, "android") == 0 ||
+           g_strcmp0(platform, "web") == 0;
+}
+
+#if MARINO_CAP_WORKSPACE_EDITOR
 static gboolean
 ui_file_path(const char *path)
 {
@@ -1910,11 +1977,6 @@ workspace_command(JSContextRef context, JSObjectRef this_object,
     char *ui_path = NULL;
     char *checked;
     char *error = NULL;
-    char *repo = NULL;
-    GSubprocess *process = NULL;
-    GError *spawn_error = NULL;
-    BuildJob *job;
-
     promise = make_promise(client, exception, &req);
     if (promise == NULL) return JSValueMakeUndefined(context);
     project = trimmed_arg(context, argument_count, arguments, 0);
@@ -1959,6 +2021,17 @@ workspace_command(JSContextRef context, JSObjectRef this_object,
         reject_with(req, "Marino Framework is unavailable. Set MARINO_FRAMEWORK_HOME.");
         return promise;
     }
+#if !MARINO_CAP_WORKSPACE_TRANSPORT
+    g_free(platform);
+    g_free(ui_path);
+    reject_with(req, "Workspace transport is not in this build.");
+    return promise;
+#else
+    {
+    char *repo;
+    GSubprocess *process = NULL;
+    GError *spawn_error = NULL;
+    BuildJob *job;
     repo = g_strdup(client->framework_root);
     if (!regular_script(repo, "bin/marino")) {
         const char *message = "Build is unavailable.";
@@ -2022,6 +2095,8 @@ workspace_command(JSContextRef context, JSObjectRef this_object,
     start_command_io(job, process);
     g_object_unref(process);
     return promise;
+    }
+#endif
 }
 
 static JSValueRef
@@ -2055,6 +2130,48 @@ workspace_preview(JSContextRef context, JSObjectRef function, JSObjectRef this_o
     (void) function;
     return workspace_command(context, this_object, argument_count, arguments, exception, FALSE, FALSE, TRUE);
 }
+
+#else
+static JSValueRef
+workspace_build(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+                size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    (void) function;
+    (void) argument_count;
+    (void) arguments;
+    return capability_rejected(context, this_object, "Workspace editor is not in this build.", exception);
+}
+
+static JSValueRef
+workspace_run(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+              size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    (void) function;
+    (void) argument_count;
+    (void) arguments;
+    return capability_rejected(context, this_object, "Workspace editor is not in this build.", exception);
+}
+
+static JSValueRef
+workspace_stop(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+               size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    (void) function;
+    (void) argument_count;
+    (void) arguments;
+    return capability_rejected(context, this_object, "Workspace editor is not in this build.", exception);
+}
+
+static JSValueRef
+workspace_preview(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+                  size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    (void) function;
+    (void) argument_count;
+    (void) arguments;
+    return capability_rejected(context, this_object, "Workspace editor is not in this build.", exception);
+}
+#endif
 
 static JSStaticFunction workspace_functions[] = {
     { "projects", workspace_projects, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
@@ -2109,6 +2226,7 @@ void
 workspace_client_free(WorkspaceClient *client)
 {
     if (client == NULL) return;
+#if MARINO_CAP_WORKSPACE_TRANSPORT
     if (client->build_job != NULL) {
         BuildJob *job = client->build_job;
         job->abandoned = TRUE;
@@ -2129,6 +2247,7 @@ workspace_client_free(WorkspaceClient *client)
         g_object_unref(client->build_process);
         client->build_process = NULL;
     }
+#endif
     g_free(client->apps_root);
     g_free(client->framework_root);
     g_free(client);

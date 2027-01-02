@@ -1,6 +1,7 @@
 #include "sound_player.h"
 
 #include "embedded_resources.h"
+#include "sound_mixer.h"
 
 #include <gio/gio.h>
 #include <math.h>
@@ -124,6 +125,35 @@ cached_wav(const char *name, const SoundNote *notes, gsize count, GError **error
 }
 
 static GPid legacy_pid = 0;
+static SoundClip *legacy_shared_clip = NULL;
+
+static void
+share_legacy_path(const char *path)
+{
+    gchar *contents = NULL;
+    gsize length = 0;
+    GError *error = NULL;
+    SoundClip *clip;
+    SoundMixer *mixer = sound_mixer_shared();
+    if (path == NULL || !g_file_get_contents(path, &contents, &length, NULL)) {
+        sound_mixer_stop_legacy(mixer);
+        sound_clip_free(legacy_shared_clip);
+        legacy_shared_clip = NULL;
+        return;
+    }
+    clip = sound_clip_from_wav((const guint8 *) contents, length, &error);
+    g_free(contents);
+    if (clip == NULL) {
+        g_clear_error(&error);
+        sound_mixer_stop_legacy(mixer);
+        sound_clip_free(legacy_shared_clip);
+        legacy_shared_clip = NULL;
+        return;
+    }
+    sound_clip_free(legacy_shared_clip);
+    legacy_shared_clip = clip;
+    sound_mixer_play_legacy(mixer, clip);
+}
 
 static void
 stop_legacy_player(void)
@@ -215,6 +245,7 @@ marino_sound_play(const char *name, GError **error)
             g_warning("No WAV player is available. Sounds will be silent.");
             warned = TRUE;
         }
+        share_legacy_path(path);
         g_free(path);
         return TRUE;
     }
@@ -242,6 +273,7 @@ marino_sound_play(const char *name, GError **error)
         g_warning("No WAV player is available. Sounds will be silent.");
         warned = TRUE;
     }
+    share_legacy_path(path);
     g_free(path);
     return TRUE;
 }
@@ -250,4 +282,7 @@ void
 marino_sound_stop(void)
 {
     stop_legacy_player();
+    sound_mixer_stop_legacy(sound_mixer_shared());
+    sound_clip_free(legacy_shared_clip);
+    legacy_shared_clip = NULL;
 }

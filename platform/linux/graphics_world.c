@@ -1,9 +1,13 @@
 #include "graphics_world.h"
 #include "embedded_resources.h"
+#include "graphics_schema.h"
+#include "graphics_scene.h"
+#include "sound_mixer.h"
 
 #include <json-glib/json-glib.h>
 #include <math.h>
 #include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 
 static const char *listed_scene_error(const char *path)
@@ -72,6 +76,96 @@ static const char *listed_scene_error(const char *path)
     return message;
 }
 
+const char *graphics_world_listed_scene(const char *path)
+{
+    return listed_scene_error(path);
+}
+
+void graphics_world_player_quality(int *msaa, gboolean *grade, float *contrast,
+                                   float *brightness, float *saturate)
+{
+    const MarinoEmbeddedResource *resource;
+    const char *project = NULL;
+    char *text = NULL;
+    JsonParser *parser;
+    JsonNode *root;
+    JsonObject *object;
+    JsonObject *player;
+    JsonObject *quality;
+    JsonObject *grade_object;
+    GError *error = NULL;
+    if (msaa != NULL) *msaa = 1;
+    if (grade != NULL) *grade = FALSE;
+    if (contrast != NULL) *contrast = 1.0f;
+    if (brightness != NULL) *brightness = 0.0f;
+    if (saturate != NULL) *saturate = 1.0f;
+    for (resource = marino_embedded_resources; resource->path != NULL; resource++) {
+        if (strchr(resource->path, '/') != NULL) continue;
+        if (!g_str_has_suffix(resource->path, ".mfproj")) continue;
+        project = resource->path;
+        break;
+    }
+    if (project == NULL) return;
+    text = marino_resource_read(project, NULL, &error);
+    if (text == NULL) {
+        g_clear_error(&error);
+        return;
+    }
+    parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, text, -1, NULL)) {
+        g_object_unref(parser);
+        g_free(text);
+        return;
+    }
+    root = json_parser_get_root(parser);
+    if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root)) {
+        g_object_unref(parser);
+        g_free(text);
+        return;
+    }
+    object = json_node_get_object(root);
+    if (!json_object_has_member(object, "player") ||
+        !JSON_NODE_HOLDS_OBJECT(json_object_get_member(object, "player"))) {
+        g_object_unref(parser);
+        g_free(text);
+        return;
+    }
+    player = json_node_get_object(json_object_get_member(object, "player"));
+    if (json_object_has_member(player, "quality") &&
+        JSON_NODE_HOLDS_OBJECT(json_object_get_member(player, "quality"))) {
+        quality = json_node_get_object(json_object_get_member(player, "quality"));
+        if (msaa != NULL && json_object_has_member(quality, "msaa") &&
+            JSON_NODE_HOLDS_VALUE(json_object_get_member(quality, "msaa")) &&
+            json_node_get_value_type(json_object_get_member(quality, "msaa")) == G_TYPE_INT64) {
+            gint64 value = json_node_get_int(json_object_get_member(quality, "msaa"));
+            if (value == 1 || value == 2 || value == 4) *msaa = (int) value;
+        }
+        if (grade != NULL && json_object_has_member(quality, "grade") &&
+            json_node_get_value_type(json_object_get_member(quality, "grade")) == G_TYPE_BOOLEAN) {
+            *grade = json_node_get_boolean(json_object_get_member(quality, "grade")) ? TRUE : FALSE;
+        }
+    }
+    if (json_object_has_member(player, "grade") &&
+        JSON_NODE_HOLDS_OBJECT(json_object_get_member(player, "grade"))) {
+        grade_object = json_node_get_object(json_object_get_member(player, "grade"));
+        if (contrast != NULL && json_object_has_member(grade_object, "contrast") &&
+            json_object_has_member(grade_object, "contrast") &&
+            JSON_NODE_HOLDS_VALUE(json_object_get_member(grade_object, "contrast"))) {
+            *contrast = (float) json_node_get_double(json_object_get_member(grade_object, "contrast"));
+        }
+        if (brightness != NULL && json_object_has_member(grade_object, "brightness") &&
+            JSON_NODE_HOLDS_VALUE(json_object_get_member(grade_object, "brightness"))) {
+            *brightness = (float) json_node_get_double(json_object_get_member(grade_object, "brightness"));
+        }
+        if (saturate != NULL && json_object_has_member(grade_object, "saturate") &&
+            JSON_NODE_HOLDS_VALUE(json_object_get_member(grade_object, "saturate"))) {
+            *saturate = (float) json_node_get_double(json_object_get_member(grade_object, "saturate"));
+        }
+    }
+    g_object_unref(parser);
+    g_free(text);
+}
+
 static gboolean shape_known(const char *shape)
 {
     return shape != NULL && (
@@ -121,6 +215,61 @@ typedef struct {
     double interval;
 } WorldTimer;
 
+typedef struct {
+    GraphicsPlacement *template;
+    GPtrArray *members;
+    int limit;
+} WorldPool;
+
+static void world_pool_free(gpointer data)
+{
+    WorldPool *pool = data;
+    if (pool == NULL) return;
+    graphics_placement_free(pool->template);
+    if (pool->members != NULL) g_ptr_array_free(pool->members, TRUE);
+    g_free(pool);
+}
+
+typedef struct {
+    double inverse_bind[16];
+} GraphicsSkinBone;
+
+typedef struct {
+    GPtrArray *bones;
+    int vertex_count;
+    int *joints;
+    double *weights;
+} GraphicsMeshSkin;
+
+static void mesh_skin_free(gpointer data)
+{
+    GraphicsMeshSkin *skin = data;
+    if (skin == NULL) return;
+    if (skin->bones != NULL) {
+        guint index;
+        for (index = 0; index < skin->bones->len; index++) g_free(g_ptr_array_index(skin->bones, index));
+        g_ptr_array_free(skin->bones, TRUE);
+    }
+    g_free(skin->joints);
+    g_free(skin->weights);
+    g_free(skin);
+}
+
+static void json_double_array16(JsonNode *node, double out[16])
+{
+    guint index;
+    for (index = 0; index < 16; index++) out[index] = index % 5 == 0 ? 1.0 : 0.0;
+    if (node == NULL || !JSON_NODE_HOLDS_ARRAY(node)) return;
+    {
+        JsonArray *array = json_node_get_array(node);
+        for (index = 0; index < 16 && index < json_array_get_length(array); index++) {
+            JsonNode *item = json_array_get_element(array, index);
+            if (item != NULL && JSON_NODE_HOLDS_VALUE(item)) out[index] = json_node_get_double(item);
+        }
+    }
+}
+
+
 struct _GraphicsWorld {
     char *view_id;
     GHashTable *nodes;
@@ -138,19 +287,75 @@ struct _GraphicsWorld {
     gboolean has_override;
     GraphicsCamera override;
     int serial;
+    int pool_serial;
+    GHashTable *pools;
+    GHashTable *replicated_paths;
+    GHashTable *replication_interest;
+    GHashTable *meshes3d;
+    GHashTable *mesh_skins;
+    GHashTable *materials;
     int timer_serial;
     char *error;
     GHashTable *sprites;
     GHashTable *clips;
     GHashTable *grabs;
+    GHashTable *hud_grabs;
+    GHashTable *fonts;
+    double viewport_width;
+    double viewport_height;
+    double safe_left;
+    double safe_top;
+    double safe_right;
+    double safe_bottom;
+    double gravity_x;
+    double gravity_y;
+    gboolean has_physics_matrix;
+    char physics_matrix[32][33];
+    GPtrArray *contacts2d;
+    GHashTable *audio_clips;
+    SoundMixer *mixer;
+    gboolean mixer_shared;
+    gpointer pp8;
+    GraphicsWorldRead pool_reader;
+    gpointer pool_reader_data;
+    gboolean shadows;
+    gboolean has_fog;
+    char *fog_color;
+    char *fog_mode;
+    double fog_start;
+    double fog_end;
+    double fog_density;
+    gboolean has_sky;
+    gboolean sky_is_faces;
+    char *sky_color;
+    char *sky_faces[6];
+    gboolean light_note;
+    GPtrArray *logs;
 };
+
+static const char *failf(GraphicsWorld *world, const char *format, ...);
 
 typedef struct {
     char *node_id;
     int index;
 } PointerGrab;
 
+static void mesh3d_free(gpointer data);
+static void mesh_skin_free(gpointer data);
+static void material_free(gpointer data);
+static gboolean part_type_is(const GraphicsPart *part, const char *type);
+static const GraphicsMesh3d *mesh3d_lookup(GraphicsWorld *world, const char *path);
 static void grab_free(gpointer data);
+static void contact_key2d_free(gpointer data);
+static const char *fill_physics_shapes2d(GraphicsWorld *world, WorldNode *node);
+static const char *step_physics2d(GraphicsWorld *world, double dt);
+static const char *step_physics3d(GraphicsWorld *world, double dt);
+static gboolean has_dynamic_body2d(const GraphicsWorld *world);
+static void start_awake_audio(GraphicsWorld *world, WorldNode *node);
+static gboolean part_is_type(const GraphicsPart *part, const char *type);
+static gboolean audio_flag(const GraphicsPart *part, const char *name, gboolean fallback);
+static const char *start_audio(GraphicsWorld *world, WorldNode *node, GraphicsPart *part,
+                                gboolean report);
 
 static const char *failf(GraphicsWorld *world, const char *format, ...) G_GNUC_PRINTF(2, 3);
 
@@ -249,6 +454,8 @@ void graphics_part_free(gpointer data)
     if (part->anim_states != NULL) g_ptr_array_free(part->anim_states, TRUE);
     if (part->anim_transitions != NULL) g_ptr_array_free(part->anim_transitions, TRUE);
     if (part->anim_parameters != NULL) g_hash_table_destroy(part->anim_parameters);
+    if (part->record != NULL) json_object_unref(part->record);
+    graphics_pp8_part_free(part);
     g_free(part);
 }
 
@@ -352,6 +559,13 @@ static void append_field_json(GString *out, const GraphicsField *field)
         }
     }
     g_string_append_c(out, ']');
+}
+
+char *graphics_field_canonical(const GraphicsField *field)
+{
+    GString *out = g_string_new("");
+    append_field_json(out, field);
+    return g_string_free(out, FALSE);
 }
 
 void graphics_field_free(gpointer data)
@@ -506,6 +720,12 @@ static GraphicsPart *part_copy(const GraphicsPart *part)
             g_hash_table_insert(copy->anim_parameters, g_strdup(key), cloned);
         }
     }
+    copy->physics_vx = part->physics_vx;
+    copy->physics_vy = part->physics_vy;
+    copy->physics_angular_velocity = part->physics_angular_velocity;
+    copy->record = NULL;
+    if (part->record != NULL) copy->record = graphics_schema_copy_object(part->record);
+    graphics_pp8_part_copy(part, copy);
     return copy;
 }
 
@@ -615,10 +835,42 @@ GraphicsWorld *graphics_world_new(const char *view_id)
     world->override.z = 3.4;
     world->override.fov = 45.0;
     world->override.size = 5.0;
+    world->pools = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, world_pool_free);
+    world->replicated_paths = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    world->replication_interest = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    world->meshes3d = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify) mesh3d_free);
+    world->mesh_skins = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify) mesh_skin_free);
+    world->materials = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, material_free);
     world->sprites = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
     world->clips = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, graphics_clip_free);
     world->grabs = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, grab_free);
+    world->hud_grabs = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, grab_free);
+    world->fonts = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify) json_object_unref);
+    world->gravity_x = 0.0;
+    world->gravity_y = 980.0;
+    world->audio_clips = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                               (GDestroyNotify) sound_clip_free);
+    world->mixer = sound_mixer_new();
+    world->mixer_shared = FALSE;
+    world->shadows = TRUE;
+    world->logs = g_ptr_array_new_with_free_func(g_free);
     return world;
+}
+
+static void release_owned_clip(gpointer key, gpointer value, gpointer data)
+{
+    (void) key;
+    sound_mixer_release_clip(data, value);
+}
+
+void graphics_world_use_shared_mixer(GraphicsWorld *world)
+{
+    SoundMixer *shared;
+    if (world == NULL || world->mixer_shared) return;
+    shared = sound_mixer_shared();
+    if (world->mixer != NULL && world->mixer != shared) sound_mixer_free(world->mixer);
+    world->mixer = shared;
+    world->mixer_shared = TRUE;
 }
 
 void graphics_world_free(GraphicsWorld *world)
@@ -630,9 +882,29 @@ void graphics_world_free(GraphicsWorld *world)
     if (world->timers != NULL) g_ptr_array_free(world->timers, TRUE);
     g_free(world->view_id);
     g_free(world->error);
+    if (world->pools != NULL) g_hash_table_destroy(world->pools);
+    if (world->meshes3d != NULL) g_hash_table_destroy(world->meshes3d);
+    if (world->mesh_skins != NULL) g_hash_table_destroy(world->mesh_skins);
+    if (world->materials != NULL) g_hash_table_destroy(world->materials);
     if (world->sprites != NULL) g_hash_table_destroy(world->sprites);
     if (world->clips != NULL) g_hash_table_destroy(world->clips);
     if (world->grabs != NULL) g_hash_table_destroy(world->grabs);
+    if (world->hud_grabs != NULL) g_hash_table_destroy(world->hud_grabs);
+    if (world->fonts != NULL) g_hash_table_destroy(world->fonts);
+    if (world->contacts2d != NULL) g_ptr_array_free(world->contacts2d, TRUE);
+    if (world->mixer_shared && world->mixer != NULL && world->audio_clips != NULL) {
+        g_hash_table_foreach(world->audio_clips, release_owned_clip, world->mixer);
+    }
+    if (world->audio_clips != NULL) g_hash_table_destroy(world->audio_clips);
+    if (world->mixer != NULL && !world->mixer_shared) sound_mixer_free(world->mixer);
+    g_free(world->fog_color);
+    g_free(world->fog_mode);
+    g_free(world->sky_color);
+    { int face; for (face = 0; face < 6; face++) g_free(world->sky_faces[face]); }
+    if (world->logs != NULL) g_ptr_array_free(world->logs, TRUE);
+    if (world->replicated_paths != NULL) g_hash_table_destroy(world->replicated_paths);
+    if (world->replication_interest != NULL) g_hash_table_destroy(world->replication_interest);
+    graphics_pp8_world_free(world);
     g_free(world);
 }
 
@@ -1125,9 +1397,15 @@ static const char *attach(GraphicsWorld *world, const GraphicsPlacement *spec, c
     }
     g_free(node->parent_id);
     node->parent_id = g_strdup(parent_id != NULL ? parent_id : "");
+    error = fill_physics_shapes2d(world, node);
+    if (error != NULL) {
+        g_hash_table_remove(world->nodes, node->id);
+        return error;
+    }
     insert_order(world, node->id, node->parent_id);
     queue_scripts(world, node, "awake");
     if (node_active(world, node)) queue_scripts(world, node, "onEnable");
+    start_awake_audio(world, node);
     if (spec->children != NULL) {
         for (index = 0; index < spec->children->len; index++) {
             error = attach(world, g_ptr_array_index(spec->children, index), node->id);
@@ -1519,6 +1797,9 @@ const char *graphics_world_set_component_enabled(GraphicsWorld *world, const cha
         gboolean was = part->enabled;
         char *fields = NULL;
         part->enabled = enabled;
+        if (part->record != NULL) {
+            json_object_set_boolean_member(part->record, "enabled", enabled);
+        }
         if (was != enabled && part->kind == GRAPHICS_PART_SCRIPT && node_active(world, node)) {
             const char *source = NULL;
             const char *type = NULL;
@@ -1566,6 +1847,10 @@ const char *graphics_world_add_component(GraphicsWorld *world, const char *id,
         queue_call(world, copy->on_enable, FALSE, "onEnable", node->id, fields);
         g_free(fields);
     }
+    if (part_is_type(copy, "audio") && copy->enabled &&
+        audio_flag(copy, "playOnAwake", FALSE) && node_active(world, node)) {
+        start_audio(world, node, copy, FALSE);
+    }
     return NULL;
 }
 
@@ -1589,6 +1874,7 @@ const char *graphics_world_remove_component(GraphicsWorld *world, const char *id
         if (node_active(world, node) && part->on_disable != NULL) disable_source = g_strdup(part->on_disable);
         if (part->on_destroy != NULL) destroy = g_strdup(part->on_destroy);
     }
+    if (part_is_type(part, "audio")) sound_mixer_stop(world->mixer, node->id);
     g_ptr_array_remove_index(node->parts, (guint) index);
     if (disable_source != NULL) queue_call(world, disable_source, FALSE, "onDisable", node->id, fields);
     if (destroy != NULL) queue_call(world, destroy, FALSE, "onDestroy", node->id, fields);
@@ -1598,12 +1884,263 @@ const char *graphics_world_remove_component(GraphicsWorld *world, const char *id
     return NULL;
 }
 
+static const char *part_type_name(const GraphicsPart *part)
+{
+    if (part == NULL) return NULL;
+    if (part->record != NULL && json_object_has_member(part->record, "type")) {
+        JsonNode *node = json_object_get_member(part->record, "type");
+        if (node != NULL && JSON_NODE_HOLDS_VALUE(node) &&
+            json_node_get_value_type(node) == G_TYPE_STRING) {
+            return json_node_get_string(node);
+        }
+    }
+    if (part->kind == GRAPHICS_PART_SPRITE) return "sprite";
+    if (part->kind == GRAPHICS_PART_MESH) return "mesh";
+    if (part->kind == GRAPHICS_PART_CAMERA) return "camera";
+    if (part->kind == GRAPHICS_PART_SCRIPT) return "script";
+    if (part->kind == GRAPHICS_PART_STICK) return "stick";
+    if (part->kind == GRAPHICS_PART_TOUCH) return "touchButton";
+    if (part->kind == GRAPHICS_PART_ANIMATOR) return "animator";
+    return NULL;
+}
+
+static gboolean part_is_type(const GraphicsPart *part, const char *type)
+{
+    const char *stored = part_type_name(part);
+    return stored != NULL && g_str_equal(stored, type);
+}
+
+static GraphicsPart *first_typed_part(WorldNode *node, const char *type)
+{
+    guint index;
+    if (node == NULL || node->parts == NULL) return NULL;
+    for (index = 0; index < node->parts->len; index++) {
+        GraphicsPart *part = g_ptr_array_index(node->parts, index);
+        if (part_is_type(part, type)) return part;
+    }
+    return NULL;
+}
+
+static const char *audio_text(const GraphicsPart *part, const char *name,
+                              const char *fallback)
+{
+    JsonNode *node;
+    if (part == NULL || part->record == NULL ||
+        !json_object_has_member(part->record, name)) return fallback;
+    node = json_object_get_member(part->record, name);
+    if (node != NULL && JSON_NODE_HOLDS_VALUE(node) &&
+        json_node_get_value_type(node) == G_TYPE_STRING) {
+        const char *text = json_node_get_string(node);
+        return text != NULL ? text : fallback;
+    }
+    return fallback;
+}
+
+static double audio_number(const GraphicsPart *part, const char *name, double fallback)
+{
+    JsonNode *node;
+    if (part == NULL || part->record == NULL ||
+        !json_object_has_member(part->record, name)) return fallback;
+    node = json_object_get_member(part->record, name);
+    if (node != NULL && JSON_NODE_HOLDS_VALUE(node) &&
+        (json_node_get_value_type(node) == G_TYPE_DOUBLE ||
+         json_node_get_value_type(node) == G_TYPE_INT64)) {
+        return json_node_get_double(node);
+    }
+    return fallback;
+}
+
+static gboolean audio_flag(const GraphicsPart *part, const char *name, gboolean fallback)
+{
+    JsonNode *node;
+    if (part == NULL || part->record == NULL ||
+        !json_object_has_member(part->record, name)) return fallback;
+    node = json_object_get_member(part->record, name);
+    if (node != NULL && JSON_NODE_HOLDS_VALUE(node) &&
+        json_node_get_value_type(node) == G_TYPE_BOOLEAN) {
+        return json_node_get_boolean(node);
+    }
+    return fallback;
+}
+
+static void audio_settings(GraphicsWorld *world, WorldNode *node, GraphicsPart *part,
+                           SoundVoiceSettings *settings)
+{
+    GraphicsPose source = world_pose(world, node);
+    GraphicsPose listener = { 0, 0, 0, 0, 0, 0, 0, 1, 1, 1 };
+    gboolean found = FALSE;
+    guint index;
+    GraphicsCamera camera;
+    double reference;
+    memset(settings, 0, sizeof *settings);
+    memset(&camera, 0, sizeof camera);
+    for (index = 0; index < world->order->len; index++) {
+        WorldNode *candidate = lookup_node(world, g_ptr_array_index(world->order, index));
+        GraphicsPart *heard;
+        if (candidate == NULL || candidate->removing || !node_active(world, candidate)) continue;
+        heard = first_typed_part(candidate, "listener");
+        if (heard == NULL || !heard->enabled) continue;
+        listener = world_pose(world, candidate);
+        found = TRUE;
+        break;
+    }
+    if (!found && graphics_world_effective_camera(world, &camera)) {
+        listener.x = camera.x;
+        listener.y = camera.y;
+        listener.z = camera.z;
+    }
+    {
+        double dx = source.x - listener.x;
+        double dy = source.y - listener.y;
+        double dz = source.z - listener.z;
+        reference = audio_number(part, "reference", 5.0);
+        settings->volume = audio_number(part, "volume", 1.0);
+        settings->pitch = audio_number(part, "pitch", 1.0);
+        if (!(settings->pitch > 0.0)) settings->pitch = 1.0;
+        settings->loop = audio_flag(part, "loop", FALSE);
+        settings->group = g_strdup(audio_text(part, "group", "sfx"));
+        settings->spatial = audio_number(part, "spatial", 0.0);
+        settings->reference = reference > 0.0 ? reference : 5.0;
+        settings->distance = sqrt(dx * dx + dy * dy + dz * dz);
+        settings->pan = dx;
+    }
+}
+
+static const char *start_audio(GraphicsWorld *world, WorldNode *node, GraphicsPart *part,
+                                gboolean report)
+{
+    const char *clip_name = audio_text(part, "clip", "");
+    SoundClip *clip = g_hash_table_lookup(world->audio_clips, clip_name);
+    SoundVoiceSettings settings;
+    if (clip == NULL) {
+        if (report) return failf(world, "Unknown sound '%s'.", clip_name);
+        return NULL;
+    }
+    audio_settings(world, node, part, &settings);
+    sound_mixer_play(world->mixer, node->id, clip, &settings);
+    sound_voice_settings_clear(&settings);
+    return NULL;
+}
+
+static void start_awake_audio(GraphicsWorld *world, WorldNode *node)
+{
+    GraphicsPart *part;
+    if (world == NULL || node == NULL || node->removing || !node_active(world, node)) return;
+    part = first_typed_part(node, "audio");
+    if (part == NULL || !part->enabled || !audio_flag(part, "playOnAwake", FALSE)) return;
+    start_audio(world, node, part, FALSE);
+}
+
+const char *graphics_world_define_audio(GraphicsWorld *world, const char *clip_name,
+                                        const float *samples, int frames, int channels,
+                                        int rate)
+{
+    SoundClip *clip;
+    if (world == NULL) return "Graphics is unavailable.";
+    if (clip_name == NULL || clip_name[0] == '\0') return "audio clip path must be a string.";
+    clip = sound_clip_new(samples, frames, channels, rate);
+    if (clip == NULL) return "Invalid PCM audio.";
+    g_hash_table_replace(world->audio_clips, g_strdup(clip_name), clip);
+    return NULL;
+}
+
+const char *graphics_world_decode_audio_wav(GraphicsWorld *world, const char *clip_name,
+                                            const guint8 *data, gsize length)
+{
+    GError *error = NULL;
+    SoundClip *clip;
+    if (world == NULL) return "Graphics is unavailable.";
+    if (clip_name == NULL || clip_name[0] == '\0') return "audio clip path must be a string.";
+    clip = sound_clip_from_wav(data, length, &error);
+    if (clip == NULL) {
+        const char *result = failf(world, "%s", error != NULL ? error->message : "Audio must be PCM WAV.");
+        g_clear_error(&error);
+        return result;
+    }
+    g_hash_table_replace(world->audio_clips, g_strdup(clip_name), clip);
+    return NULL;
+}
+
+const char *graphics_world_update_audio(GraphicsWorld *world)
+{
+    guint index;
+    if (world == NULL) return "Graphics is unavailable.";
+    for (index = 0; index < world->order->len; index++) {
+        WorldNode *node = lookup_node(world, g_ptr_array_index(world->order, index));
+        GraphicsPart *part;
+        SoundVoiceSettings settings;
+        if (node == NULL || node->removing) continue;
+        part = first_typed_part(node, "audio");
+        if (part == NULL) continue;
+        audio_settings(world, node, part, &settings);
+        sound_mixer_update(world->mixer, node->id, &settings);
+        sound_voice_settings_clear(&settings);
+    }
+    return NULL;
+}
+
+const char *graphics_world_audio(GraphicsWorld *world, const char *id, const char *action)
+{
+    WorldNode *node;
+    GraphicsPart *part;
+    const char *error;
+    if (world == NULL) return "Graphics is unavailable.";
+    error = require_node(world, id, "audio", &node);
+    if (error != NULL) return error;
+    part = first_typed_part(node, "audio");
+    if (part == NULL) return failf(world, "Graphics object '%s' has no audio.", id);
+    if (action == NULL) action = "";
+    if (g_str_equal(action, "play")) return start_audio(world, node, part, TRUE);
+    if (g_str_equal(action, "stop")) {
+        sound_mixer_stop(world->mixer, id);
+        return NULL;
+    }
+    return failf(world, "Unknown audio action '%s'.", action);
+}
+
+const char *graphics_world_mix(GraphicsWorld *world, const char *group, double volume)
+{
+    const char *error = NULL;
+    if (world == NULL) return "Graphics is unavailable.";
+    if (!sound_mixer_mix(world->mixer, group, volume, &error)) {
+        const char *result = failf(world, "%s", error != NULL ? error : "Unknown mix group.");
+        g_free((gpointer) error);
+        return result;
+    }
+    return NULL;
+}
+
+const char *graphics_world_play_legacy(GraphicsWorld *world, const char *clip_name)
+{
+    SoundClip *clip;
+    if (world == NULL) return "Graphics is unavailable.";
+    clip = g_hash_table_lookup(world->audio_clips, clip_name != NULL ? clip_name : "");
+    if (clip == NULL) return failf(world, "Unknown sound '%s'.", clip_name != NULL ? clip_name : "");
+    sound_mixer_play_legacy(world->mixer, clip);
+    return NULL;
+}
+
+void graphics_world_stop_legacy(GraphicsWorld *world)
+{
+    if (world != NULL) sound_mixer_stop_legacy(world->mixer);
+}
+
+gint16 *graphics_world_render_audio(GraphicsWorld *world, int frames, gboolean *active)
+{
+    gint16 *output;
+    gboolean any = FALSE;
+    if (world == NULL || frames <= 0) return NULL;
+    output = g_new0(gint16, (gsize) frames * 2);
+    any = sound_mixer_render(world->mixer, frames, output);
+    if (active != NULL) *active = any;
+    return output;
+}
+
 const char *graphics_world_components(GraphicsWorld *world, const char *id, const char *type,
                                       GPtrArray **parts_out, GArray **indexes_out)
 {
     WorldNode *node;
     const char *error;
-    int kind = -1;
     GPtrArray *parts;
     GArray *indexes;
     guint index;
@@ -1613,18 +2150,15 @@ const char *graphics_world_components(GraphicsWorld *world, const char *id, cons
     error = require_node(world, id, "components", &node);
     if (error != NULL) return error;
     if (type == NULL) return "components requires a string.";
-    if (g_str_equal(type, "sprite")) kind = GRAPHICS_PART_SPRITE;
-    else if (g_str_equal(type, "mesh")) kind = GRAPHICS_PART_MESH;
-    else if (g_str_equal(type, "camera")) kind = GRAPHICS_PART_CAMERA;
-    else if (g_str_equal(type, "script")) kind = GRAPHICS_PART_SCRIPT;
-    else return failf(world, "Unknown component type '%s'.", type);
+    if (!graphics_schema_known(type)) return failf(world, "Unknown component type '%s'.", type);
     parts = g_ptr_array_new_with_free_func(graphics_part_free);
     indexes = g_array_new(FALSE, FALSE, sizeof(int));
     if (node->parts != NULL) {
         for (index = 0; index < node->parts->len; index++) {
             GraphicsPart *part = g_ptr_array_index(node->parts, index);
+            const char *stored_type = part_type_name(part);
             int stored = (int) index;
-            if (part->kind != kind) continue;
+            if (stored_type == NULL || !g_str_equal(stored_type, type)) continue;
             g_ptr_array_add(parts, part_copy(part));
             g_array_append_val(indexes, stored);
         }
@@ -1633,6 +2167,34 @@ const char *graphics_world_components(GraphicsWorld *world, const char *id, cons
     else g_ptr_array_free(parts, TRUE);
     if (indexes_out != NULL) *indexes_out = indexes;
     else g_array_free(indexes, TRUE);
+    return NULL;
+}
+
+const char *graphics_world_component_field(GraphicsWorld *world, const char *id,
+                                          const char *type, const char *name,
+                                          char **encoded)
+{
+    WorldNode *node;
+    const char *error;
+    guint index;
+    if (encoded != NULL) *encoded = NULL;
+    if (world == NULL) return "Graphics is unavailable.";
+    error = require_node(world, id, "components", &node);
+    if (error != NULL) return error;
+    if (type == NULL || !graphics_schema_known(type)) {
+        return failf(world, "Unknown component type '%s'.", type != NULL ? type : "");
+    }
+    if (node->parts == NULL) return NULL;
+    for (index = 0; index < node->parts->len; index++) {
+        GraphicsPart *part = g_ptr_array_index(node->parts, index);
+        const char *stored_type = part_type_name(part);
+        JsonNode *member;
+        if (stored_type == NULL || !g_str_equal(stored_type, type) || part->record == NULL) continue;
+        if (name == NULL || !json_object_has_member(part->record, name)) return NULL;
+        member = json_object_get_member(part->record, name);
+        if (encoded != NULL) *encoded = graphics_schema_canonical(member);
+        return NULL;
+    }
     return NULL;
 }
 
@@ -1686,7 +2248,62 @@ const char *graphics_world_set_field(GraphicsWorld *world, const char *id, int i
     next->name = g_strdup(name);
     graphics_field_free(g_ptr_array_index(part->fields, found));
     g_ptr_array_index(part->fields, found) = next;
+    if (part->record != NULL) {
+        char *json = graphics_fields_json(part->fields);
+        JsonParser *parser = json_parser_new();
+        if (json == NULL) json = g_strdup("{}");
+        if (json_parser_load_from_data(parser, json, -1, NULL)) {
+            JsonNode *root = json_parser_get_root(parser);
+            if (root != NULL && JSON_NODE_HOLDS_OBJECT(root)) {
+                JsonObject *fields = json_node_get_object(root);
+                json_object_ref(fields);
+                json_object_set_object_member(part->record, "fields", fields);
+            }
+        }
+        g_object_unref(parser);
+        g_free(json);
+    }
     return NULL;
+}
+
+const char *graphics_world_field(GraphicsWorld *world, const char *id, int index,
+                                 const char *name, GraphicsField **out)
+{
+    GraphicsPart *part;
+    const char *error;
+    int found;
+    if (out != NULL) *out = NULL;
+    if (world == NULL) return "Graphics is unavailable.";
+    error = script_at(world, id, index, "field", &part);
+    if (error != NULL) return error;
+    if (name == NULL || name[0] == '\0') return "script field name must be a non-empty string.";
+    found = find_field(part->fields, name);
+    if (found < 0) return failf(world, "script has no field '%s'.", name);
+    if (out != NULL) *out = graphics_field_copy(g_ptr_array_index(part->fields, found));
+    return NULL;
+}
+
+const char *graphics_world_animator(GraphicsWorld *world, const char *id,
+                                   char **state, double *time)
+{
+    WorldNode *node;
+    const char *error;
+    guint index;
+    if (state != NULL) *state = NULL;
+    if (time != NULL) *time = 0.0;
+    if (world == NULL) return "Graphics is unavailable.";
+    error = require_node(world, id, "animator", &node);
+    if (error != NULL) return error;
+    if (node->parts != NULL) {
+        for (index = 0; index < node->parts->len; index++) {
+            GraphicsPart *part = g_ptr_array_index(node->parts, index);
+            if (part->kind != GRAPHICS_PART_ANIMATOR) continue;
+            if (state != NULL) *state = g_strdup(part->anim_state != NULL ? part->anim_state : "");
+            if (time != NULL) *time = part->anim_time;
+            return NULL;
+        }
+    }
+    return failf(world, "Graphics object '%s' has no animator.", id != NULL ? id : "");
 }
 
 static void forget_node(GraphicsWorld *world, const char *id)
@@ -1763,6 +2380,7 @@ const char *graphics_world_remove(GraphicsWorld *world, const char *id)
         }
         live = node_active(world, node);
         node->removing = TRUE;
+        sound_mixer_stop(world->mixer, node->id);
         slots = ordered_script_indexes(node);
         for (part_index = 0; part_index < slots->len; part_index++) {
             guint slot = g_array_index(slots, guint, part_index);
@@ -1796,6 +2414,669 @@ const char *graphics_world_remove(GraphicsWorld *world, const char *id)
     return NULL;
 }
 
+static void decorate_sprite(GraphicsWorld *world, GraphicsPart *part, const GraphicsPose *pose,
+                            GraphicsVisual *visual);
+
+typedef struct {
+    int kind;
+    double r, g, b;
+    double intensity, range, angle;
+    double x, y, z;
+    double dx, dy, dz;
+    gboolean shadow;
+} Pp13Light;
+
+static void pp13_light_direction(double rx, double ry, double rz,
+                                 double *dx, double *dy, double *dz)
+{
+    double x = 0.0, y = 0.0, z = 1.0;
+    double c, s, nx, ny, nz;
+    c = cos(rx * G_PI / 180.0); s = sin(rx * G_PI / 180.0);
+    ny = y * c - z * s; nz = y * s + z * c; y = ny; z = nz;
+    c = cos(ry * G_PI / 180.0); s = sin(ry * G_PI / 180.0);
+    nx = x * c + z * s; nz = -x * s + z * c; x = nx; z = nz;
+    c = cos(rz * G_PI / 180.0); s = sin(rz * G_PI / 180.0);
+    nx = x * c - y * s; ny = x * s + y * c;
+    *dx = -nx; *dy = -ny; *dz = -z;
+}
+
+static void pp13_parse_rgb(const char *hex, double rgb[3])
+{
+    unsigned int value = 0;
+    if (hex == NULL || hex[0] != '#' || strlen(hex) < 7) {
+        rgb[0] = rgb[1] = rgb[2] = 1.0;
+        return;
+    }
+    if (sscanf(hex + 1, "%06x", &value) != 1) {
+        rgb[0] = rgb[1] = rgb[2] = 1.0;
+        return;
+    }
+    rgb[0] = ((value >> 16) & 0xff) / 255.0;
+    rgb[1] = ((value >> 8) & 0xff) / 255.0;
+    rgb[2] = (value & 0xff) / 255.0;
+}
+
+static void pp13_gather_lights(GraphicsWorld *world, GArray *lights)
+{
+    guint index;
+    if (world == NULL || lights == NULL) return;
+    for (index = 0; index < world->order->len; index++) {
+        WorldNode *node = lookup_node(world, g_ptr_array_index(world->order, index));
+        guint part_index;
+        if (node == NULL || node->removing || !node_active(world, node) || node->parts == NULL) continue;
+        for (part_index = 0; part_index < node->parts->len; part_index++) {
+            GraphicsPart *part = g_ptr_array_index(node->parts, part_index);
+            const char *kind_text;
+            GraphicsPose pose;
+            Pp13Light light;
+            double rgb[3];
+            if (!part->enabled || !part_is_type(part, "light")) continue;
+            kind_text = audio_text(part, "kind", "directional");
+            light.kind = g_str_equal(kind_text, "point") ? 1 :
+                (g_str_equal(kind_text, "spot") ? 2 : 0);
+            pp13_parse_rgb(audio_text(part, "color", "#ffffff"), rgb);
+            light.r = rgb[0]; light.g = rgb[1]; light.b = rgb[2];
+            light.intensity = audio_number(part, "intensity", 1.0);
+            light.range = audio_number(part, "range", 10.0);
+            light.angle = audio_number(part, "angle", 30.0);
+            light.shadow = audio_flag(part, "shadow", FALSE);
+            pose = world_pose(world, node);
+            light.x = pose.x; light.y = pose.y; light.z = pose.z;
+            pp13_light_direction(pose.rotation_x, pose.rotation_y, pose.rotation_z,
+                                 &light.dx, &light.dy, &light.dz);
+            g_array_append_val(lights, light);
+        }
+    }
+}
+
+static void pp13_lit_color(const GraphicsWorld *world, const char *hex, double x, double y, double z,
+                           char *out, size_t out_size)
+{
+    GArray *lights = g_array_new(FALSE, FALSE, sizeof(Pp13Light));
+    double base[3], sum[3] = { 0.0, 0.0, 0.0 };
+    int points = 0;
+    guint index;
+    unsigned int bytes[3];
+    pp13_parse_rgb(hex, base);
+    pp13_gather_lights((GraphicsWorld *) world, lights);
+    for (index = 0; index < lights->len; index++) {
+        Pp13Light *light = &g_array_index(lights, Pp13Light, index);
+        double intensity = light->intensity;
+        double gain = 1.0;
+        if (light->kind == 0) {
+            sum[0] += light->r * intensity;
+            sum[1] += light->g * intensity;
+            sum[2] += light->b * intensity;
+            continue;
+        }
+        if (light->kind != 1 && light->kind != 2) continue;
+        if (points >= 4) continue;
+        points += 1;
+        {
+            double dx = x - light->x, dy = y - light->y, dz = z - light->z;
+            double distance = sqrt(dx * dx + dy * dy + dz * dz);
+            double span = light->range > 0.0 ? light->range : 10.0;
+            gain = 1.0 / (1.0 + (distance * distance) / (span * span));
+            if (light->kind == 2) {
+                double ldx = light->dx;
+                double ldy = light->dy != 0.0 ? light->dy : -1.0;
+                double ldz = light->dz;
+                double reach = sqrt(ldx * ldx + ldy * ldy + ldz * ldz);
+                double dot, limit;
+                if (reach == 0.0) reach = 1.0;
+                dot = distance == 0.0 ? 1.0 : -(dx * ldx + dy * ldy + dz * ldz) / (distance * reach);
+                limit = cos((light->angle * G_PI) / 180.0);
+                if (dot <= limit) gain = 0.0;
+            }
+        }
+        sum[0] += light->r * intensity * gain;
+        sum[1] += light->g * intensity * gain;
+        sum[2] += light->b * intensity * gain;
+    }
+    g_array_free(lights, TRUE);
+    bytes[0] = (unsigned int) (floor(fmin(1.0, fmax(0.0, base[0] * sum[0])) * 255.0 + 0.5));
+    bytes[1] = (unsigned int) (floor(fmin(1.0, fmax(0.0, base[1] * sum[1])) * 255.0 + 0.5));
+    bytes[2] = (unsigned int) (floor(fmin(1.0, fmax(0.0, base[2] * sum[2])) * 255.0 + 0.5));
+    if (hex != NULL && strlen(hex) == 9) {
+        g_snprintf(out, out_size, "#%02x%02x%02x%c%c", bytes[0], bytes[1], bytes[2],
+                   g_ascii_tolower(hex[7]), g_ascii_tolower(hex[8]));
+    } else {
+        g_snprintf(out, out_size, "#%02x%02x%02x", bytes[0], bytes[1], bytes[2]);
+    }
+}
+
+static void pp13_note_lights(GraphicsWorld *world)
+{
+    GArray *lights;
+    if (world == NULL) return;
+    lights = g_array_new(FALSE, FALSE, sizeof(Pp13Light));
+    pp13_gather_lights(world, lights);
+    if (lights->len > 4 && !world->light_note) {
+        world->light_note = TRUE;
+        if (world->logs != NULL) g_ptr_array_add(world->logs, g_strdup("Light limit is 4."));
+    }
+    g_array_free(lights, TRUE);
+}
+
+void graphics_world_set_fog(GraphicsWorld *world, gboolean present, const char *color,
+                            const char *mode, double start, double end, double density)
+{
+    int face;
+    if (world == NULL) return;
+    world->has_fog = present ? TRUE : FALSE;
+    g_free(world->fog_color);
+    g_free(world->fog_mode);
+    world->fog_color = g_strdup(color != NULL ? color : "#101418");
+    world->fog_mode = g_strdup(mode != NULL ? mode : "linear");
+    world->fog_start = start;
+    world->fog_end = end;
+    world->fog_density = density;
+    (void) face;
+}
+
+void graphics_world_set_sky(GraphicsWorld *world, gboolean present, const char *color,
+                            const char *const faces[6])
+{
+    int face;
+    if (world == NULL) return;
+    world->has_sky = present ? TRUE : FALSE;
+    world->sky_is_faces = faces != NULL ? TRUE : FALSE;
+    g_free(world->sky_color);
+    world->sky_color = g_strdup(color != NULL ? color : "");
+    for (face = 0; face < 6; face++) {
+        g_free(world->sky_faces[face]);
+        world->sky_faces[face] = faces != NULL && faces[face] != NULL ? g_strdup(faces[face]) : NULL;
+    }
+}
+
+void graphics_world_set_quality(GraphicsWorld *world, gboolean shadows)
+{
+    if (world != NULL) world->shadows = shadows ? TRUE : FALSE;
+}
+
+gboolean graphics_world_shadows(const GraphicsWorld *world)
+{
+    return world != NULL ? world->shadows : TRUE;
+}
+
+gboolean graphics_world_has_fog(const GraphicsWorld *world)
+{
+    return world != NULL && world->has_fog;
+}
+
+gboolean graphics_world_has_sky(const GraphicsWorld *world)
+{
+    return world != NULL && world->has_sky;
+}
+
+typedef struct {
+    char *mesh_key;
+    char *material_key;
+    gboolean transparent;
+    gboolean skinned;
+    GPtrArray *instances;
+} MeshCallGroup;
+
+static char *material_call_key(const GraphicsMaterial *material)
+{
+    if (material == NULL) return g_strdup("");
+    return g_strdup_printf("%s\x1f%s\x1f%s\x1f%s", material->shader, material->albedo,
+                           material->blend, material->color);
+}
+
+static void append_mesh_key_parts(GString *out, const char *text)
+{
+    const char *cursor = text != NULL ? text : "";
+    gboolean first = TRUE;
+    while (TRUE) {
+        const char *split = strchr(cursor, '\x1f');
+        if (!first) g_string_append(out, "\\u0000");
+        first = FALSE;
+        if (split == NULL) {
+            append_json_string(out, cursor);
+            break;
+        }
+        {
+            char *part = g_strndup(cursor, (gsize) (split - cursor));
+            append_json_string(out, part);
+            g_free(part);
+        }
+        cursor = split + 1;
+    }
+}
+
+char *graphics_world_mesh_calls_json(GraphicsWorld *world)
+{
+    GPtrArray *visuals;
+    GPtrArray *groups;
+    GString *out;
+    guint index, group_index;
+    if (world == NULL) return g_strdup("[]");
+    visuals = graphics_world_visuals(world);
+    groups = g_ptr_array_new();
+    for (index = 0; index < visuals->len; index++) {
+        GraphicsVisual *visual = g_ptr_array_index(visuals, index);
+        gboolean transparent;
+        gboolean shared;
+        char *mesh_key;
+        char *material_key;
+        MeshCallGroup *last = NULL;
+        MeshCallGroup *group;
+        if (visual->kind != GRAPHICS_PART_MESH) continue;
+        transparent = visual->material != NULL && g_str_equal(visual->material->blend, "alpha") &&
+            !(visual->material->cutoff > 0.0);
+        shared = !transparent && !visual->skinned;
+        mesh_key = visual->mesh != NULL ? g_strdup(visual->mesh_path != NULL ? visual->mesh_path : "")
+            : g_strdup(visual->shape != NULL ? visual->shape : "box");
+        material_key = material_call_key(visual->material);
+        if (groups->len > 0) last = g_ptr_array_index(groups, groups->len - 1);
+        if (shared && last != NULL && !last->transparent && !last->skinned &&
+            g_str_equal(last->mesh_key, mesh_key) && g_str_equal(last->material_key, material_key)) {
+            group = last;
+        } else {
+            group = g_new0(MeshCallGroup, 1);
+            group->mesh_key = g_strdup(mesh_key);
+            group->material_key = g_strdup(material_key);
+            group->transparent = transparent;
+            group->skinned = visual->skinned;
+            group->instances = g_ptr_array_new();
+            g_ptr_array_add(groups, group);
+        }
+        g_ptr_array_add(group->instances, visual);
+        g_free(mesh_key);
+        g_free(material_key);
+    }
+    out = g_string_new("[");
+    for (group_index = 0; group_index < groups->len; group_index++) {
+        MeshCallGroup *group = g_ptr_array_index(groups, group_index);
+        gboolean shared = !group->transparent && !group->skinned;
+        if (group_index > 0) g_string_append_c(out, ',');
+        g_string_append(out, "{\"key\":");
+        if (shared) {
+            g_string_append_c(out, '"');
+            {
+                GString *escaped = g_string_new("");
+                append_json_string(escaped, group->mesh_key);
+                g_string_append_len(out, escaped->str + 1, (gssize) escaped->len - 2);
+                g_string_free(escaped, TRUE);
+            }
+            g_string_append(out, "\\u0000");
+            {
+                const char *cursor = group->material_key;
+                gboolean first = TRUE;
+                while (TRUE) {
+                    const char *split = strchr(cursor, '\x1f');
+                    GString *escaped;
+                    if (!first) g_string_append(out, "\\u0000");
+                    first = FALSE;
+                    escaped = g_string_new("");
+                    if (split == NULL) append_json_string(escaped, cursor);
+                    else {
+                        char *part = g_strndup(cursor, (gsize) (split - cursor));
+                        append_json_string(escaped, part);
+                        g_free(part);
+                    }
+                    g_string_append_len(out, escaped->str + 1, (gssize) escaped->len - 2);
+                    g_string_free(escaped, TRUE);
+                    if (split == NULL) break;
+                    cursor = split + 1;
+                }
+            }
+            g_string_append_c(out, '"');
+        } else {
+            g_string_append(out, "\"\"");
+        }
+        g_string_append(out, ",\"mesh\":");
+        append_json_string(out, group->mesh_key);
+        g_string_append(out, ",\"material\":\"");
+        {
+            const char *cursor = group->material_key;
+            gboolean first = TRUE;
+            while (TRUE) {
+                const char *split = strchr(cursor, '\x1f');
+                GString *escaped;
+                if (!first) g_string_append(out, "\\u0000");
+                first = FALSE;
+                escaped = g_string_new("");
+                if (split == NULL) append_json_string(escaped, cursor);
+                else {
+                    char *part = g_strndup(cursor, (gsize) (split - cursor));
+                    append_json_string(escaped, part);
+                    g_free(part);
+                }
+                g_string_append_len(out, escaped->str + 1, (gssize) escaped->len - 2);
+                g_string_free(escaped, TRUE);
+                if (split == NULL) break;
+                cursor = split + 1;
+            }
+        }
+        g_string_append(out, "\",\"blend\":");
+        append_json_string(out, group->transparent ? "alpha" : "opaque");
+        g_string_append(out, ",\"instances\":[");
+        for (index = 0; index < group->instances->len; index++) {
+            GraphicsVisual *visual = g_ptr_array_index(group->instances, index);
+            if (index > 0) g_string_append_c(out, ',');
+            g_string_append(out, "{\"x\":"); append_json_number(out, visual->x);
+            g_string_append(out, ",\"y\":"); append_json_number(out, visual->y);
+            g_string_append(out, ",\"z\":"); append_json_number(out, visual->z);
+            g_string_append(out, ",\"rotationX\":"); append_json_number(out, visual->rotation_x);
+            g_string_append(out, ",\"rotationY\":"); append_json_number(out, visual->rotation_y);
+            g_string_append(out, ",\"rotationZ\":"); append_json_number(out, visual->rotation_z);
+            g_string_append(out, ",\"width\":"); append_json_number(out, visual->width);
+            g_string_append(out, ",\"height\":"); append_json_number(out, visual->height);
+            g_string_append(out, ",\"depth\":"); append_json_number(out, visual->depth);
+            g_string_append(out, ",\"color\":"); append_json_string(out, visual->color != NULL ? visual->color : "#ffffff");
+            g_string_append_c(out, '}');
+        }
+        g_string_append(out, "]}");
+    }
+    g_string_append_c(out, ']');
+    for (group_index = 0; group_index < groups->len; group_index++) {
+        MeshCallGroup *group = g_ptr_array_index(groups, group_index);
+        g_free(group->mesh_key);
+        g_free(group->material_key);
+        g_ptr_array_free(group->instances, TRUE);
+        g_free(group);
+    }
+    g_ptr_array_free(groups, TRUE);
+    g_ptr_array_free(visuals, TRUE);
+    return g_string_free(out, FALSE);
+}
+
+char *graphics_world_shadow_passes_json(GraphicsWorld *world)
+{
+    GArray *lights = g_array_new(FALSE, FALSE, sizeof(Pp13Light));
+    gboolean depth = FALSE;
+    guint index;
+    pp13_gather_lights(world, lights);
+    if (world == NULL || world->shadows) {
+        for (index = 0; index < lights->len && index < 4; index++) {
+            Pp13Light *light = &g_array_index(lights, Pp13Light, index);
+            if (light->kind == 0 && light->shadow) {
+                depth = TRUE;
+                break;
+            }
+        }
+    }
+    g_array_free(lights, TRUE);
+    if (depth) {
+        return g_strdup("[{\"pass\":\"depth\",\"size\":1024,\"bias\":0.005,\"clamp\":50},"
+                        "{\"pass\":\"color\",\"samples\":true}]");
+    }
+    return g_strdup("[{\"pass\":\"color\"}]");
+}
+
+double graphics_world_fog_factor(GraphicsWorld *world, double distance)
+{
+    double t;
+    if (world == NULL || !world->has_fog) return 0.0;
+    if (world->fog_mode != NULL && g_str_equal(world->fog_mode, "exp")) {
+        double density = world->fog_density;
+        return 1.0 - exp(-density * distance);
+    }
+    if (world->fog_end == world->fog_start) {
+        return distance >= world->fog_end ? 1.0 : 0.0;
+    }
+    t = (distance - world->fog_start) / (world->fog_end - world->fog_start);
+    if (t < 0.0) return 0.0;
+    if (t > 1.0) return 1.0;
+    return t;
+}
+
+char *graphics_world_render_info_json(GraphicsWorld *world)
+{
+    GString *out = g_string_new("{\"fog\":");
+    int face;
+    if (world == NULL || !world->has_fog) {
+        g_string_append(out, "null");
+    } else {
+        g_string_append(out, "{\"color\":");
+        append_json_string(out, world->fog_color != NULL ? world->fog_color : "#101418");
+        g_string_append(out, ",\"mode\":");
+        append_json_string(out, world->fog_mode != NULL ? world->fog_mode : "linear");
+        g_string_append(out, ",\"start\":");
+        append_json_number(out, world->fog_start);
+        g_string_append(out, ",\"end\":");
+        append_json_number(out, world->fog_end);
+        g_string_append(out, ",\"density\":");
+        append_json_number(out, world->fog_density);
+        g_string_append_c(out, '}');
+    }
+    g_string_append(out, ",\"sky\":");
+    if (world == NULL || !world->has_sky) {
+        g_string_append(out, "null");
+    } else if (world->sky_is_faces) {
+        g_string_append(out, "{\"faces\":[");
+        for (face = 0; face < 6; face++) {
+            if (face > 0) g_string_append_c(out, ',');
+            append_json_string(out, world->sky_faces[face] != NULL ? world->sky_faces[face] : "");
+        }
+        g_string_append(out, "]}");
+    } else {
+        append_json_string(out, world->sky_color != NULL ? world->sky_color : "");
+    }
+    g_string_append(out, ",\"quality\":{\"shadows\":");
+    g_string_append(out, world == NULL || world->shadows ? "true" : "false");
+    g_string_append(out, "}}");
+    return g_string_free(out, FALSE);
+}
+
+gboolean graphics_world_fog_rgb(GraphicsWorld *world, float rgb[3])
+{
+    double parsed[3];
+    if (world == NULL || !world->has_fog) return FALSE;
+    pp13_parse_rgb(world->fog_color != NULL ? world->fog_color : "#101418", parsed);
+    rgb[0] = (float) parsed[0];
+    rgb[1] = (float) parsed[1];
+    rgb[2] = (float) parsed[2];
+    return TRUE;
+}
+
+gboolean graphics_world_sky_rgb(GraphicsWorld *world, float rgb[3])
+{
+    double parsed[3];
+    if (world == NULL || !world->has_sky || world->sky_is_faces) return FALSE;
+    if (world->sky_color == NULL || world->sky_color[0] != '#' || strlen(world->sky_color) < 7) return FALSE;
+    pp13_parse_rgb(world->sky_color, parsed);
+    rgb[0] = (float) parsed[0];
+    rgb[1] = (float) parsed[1];
+    rgb[2] = (float) parsed[2];
+    return TRUE;
+}
+
+char *graphics_world_logs_json(GraphicsWorld *world)
+{
+    GString *out = g_string_new("[");
+    guint index;
+    for (index = 0; world != NULL && world->logs != NULL && index < world->logs->len; index++) {
+        if (index > 0) g_string_append_c(out, ',');
+        append_json_string(out, g_ptr_array_index(world->logs, index));
+    }
+    g_string_append_c(out, ']');
+    return g_string_free(out, FALSE);
+}
+static GPtrArray *slice_visuals(GraphicsWorld *world, WorldNode *node, GraphicsPart *part,
+                                const char *id);
+
+static char *lod_mesh_path(WorldNode *node, const GraphicsPose *pose, const GraphicsCamera *camera)
+{
+    guint part_index;
+    for (part_index = 0; part_index < node->parts->len; part_index++) {
+        GraphicsPart *part = g_ptr_array_index(node->parts, part_index);
+        JsonNode *levels_node;
+        JsonArray *levels;
+        guint index, count;
+        double distance;
+        char *best = NULL;
+        double best_distance = 0.0;
+        const char *chosen = NULL;
+        if (!part->enabled || part->record == NULL || !part_type_is(part, "lod")) continue;
+        if (!json_object_has_member(part->record, "levels")) continue;
+        levels_node = json_object_get_member(part->record, "levels");
+        if (!JSON_NODE_HOLDS_ARRAY(levels_node)) continue;
+        levels = json_node_get_array(levels_node);
+        count = json_array_get_length(levels);
+        if (count == 0) continue;
+        distance = sqrt((pose->x - camera->x) * (pose->x - camera->x) +
+                        (pose->y - camera->y) * (pose->y - camera->y) +
+                        (pose->z - camera->z) * (pose->z - camera->z));
+        for (index = 0; index < count; index++) {
+            JsonNode *level_node = json_array_get_element(levels, index);
+            JsonObject *level;
+            const char *mesh;
+            double level_distance;
+            if (level_node == NULL || !JSON_NODE_HOLDS_OBJECT(level_node)) continue;
+            level = json_node_get_object(level_node);
+            if (!json_object_has_member(level, "mesh")) continue;
+            mesh = json_object_get_string_member_with_default(level, "mesh", "");
+            if (mesh == NULL || mesh[0] == '\0') continue;
+            level_distance = json_object_has_member(level, "distance")
+                ? json_object_get_double_member_with_default(level, "distance", 0.0) : 0.0;
+            if (best == NULL || level_distance > best_distance) {
+                g_free(best);
+                best = g_strdup(mesh);
+                best_distance = level_distance;
+            }
+        }
+        if (best == NULL) continue;
+        chosen = NULL;
+        for (index = 0; index < count; index++) {
+            JsonNode *level_node = json_array_get_element(levels, index);
+            JsonObject *level;
+            const char *mesh;
+            double level_distance;
+            if (level_node == NULL || !JSON_NODE_HOLDS_OBJECT(level_node)) continue;
+            level = json_node_get_object(level_node);
+            if (!json_object_has_member(level, "mesh")) continue;
+            mesh = json_object_get_string_member_with_default(level, "mesh", "");
+            if (mesh == NULL || mesh[0] == '\0') continue;
+            level_distance = json_object_has_member(level, "distance")
+                ? json_object_get_double_member_with_default(level, "distance", 0.0) : 0.0;
+            if (level_distance > distance) { chosen = mesh; break; }
+            if (level_distance == best_distance) chosen = mesh;
+        }
+        if (chosen == NULL) chosen = best;
+        {
+            char *result = g_strdup(chosen);
+            g_free(best);
+            return result;
+        }
+    }
+    return NULL;
+}
+
+static void append_lod_visual(GraphicsWorld *world, WorldNode *node, const GraphicsPose *pose,
+                              const GraphicsCamera *camera, GPtrArray *meshes)
+{
+    char *chosen = lod_mesh_path(node, pose, camera);
+    GraphicsVisual *visual;
+    if (chosen == NULL) return;
+    visual = g_new0(GraphicsVisual, 1);
+    visual->kind = GRAPHICS_PART_MESH;
+    visual->id = g_strdup_printf("%s#lod", node->id);
+    visual->shape = g_strdup("box");
+    visual->x = pose->x; visual->y = pose->y; visual->z = pose->z;
+    visual->width = pose->scale_x; visual->height = pose->scale_y; visual->depth = pose->scale_z;
+    visual->rotation = pose->rotation;
+    visual->rotation_x = pose->rotation_x; visual->rotation_y = pose->rotation_y; visual->rotation_z = pose->rotation_z;
+    visual->color = g_strdup("#ffffff");
+    visual->space_name = g_strdup("world");
+    visual->mesh_path = chosen;
+    visual->material_path = g_strdup("");
+    visual->mesh = mesh3d_lookup(world, chosen);
+    visual->part = -1;
+    g_ptr_array_add(meshes, visual);
+}
+
+static void skin_pose_matrix(const GraphicsPose *pose, double out[16])
+{
+    const double rad = 3.14159265358979323846 / 180.0;
+    double cx = cos(pose->rotation_x * rad), sx = sin(pose->rotation_x * rad);
+    double cy = cos(pose->rotation_y * rad), sy = sin(pose->rotation_y * rad);
+    double cz = cos(pose->rotation_z * rad), sz = sin(pose->rotation_z * rad);
+    double r00 = cz * cy, r01 = cz * sy * sx - sz * cx, r02 = cz * sy * cx + sz * sx;
+    double r10 = sz * cy, r11 = sz * sy * sx + cz * cx, r12 = sz * sy * cx - cz * sx;
+    double r20 = -sy, r21 = cy * sx, r22 = cy * cx;
+    out[0] = r00 * pose->scale_x; out[1] = r01 * pose->scale_y; out[2] = r02 * pose->scale_z; out[3] = pose->x;
+    out[4] = r10 * pose->scale_x; out[5] = r11 * pose->scale_y; out[6] = r12 * pose->scale_z; out[7] = pose->y;
+    out[8] = r20 * pose->scale_x; out[9] = r21 * pose->scale_y; out[10] = r22 * pose->scale_z; out[11] = pose->z;
+    out[12] = 0.0; out[13] = 0.0; out[14] = 0.0; out[15] = 1.0;
+}
+
+static void skin_multiply(const double left[16], const double right[16], double out[16])
+{
+    int row, col, k;
+    for (row = 0; row < 4; row++) {
+        for (col = 0; col < 4; col++) {
+            double sum = 0.0;
+            for (k = 0; k < 4; k++) sum += left[row * 4 + k] * right[k * 4 + col];
+            out[row * 4 + col] = sum;
+        }
+    }
+}
+
+static void deform_skin_visual(GraphicsWorld *world, const GraphicsPart *part, GraphicsVisual *visual)
+{
+    const GraphicsMesh3d *mesh = visual->mesh;
+    GraphicsMeshSkin *skin = visual->mesh_path != NULL
+        ? g_hash_table_lookup(world->mesh_skins, visual->mesh_path) : NULL;
+    JsonArray *bone_ids = NULL;
+    double palette[64][16];
+    gboolean valid[64] = { 0 };
+    guint index;
+    int item;
+    if (part != NULL && part->record != NULL &&
+        json_object_has_member(part->record, "bones") &&
+        JSON_NODE_HOLDS_ARRAY(json_object_get_member(part->record, "bones"))) {
+        bone_ids = json_node_get_array(json_object_get_member(part->record, "bones"));
+    }
+    if (mesh == NULL || skin == NULL || skin->bones == NULL) return;
+    for (index = 0; index < skin->bones->len && index < 64; index++) {
+        GraphicsSkinBone *bone = g_ptr_array_index(skin->bones, index);
+        const char *bone_id = bone_ids != NULL && index < json_array_get_length(bone_ids)
+            ? json_array_get_string_element(bone_ids, index) : NULL;
+        WorldNode *bone_node;
+        GraphicsPose bone_pose;
+        double world_matrix[16], product[16];
+        if (bone_id == NULL || bone_id[0] == '\0') continue;
+        bone_node = lookup_node(world, bone_id);
+        if (bone_node == NULL || bone_node->removing) continue;
+        bone_pose = world_pose(world, bone_node);
+        skin_pose_matrix(&bone_pose, world_matrix);
+        skin_multiply(world_matrix, bone->inverse_bind, product);
+        memcpy(palette[index], product, sizeof product);
+        valid[index] = TRUE;
+    }
+    visual->skin_vertices = g_array_sized_new(FALSE, FALSE, sizeof(float),
+        (guint) mesh->render_vertex_count * 6u);
+    for (item = 0; item < (int) mesh->render_vertex_count; item++) {
+        int source = mesh->indices != NULL && item < (int) mesh->index_count ? mesh->indices[item] : item;
+        double px = mesh->render_vertices[item * 6];
+        double py = mesh->render_vertices[item * 6 + 1];
+        double pz = mesh->render_vertices[item * 6 + 2];
+        double rx = 0.0, ry = 0.0, rz = 0.0;
+        float vertex[6];
+        int channel;
+        for (channel = 0; channel < 4; channel++) {
+            int joint = source < skin->vertex_count || (guint) source < (guint) skin->vertex_count
+                ? skin->joints[source * 4 + channel] : 0;
+            double weight = source < skin->vertex_count
+                ? skin->weights[source * 4 + channel] : (channel == 0 ? 1.0 : 0.0);
+            const double *matrix;
+            if (joint < 0 || joint >= 64 || !valid[joint]) continue;
+            matrix = palette[joint];
+            rx += weight * (matrix[0] * px + matrix[1] * py + matrix[2] * pz + matrix[3]);
+            ry += weight * (matrix[4] * px + matrix[5] * py + matrix[6] * pz + matrix[7]);
+            rz += weight * (matrix[8] * px + matrix[9] * py + matrix[10] * pz + matrix[11]);
+        }
+        vertex[0] = (float) rx; vertex[1] = (float) ry; vertex[2] = (float) rz;
+        vertex[3] = mesh->render_vertices[item * 6 + 3];
+        vertex[4] = mesh->render_vertices[item * 6 + 4];
+        vertex[5] = mesh->render_vertices[item * 6 + 5];
+        g_array_append_vals(visual->skin_vertices, vertex, 6);
+    }
+}
+
 static GraphicsVisual *visual_from(GraphicsWorld *world, WorldNode *node, GraphicsPart *part,
                                    int index, int count)
 {
@@ -1803,6 +3084,9 @@ static GraphicsVisual *visual_from(GraphicsWorld *world, WorldNode *node, Graphi
     GraphicsVisual *visual = g_new0(GraphicsVisual, 1);
     visual->kind = part->kind;
     visual->id = count == 1 ? g_strdup(node->id) : g_strdup_printf("%s#%d", node->id, index);
+    visual->part = -1;
+    visual->u1 = 1.0;
+    visual->v1 = 1.0;
     visual->x = pose.x;
     visual->y = pose.y;
     visual->z = pose.z;
@@ -1810,6 +3094,7 @@ static GraphicsVisual *visual_from(GraphicsWorld *world, WorldNode *node, Graphi
     visual->rotation_x = pose.rotation_x;
     visual->rotation_y = pose.rotation_y;
     visual->rotation_z = pose.rotation_z;
+    visual->space_name = g_strdup("screen");
     if (part->kind == GRAPHICS_PART_SPRITE) {
         visual->width = part->width * pose.scale_x;
         visual->height = part->height * pose.scale_y;
@@ -1818,12 +3103,32 @@ static GraphicsVisual *visual_from(GraphicsWorld *world, WorldNode *node, Graphi
         visual->circle = part->circle;
         visual->color = g_strdup(part->color != NULL ? part->color : "#ffffff");
         visual->image = g_strdup(part->image != NULL ? part->image : "");
+        decorate_sprite(world, part, &pose, visual);
+        if (audio_flag(part, "lit", FALSE) &&
+            !g_str_equal(audio_text(part, "space", "screen"), "screen")) {
+            char tinted[16];
+            pp13_lit_color(world, part->color != NULL ? part->color : "#ffffff",
+                           pose.x, pose.y, pose.z, tinted, sizeof tinted);
+            g_free(visual->color);
+            visual->color = g_strdup(tinted);
+        }
     } else {
+        const char *mesh_path = audio_text(part, "mesh", "");
+        const char *material_path = audio_text(part, "material", "");
         visual->shape = g_strdup(part->shape != NULL ? part->shape : "box");
         visual->width = part->width * pose.scale_x;
         visual->height = part->height * pose.scale_y;
         visual->depth = part->depth * pose.scale_z;
         visual->color = g_strdup(part->color != NULL ? part->color : "#ffffff");
+        visual->mesh_path = g_strdup(mesh_path != NULL ? mesh_path : "");
+        visual->material_path = g_strdup(material_path != NULL ? material_path : "");
+        /* Borrowed pointers stay valid while the world owns the assets. */
+        visual->mesh = mesh3d_lookup(world, mesh_path);
+        visual->material = graphics_world_material(world, material_path);
+        if (part_is_type(part, "skin")) {
+            visual->skinned = TRUE;
+            deform_skin_visual(world, part, visual);
+        }
     }
     visual->tag = g_strdup(node->tag != NULL ? node->tag : "");
     visual->layer = node->layer;
@@ -1856,9 +3161,317 @@ void graphics_visual_free(gpointer data)
     g_free(visual->id);
     g_free(visual->color);
     g_free(visual->image);
+    g_free(visual->mesh_path);
+    g_free(visual->material_path);
     g_free(visual->shape);
     g_free(visual->tag);
+    g_free(visual->space_name);
+    if (visual->skin_vertices != NULL) g_array_free(visual->skin_vertices, TRUE);
     g_free(visual);
+}
+
+typedef struct {
+    double u0, v0, u1, v1;
+} SpriteWindow;
+
+static SpriteWindow sprite_window(GraphicsWorld *world, const char *image, const char *frame,
+                                  gboolean *from_catalog)
+{
+    SpriteWindow window = { 0.0, 0.0, 1.0, 1.0 };
+    const char *raw = image != NULL ? image : "";
+    const char *hash = strchr(raw, '#');
+    const char *named = "";
+    char *path = NULL;
+    char *key = NULL;
+    GraphicsSpriteRect *rect = NULL;
+    *from_catalog = FALSE;
+    if (frame != NULL && frame[0] != '\0') named = frame;
+    else if (hash != NULL) named = hash + 1;
+    if (named[0] == '\0') return window;
+    if (hash != NULL) path = g_strndup(raw, (gsize) (hash - raw));
+    else path = g_strdup(raw);
+    key = g_strdup_printf("%s#%s", path, named);
+    rect = g_hash_table_lookup(world->sprites, key);
+    if (rect == NULL) rect = g_hash_table_lookup(world->sprites, raw);
+    if (rect != NULL) {
+        window.u0 = rect->u0;
+        window.v0 = rect->v0;
+        window.u1 = rect->u1;
+        window.v1 = rect->v1;
+        *from_catalog = TRUE;
+    }
+    g_free(path);
+    g_free(key);
+    return window;
+}
+
+static GraphicsSpriteRect *texture_pixels(GraphicsWorld *world, const char *image)
+{
+    const char *raw = image != NULL ? image : "";
+    const char *hash = strchr(raw, '#');
+    char *path;
+    GraphicsSpriteRect *rect;
+    if (hash != NULL) path = g_strndup(raw, (gsize) (hash - raw));
+    else path = g_strdup(raw);
+    rect = g_hash_table_lookup(world->sprites, path);
+    if (rect == NULL || !rect->has_size || !(rect->tex_width > 0.0) || !(rect->tex_height > 0.0)) {
+        rect = g_hash_table_lookup(world->sprites, raw);
+    }
+    g_free(path);
+    if (rect == NULL || !rect->has_size || !(rect->tex_width > 0.0) || !(rect->tex_height > 0.0)) {
+        return NULL;
+    }
+    return rect;
+}
+
+static SpriteWindow flip_window(SpriteWindow window, gboolean flip_x, gboolean flip_y)
+{
+    if (flip_x) {
+        double u0 = window.u0;
+        window.u0 = window.u1;
+        window.u1 = u0;
+    }
+    if (flip_y) {
+        double v0 = window.v0;
+        window.v0 = window.v1;
+        window.v1 = v0;
+    }
+    return window;
+}
+
+static SpriteWindow tile_window(SpriteWindow window, double width, double height,
+                                const GraphicsSpriteRect *pixels)
+{
+    double span_u = fabs(window.u1 - window.u0);
+    double span_v = fabs(window.v1 - window.v0);
+    double frame_w = span_u * pixels->tex_width;
+    double frame_h = span_v * pixels->tex_height;
+    double u0;
+    double v0;
+    if (!(frame_w > 0.0) || !(frame_h > 0.0)) return window;
+    u0 = window.u0 < window.u1 ? window.u0 : window.u1;
+    v0 = window.v0 < window.v1 ? window.v0 : window.v1;
+    window.u0 = u0;
+    window.v0 = v0;
+    window.u1 = u0 + span_u * (width / frame_w);
+    window.v1 = v0 + span_v * (height / frame_h);
+    return window;
+}
+
+static void apply_window(GraphicsVisual *visual, SpriteWindow window)
+{
+    visual->u0 = window.u0;
+    visual->v0 = window.v0;
+    visual->u1 = window.u1;
+    visual->v1 = window.v1;
+    visual->has_uv = TRUE;
+}
+
+static gboolean world_space_name(const char *space)
+{
+    return space != NULL && g_str_equal(space, "world");
+}
+
+static void decorate_sprite(GraphicsWorld *world, GraphicsPart *part, const GraphicsPose *pose,
+                            GraphicsVisual *visual)
+{
+    gboolean catalog = FALSE;
+    SpriteWindow window = sprite_window(world, part->image, part->frame, &catalog);
+    gboolean named = (part->frame != NULL && part->frame[0] != '\0') ||
+        (part->image != NULL && strchr(part->image, '#') != NULL);
+    GraphicsSpriteRect *pixels = texture_pixels(world, part->image);
+    gboolean world_space = world_space_name(part->space_name);
+    gboolean computed = catalog;
+    g_free(visual->space_name);
+    visual->space_name = g_strdup(world_space ? "world" : "screen");
+    visual->tile = part->tile;
+    visual->rotation = world_space ? pose->rotation_z : pose->rotation;
+    visual->part = -1;
+    if (part->tile && pixels != NULL) {
+        window = tile_window(window, visual->width, visual->height, pixels);
+        computed = TRUE;
+    }
+    if (!computed && named) {
+        visual->has_uv = FALSE;
+        visual->flip_x = part->flip_x;
+        visual->flip_y = part->flip_y;
+        visual->u0 = 0.0;
+        visual->v0 = 0.0;
+        visual->u1 = 1.0;
+        visual->v1 = 1.0;
+        return;
+    }
+    apply_window(visual, flip_window(window, part->flip_x, part->flip_y));
+    visual->flip_x = FALSE;
+    visual->flip_y = FALSE;
+}
+
+static GraphicsVisual *slice_part(GraphicsWorld *world, WorldNode *node, GraphicsPart *part,
+                                  const char *id, const GraphicsPose *pose, int row, int column,
+                                  double x, double y, double width, double height, double spin,
+                                  SpriteWindow uv)
+{
+    GraphicsVisual *visual = g_new0(GraphicsVisual, 1);
+    gboolean world_space = world_space_name(part->space_name);
+    visual->kind = GRAPHICS_PART_SPRITE;
+    visual->id = g_strdup(id);
+    visual->x = x;
+    visual->y = y;
+    visual->z = pose->z;
+    visual->width = width;
+    visual->height = height;
+    visual->rotation = spin;
+    visual->anchor_x = 0.5;
+    visual->anchor_y = 0.5;
+    visual->circle = part->circle;
+    visual->color = g_strdup(part->color != NULL ? part->color : "#ffffff");
+    visual->image = g_strdup(part->image != NULL ? part->image : "");
+    visual->tag = g_strdup(node->tag != NULL ? node->tag : "");
+    visual->layer = node->layer;
+    visual->space_name = g_strdup(world_space ? "world" : "screen");
+    visual->tile = FALSE;
+    visual->sliced = TRUE;
+    visual->part = row * 3 + column;
+    apply_window(visual, flip_window(uv, part->flip_x, part->flip_y));
+    return visual;
+}
+
+/* Nine quads, or NULL when the texture size is not known yet. */
+static GPtrArray *slice_visuals(GraphicsWorld *world, WorldNode *node, GraphicsPart *part,
+                                const char *id)
+{
+    GraphicsPose pose = world_pose(world, node);
+    GraphicsSpriteRect *pixels = texture_pixels(world, part->image);
+    gboolean catalog = FALSE;
+    SpriteWindow raw;
+    gboolean world_space;
+    double width;
+    double height;
+    double left, right, top, bottom, mid_w, mid_h, edge_x, edge_y, spin;
+    double columns[3], rows[3], column_width[3], row_height[3];
+    double u_span, v_span, u_left, u_right, v_top, v_bottom;
+    double u_cols[3][2], v_rows[3][2];
+    GPtrArray *records;
+    int row, column;
+    if (!part->has_slice || pixels == NULL) return NULL;
+    raw = sprite_window(world, part->image, part->frame, &catalog);
+    world_space = world_space_name(part->space_name);
+    width = part->width * pose.scale_x;
+    height = part->height * pose.scale_y;
+    left = part->slice_left;
+    right = part->slice_right;
+    top = part->slice_top;
+    bottom = part->slice_bottom;
+    if (left + right > width && left + right > 0.0) {
+        double fit = width / (left + right);
+        left *= fit;
+        right *= fit;
+    }
+    if (top + bottom > height && top + bottom > 0.0) {
+        double fit = height / (top + bottom);
+        top *= fit;
+        bottom *= fit;
+    }
+    mid_w = width - left - right;
+    if (mid_w < 0.0) mid_w = 0.0;
+    mid_h = height - top - bottom;
+    if (mid_h < 0.0) mid_h = 0.0;
+    edge_x = pose.x - part->anchor_x * width;
+    edge_y = world_space ? pose.y + part->anchor_y * height : pose.y - part->anchor_y * height;
+    columns[0] = left / 2.0;
+    columns[1] = left + mid_w / 2.0;
+    columns[2] = left + mid_w + right / 2.0;
+    rows[0] = top / 2.0;
+    rows[1] = top + mid_h / 2.0;
+    rows[2] = top + mid_h + bottom / 2.0;
+    column_width[0] = left;
+    column_width[1] = mid_w;
+    column_width[2] = right;
+    row_height[0] = top;
+    row_height[1] = mid_h;
+    row_height[2] = bottom;
+    u_span = raw.u1 - raw.u0;
+    v_span = raw.v1 - raw.v0;
+    u_left = raw.u0 + (part->slice_left / pixels->tex_width) * u_span;
+    u_right = raw.u1 - (part->slice_right / pixels->tex_width) * u_span;
+    v_top = raw.v0 + (part->slice_top / pixels->tex_height) * v_span;
+    v_bottom = raw.v1 - (part->slice_bottom / pixels->tex_height) * v_span;
+    u_cols[0][0] = raw.u0;
+    u_cols[0][1] = u_left;
+    u_cols[1][0] = u_left;
+    u_cols[1][1] = u_right;
+    u_cols[2][0] = u_right;
+    u_cols[2][1] = raw.u1;
+    v_rows[0][0] = raw.v0;
+    v_rows[0][1] = v_top;
+    v_rows[1][0] = v_top;
+    v_rows[1][1] = v_bottom;
+    v_rows[2][0] = v_bottom;
+    v_rows[2][1] = raw.v1;
+    spin = world_space ? pose.rotation_z : pose.rotation;
+    records = g_ptr_array_new();
+    for (row = 0; row < 3; row++) {
+        for (column = 0; column < 3; column++) {
+            double local_x = edge_x + columns[column];
+            double local_y = world_space ? edge_y - rows[row] : edge_y + rows[row];
+            double turned_x = 0.0;
+            double turned_y = 0.0;
+            SpriteWindow uv;
+            rotate2(local_x - pose.x, local_y - pose.y, spin, &turned_x, &turned_y);
+            uv.u0 = u_cols[column][0];
+            uv.v0 = v_rows[row][0];
+            uv.u1 = u_cols[column][1];
+            uv.v1 = v_rows[row][1];
+            g_ptr_array_add(records, slice_part(world, node, part, id, &pose, row, column,
+                                                pose.x + turned_x, pose.y + turned_y,
+                                                column_width[column], row_height[row], spin, uv));
+        }
+    }
+    return records;
+}
+
+void graphics_world_note_texture_size(GraphicsWorld *world, const char *key,
+                                     double width, double height)
+{
+    GraphicsSpriteRect *rect;
+    if (world == NULL || key == NULL || key[0] == '\0') return;
+    if (!(width > 0.0) || !(height > 0.0)) return;
+    rect = g_hash_table_lookup(world->sprites, key);
+    if (rect == NULL) {
+        rect = g_new0(GraphicsSpriteRect, 1);
+        rect->u1 = 1.0;
+        rect->v1 = 1.0;
+        rect->tex_width = width;
+        rect->tex_height = height;
+        rect->has_size = TRUE;
+        g_hash_table_insert(world->sprites, g_strdup(key), rect);
+        return;
+    }
+    if (!rect->has_size || !(rect->tex_width > 0.0) || !(rect->tex_height > 0.0)) {
+        rect->tex_width = width;
+        rect->tex_height = height;
+        rect->has_size = TRUE;
+    }
+}
+
+void graphics_world_visit_sprite_images(GraphicsWorld *world,
+                                       void (*visit)(const char *image, gpointer user),
+                                       gpointer user)
+{
+    guint index;
+    if (world == NULL || visit == NULL) return;
+    for (index = 0; index < world->order->len; index++) {
+        WorldNode *node = lookup_node(world, g_ptr_array_index(world->order, index));
+        guint part_index;
+        if (node == NULL || node->removing || node->parts == NULL) continue;
+        for (part_index = 0; part_index < node->parts->len; part_index++) {
+            GraphicsPart *part = g_ptr_array_index(node->parts, part_index);
+            if (part->kind != GRAPHICS_PART_SPRITE || part->image == NULL || part->image[0] == '\0') {
+                continue;
+            }
+            visit(part->image, user);
+        }
+    }
 }
 
 typedef struct {
@@ -1879,6 +3492,843 @@ static int sprite_draw_compare(const void *left_data, const void *right_data, gp
     return 0;
 }
 
+typedef struct {
+    double x, y, width, height;
+    gboolean y_down;
+} HudRect;
+
+typedef struct {
+    double x, y, width, height;
+    double u0, v0, u1, v1;
+} HudGlyph;
+
+static gboolean hud_number(JsonObject *record, const char *name, double *out)
+{
+    JsonNode *node = json_object_get_member(record, name);
+    if (node == NULL || !JSON_NODE_HOLDS_VALUE(node)) return FALSE;
+    if (json_node_get_value_type(node) == G_TYPE_INT64) {
+        *out = (double) json_node_get_int(node);
+        return TRUE;
+    }
+    if (json_node_get_value_type(node) == G_TYPE_DOUBLE) {
+        *out = json_node_get_double(node);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static double hud_number_or(JsonObject *record, const char *name, double fallback)
+{
+    double value = fallback;
+    return hud_number(record, name, &value) ? value : fallback;
+}
+
+static gboolean hud_bool(JsonObject *record, const char *name, gboolean *out)
+{
+    JsonNode *node = json_object_get_member(record, name);
+    if (node == NULL || !JSON_NODE_HOLDS_VALUE(node)) return FALSE;
+    if (json_node_get_value_type(node) != G_TYPE_BOOLEAN) return FALSE;
+    *out = json_node_get_boolean(node);
+    return TRUE;
+}
+
+static gboolean hud_bool_or(JsonObject *record, const char *name, gboolean fallback)
+{
+    gboolean value = fallback;
+    return hud_bool(record, name, &value) ? value : fallback;
+}
+
+static const char *hud_string(JsonObject *record, const char *name, const char *fallback)
+{
+    JsonNode *node = json_object_get_member(record, name);
+    const char *text;
+    if (node == NULL || !JSON_NODE_HOLDS_VALUE(node) ||
+        json_node_get_value_type(node) != G_TYPE_STRING) return fallback;
+    text = json_node_get_string(node);
+    return text != NULL ? text : fallback;
+}
+
+static void hud_point(JsonObject *record, const char *name, double *x, double *y,
+                      double default_x, double default_y)
+{
+    JsonNode *node = json_object_get_member(record, name);
+    if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) {
+        *x = default_x;
+        *y = default_y;
+        return;
+    }
+    *x = hud_number_or(json_node_get_object(node), "x", default_x);
+    *y = hud_number_or(json_node_get_object(node), "y", default_y);
+}
+
+static gboolean hud_size(JsonObject *record, double *width, double *height)
+{
+    JsonNode *node = json_object_get_member(record, "size");
+    if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) return FALSE;
+    *width = hud_number_or(json_node_get_object(node), "width", 0.0);
+    *height = hud_number_or(json_node_get_object(node), "height", 0.0);
+    return *width > 0.0 && *height > 0.0;
+}
+
+static HudRect hud_layout_rect(const HudRect *parent, const GraphicsPart *part, gboolean y_down)
+{
+    JsonObject *record = part->record;
+    double min_x, min_y, max_x, max_y, pivot_x, pivot_y;
+    double left, right, top, bottom, width, height;
+    HudRect result;
+    hud_point(record, "anchorMin", &min_x, &min_y, 0.0, 0.0);
+    hud_point(record, "anchorMax", &max_x, &max_y, 0.0, 0.0);
+    hud_point(record, "pivot", &pivot_x, &pivot_y, 0.5, 0.5);
+    left = hud_number_or(record, "left", 0.0);
+    right = hud_number_or(record, "right", 0.0);
+    top = hud_number_or(record, "top", 0.0);
+    bottom = hud_number_or(record, "bottom", 0.0);
+    width = hud_number_or(record, "width", 100.0);
+    height = hud_number_or(record, "height", 100.0);
+    if (min_x == max_x && min_y == max_y) {
+        double anchor_x = parent->x + min_x * parent->width;
+        double anchor_y = parent->y + min_y * parent->height;
+        double pivot_x_pos = anchor_x + left;
+        double pivot_y_pos = anchor_y + (y_down ? -bottom : bottom);
+        result.x = pivot_x_pos - pivot_x * width;
+        result.y = y_down ? pivot_y_pos - pivot_y * height
+                          : pivot_y_pos - (1.0 - pivot_y) * height;
+        result.width = width;
+        result.height = height;
+    } else {
+        double x0 = parent->x + min_x * parent->width + left;
+        double x1 = parent->x + max_x * parent->width - right;
+        double y0 = parent->y + min_y * parent->height + (y_down ? top : bottom);
+        double y1 = parent->y + max_y * parent->height - (y_down ? bottom : top);
+        result.x = x0;
+        result.y = y0;
+        result.width = x1 - x0;
+        result.height = y1 - y0;
+    }
+    result.y_down = y_down;
+    return result;
+}
+
+static HudRect hud_canvas_frame(GraphicsWorld *world, const GraphicsPart *canvas)
+{
+    HudRect rect;
+    gboolean safe = FALSE;
+    const char *mode = hud_string(canvas->record, "mode", "overlay");
+    rect.x = 0.0;
+    rect.y = 0.0;
+    if (!hud_size(canvas->record, &rect.width, &rect.height)) {
+        rect.width = world->viewport_width;
+        rect.height = world->viewport_height;
+    }
+    hud_bool(canvas->record, "safe", &safe);
+    if (safe && !g_str_equal(mode, "world")) {
+        rect.x += world->safe_left;
+        rect.y += world->safe_top;
+        rect.width -= world->safe_left + world->safe_right;
+        rect.height -= world->safe_top + world->safe_bottom;
+    }
+    rect.y_down = !g_str_equal(mode, "world");
+    return rect;
+}
+
+static gboolean part_type_is(const GraphicsPart *part, const char *type)
+{
+    return part->record != NULL && g_str_equal(hud_string(part->record, "type", ""), type);
+}
+
+static gboolean part_is_widget(const GraphicsPart *part)
+{
+    return part_type_is(part, "button") || part_type_is(part, "slider") ||
+        part_type_is(part, "toggle");
+}
+
+static char *hud_action_source(JsonObject *record, const char *name)
+{
+    JsonNode *node;
+    if (record == NULL || name == NULL || !json_object_has_member(record, name)) return NULL;
+    node = json_object_get_member(record, name);
+    if (node == NULL || json_node_is_null(node)) return NULL;
+    if (JSON_NODE_HOLDS_VALUE(node) && json_node_get_value_type(node) == G_TYPE_STRING) {
+        const char *text = json_node_get_string(node);
+        return text != NULL && text[0] != '\0' ? g_strdup(text) : NULL;
+    }
+    if (JSON_NODE_HOLDS_OBJECT(node)) {
+        JsonObject *obj = json_node_get_object(node);
+        if (json_object_has_member(obj, "function")) {
+            const char *fn = hud_string(obj, "function", "");
+            if (fn[0] != '\0') return g_strdup_printf("%s()", fn);
+        }
+    }
+    return NULL;
+}
+
+static HudRect *hud_layout_node(GraphicsWorld *world, const char *node_id)
+{
+    WorldNode *node = lookup_node(world, node_id);
+    WorldNode *owner = NULL;
+    const GraphicsPart *canvas = NULL;
+    GPtrArray *chain = g_ptr_array_new_with_free_func(g_free);
+    HudRect parent;
+    HudRect result;
+    guint index;
+    gboolean has_rect = FALSE;
+    if (node == NULL) {
+        g_ptr_array_free(chain, TRUE);
+        return NULL;
+    }
+    for (WorldNode *current = node; current != NULL;
+         current = current->parent_id != NULL && current->parent_id[0] != '\0'
+         ? lookup_node(world, current->parent_id) : NULL) {
+        guint part_index;
+        for (part_index = 0; current->parts != NULL && part_index < current->parts->len; part_index++) {
+            GraphicsPart *part = g_ptr_array_index(current->parts, part_index);
+            if (part->enabled && part_type_is(part, "canvas")) {
+                owner = current;
+                canvas = part;
+                break;
+            }
+        }
+        if (canvas != NULL) break;
+    }
+    if (canvas == NULL) {
+        g_ptr_array_free(chain, TRUE);
+        return NULL;
+    }
+    for (WorldNode *current = node; current != NULL;
+         current = current->parent_id != NULL && current->parent_id[0] != '\0'
+         ? lookup_node(world, current->parent_id) : NULL) {
+        g_ptr_array_insert(chain, 0, g_strdup(current->id));
+        if (current == owner) break;
+    }
+    parent = hud_canvas_frame(world, canvas);
+    result = parent;
+    for (index = 0; index < chain->len; index++) {
+        WorldNode *item = lookup_node(world, g_ptr_array_index(chain, index));
+        guint part_index;
+        for (part_index = 0; item != NULL && item->parts != NULL && part_index < item->parts->len; part_index++) {
+            GraphicsPart *part = g_ptr_array_index(item->parts, part_index);
+            if (part->enabled && part_type_is(part, "rect")) {
+                result = hud_layout_rect(&parent, part, parent.y_down);
+                parent = result;
+                has_rect = TRUE;
+                break;
+            }
+        }
+    }
+    g_ptr_array_free(chain, TRUE);
+    if (!has_rect) return NULL;
+    {
+        HudRect *out = g_new(HudRect, 1);
+        *out = result;
+        return out;
+    }
+}
+
+static gboolean hud_point_in(const HudRect *rect, double x, double y)
+{
+    return x >= rect->x && x <= rect->x + rect->width &&
+        y >= rect->y && y <= rect->y + rect->height;
+}
+
+static GraphicsPart *hud_widget_on(WorldNode *node, int *index_out)
+{
+    guint part_index;
+    if (node == NULL || node->parts == NULL) return NULL;
+    for (part_index = 0; part_index < node->parts->len; part_index++) {
+        GraphicsPart *part = g_ptr_array_index(node->parts, part_index);
+        if (part->enabled && part_is_widget(part)) {
+            if (index_out != NULL) *index_out = (int) part_index;
+            return part;
+        }
+    }
+    return NULL;
+}
+
+static WorldNode *hud_front_widget(GraphicsWorld *world, double x, double y,
+                                   GraphicsPart **part_out, int *index_out, HudRect *rect_out)
+{
+    WorldNode *found_node = NULL;
+    GraphicsPart *found_part = NULL;
+    int found_index = -1;
+    HudRect found_rect;
+    guint index;
+    memset(&found_rect, 0, sizeof found_rect);
+    for (index = 0; index < world->order->len; index++) {
+        WorldNode *node = lookup_node(world, g_ptr_array_index(world->order, index));
+        int widget_index = -1;
+        GraphicsPart *widget;
+        HudRect *rect;
+        if (node == NULL || node->removing || !node_active(world, node)) continue;
+        widget = hud_widget_on(node, &widget_index);
+        if (widget == NULL) continue;
+        rect = hud_layout_node(world, node->id);
+        if (rect == NULL) continue;
+        if (hud_point_in(rect, x, y)) {
+            found_node = node;
+            found_part = widget;
+            found_index = widget_index;
+            found_rect = *rect;
+        }
+        g_free(rect);
+    }
+    if (found_node == NULL) return NULL;
+    *part_out = found_part;
+    if (index_out != NULL) *index_out = found_index;
+    *rect_out = found_rect;
+    return found_node;
+}
+
+static char *hud_js_number(double value)
+{
+    char buffer[64];
+    if (isnan(value)) return g_strdup("NaN");
+    if (isinf(value)) return g_strdup(value > 0.0 ? "Infinity" : "-Infinity");
+    if (value == 0.0) return g_strdup("0");
+    if (value == floor(value) && fabs(value) < 1e15) {
+        g_snprintf(buffer, sizeof buffer, "%lld", (long long) value);
+        return g_strdup(buffer);
+    }
+    return g_strdup(g_ascii_formatd(buffer, sizeof buffer, "%.15g", value));
+}
+
+static void queue_call_extra(GraphicsWorld *world, const char *source, gboolean drops,
+                             const char *type, const char *target_id, const char *extra_json)
+{
+    WorldCall *call = g_new0(WorldCall, 1);
+    call->source = g_strdup(source != NULL ? source : "");
+    call->drops = drops;
+    call->type = g_strdup(type != NULL ? type : "");
+    call->target_id = g_strdup(target_id != NULL ? target_id : "");
+    call->time = world->time;
+    call->dt = event_dt(world, type);
+    if (extra_json != NULL && extra_json[0] != '\0') call->extra_json = g_strdup(extra_json);
+    g_queue_push_tail(world->calls, call);
+}
+
+static void hud_write_slider(GraphicsWorld *world, WorldNode *node, GraphicsPart *part,
+                             const HudRect *rect, double x)
+{
+    double span = rect->width;
+    double ratio = span == 0.0 ? 0.0 : (x - rect->x) / span;
+    double clamped = ratio < 0.0 ? 0.0 : ratio > 1.0 ? 1.0 : ratio;
+    double min = hud_number_or(part->record, "min", 0.0);
+    double max = hud_number_or(part->record, "max", 1.0);
+    double value = min + (max - min) * clamped;
+    char *source;
+    json_object_set_double_member(part->record, "value", value);
+    source = hud_action_source(part->record, "change");
+    if (source != NULL) {
+        char *num = hud_js_number(value);
+        char *extra = g_strdup_printf("{\"value\":%s}", num);
+        queue_call_extra(world, source, FALSE, "change", node->id, extra);
+        g_free(extra);
+        g_free(num);
+        g_free(source);
+    }
+}
+
+static void hud_press(GraphicsWorld *world, WorldNode *node, GraphicsPart *part,
+                      const HudRect *rect, double x)
+{
+    const char *type = hud_string(part->record, "type", "");
+    if (g_str_equal(type, "button")) {
+        char *source = hud_action_source(part->record, "click");
+        if (source != NULL) {
+            queue_call(world, source, FALSE, "click", node->id, NULL);
+            g_free(source);
+        }
+    } else if (g_str_equal(type, "slider")) {
+        hud_write_slider(world, node, part, rect, x);
+    }
+}
+
+static gboolean hud_offer_pointer(GraphicsWorld *world, const char *type,
+                                  double x, double y, int pointer_id, gboolean *consumed_out)
+{
+    gpointer key = GINT_TO_POINTER(pointer_id + 1);
+    *consumed_out = FALSE;
+    if (g_str_equal(type, "down")) {
+        GraphicsPart *widget = NULL;
+        int widget_index = -1;
+        HudRect rect;
+        WorldNode *node = hud_front_widget(world, x, y, &widget, &widget_index, &rect);
+        if (node == NULL || widget == NULL) return FALSE;
+        hud_press(world, node, widget, &rect, x);
+        if (hud_bool_or(widget->record, "blocks", TRUE)) {
+            PointerGrab *grab = g_new0(PointerGrab, 1);
+            grab->node_id = g_strdup(node->id);
+            grab->index = widget_index;
+            g_hash_table_insert(world->hud_grabs, key, grab);
+            *consumed_out = TRUE;
+        }
+        return TRUE;
+    }
+    {
+        PointerGrab *grab = g_hash_table_lookup(world->hud_grabs, key);
+        WorldNode *node;
+        GraphicsPart *widget;
+        HudRect *rect;
+        const char *wtype;
+        if (grab == NULL) return FALSE;
+        *consumed_out = TRUE;
+        node = lookup_node(world, grab->node_id);
+        widget = node != NULL && node->parts != NULL && grab->index >= 0 &&
+            (guint) grab->index < node->parts->len
+            ? g_ptr_array_index(node->parts, grab->index) : NULL;
+        if (node == NULL || node->removing || !node_active(world, node) ||
+            widget == NULL || !widget->enabled) {
+            g_hash_table_remove(world->hud_grabs, key);
+            return TRUE;
+        }
+        wtype = hud_string(widget->record, "type", "");
+        rect = hud_layout_node(world, node->id);
+        if (rect != NULL && g_str_equal(type, "move") && g_str_equal(wtype, "slider")) {
+            hud_write_slider(world, node, widget, rect, x);
+        }
+        if (rect != NULL && g_str_equal(type, "up") && g_str_equal(wtype, "toggle") &&
+            hud_point_in(rect, x, y)) {
+            gboolean checked = !hud_bool_or(widget->record, "checked", FALSE);
+            char *source;
+            json_object_set_boolean_member(widget->record, "checked", checked);
+            source = hud_action_source(widget->record, "change");
+            if (source != NULL) {
+                char *extra = g_strdup_printf("{\"value\":%s}", checked ? "true" : "false");
+                queue_call_extra(world, source, FALSE, "change", node->id, extra);
+                g_free(extra);
+                g_free(source);
+            }
+        }
+        g_free(rect);
+        if (g_str_equal(type, "up") || g_str_equal(type, "cancel")) {
+            g_hash_table_remove(world->hud_grabs, key);
+        }
+        return TRUE;
+    }
+}
+
+static gboolean hud_utf8_next(const char *text, int *index, char *buffer, size_t length)
+{
+    unsigned char byte;
+    size_t size;
+    if (text[*index] == '\0') return FALSE;
+    byte = (unsigned char) text[*index];
+    if (byte < 0x80) size = 1;
+    else if ((byte & 0xE0) == 0xC0) size = 2;
+    else if ((byte & 0xF0) == 0xE0) size = 3;
+    else size = 4;
+    for (size_t offset = 1; offset < size; offset++) {
+        if (text[*index + offset] == '\0') return FALSE;
+    }
+    if (length <= size) return FALSE;
+    memcpy(buffer, text + *index, size);
+    buffer[size] = '\0';
+    *index += (int) size;
+    return TRUE;
+}
+
+static void hud_layout_text(const JsonObject *font, const char *text, double size,
+                            const char *align, gboolean has_anchor_x, double anchor_x,
+                            double anchor_y, GArray *out)
+{
+    double font_size = hud_number_or((JsonObject *) font, "size", 16.0);
+    double scale;
+    double line_height;
+    JsonObject *glyphs = NULL;
+    char *copy = g_strdup(text != NULL ? text : "");
+    char *line = copy;
+    int line_count = 1;
+    double *widths = NULL;
+    double block_width = 0.0;
+    double block_height;
+    double ax, origin_x, origin_y;
+    int index = 0;
+    if (!(font_size > 0.0)) font_size = 16.0;
+    scale = (size > 0.0 ? size : font_size) / font_size;
+    line_height = hud_number_or((JsonObject *) font, "lineHeight", font_size);
+    if (!(line_height > 0.0)) line_height = font_size;
+    line_height *= scale;
+    if (font != NULL && json_object_has_member((JsonObject *) font, "glyphs")) {
+        JsonNode *glyphs_node = json_object_get_member((JsonObject *) font, "glyphs");
+        if (glyphs_node != NULL && JSON_NODE_HOLDS_OBJECT(glyphs_node)) {
+            glyphs = json_node_get_object(glyphs_node);
+        }
+    }
+    while (copy[index] != '\0') {
+        if (copy[index] == '\n') line_count++;
+        index++;
+    }
+    widths = g_new0(double, (guint) line_count);
+    line = copy;
+    for (index = 0; index < line_count; index++) {
+        double width = 0.0;
+        char char_buffer[8];
+        int offset = 0;
+        while (line[offset] != '\0' && line[offset] != '\n') {
+            double advance = font_size * 0.5;
+            if (!hud_utf8_next(line, &offset, char_buffer, sizeof char_buffer)) break;
+            if (glyphs != NULL && json_object_has_member(glyphs, char_buffer)) {
+                JsonNode *glyph = json_object_get_member(glyphs, char_buffer);
+                if (glyph != NULL && JSON_NODE_HOLDS_OBJECT(glyph)) {
+                    double stored = hud_number_or(json_node_get_object(glyph), "advance", 0.0);
+                    if (stored != 0.0) advance = stored;
+                }
+            }
+            width += advance * scale;
+        }
+        widths[index] = width;
+        if (width > block_width) block_width = width;
+        line = strchr(line, '\n');
+        if (line == NULL) break;
+        line++;
+    }
+    block_height = line_count * line_height;
+    ax = has_anchor_x ? anchor_x : (g_str_equal(align, "center") ? 0.5 : (g_str_equal(align, "right") ? 1.0 : 0.0));
+    origin_x = ax == 0.0 ? 0.0 : -ax * block_width;
+    origin_y = anchor_y == 0.0 ? 0.0 : -anchor_y * block_height;
+    line = copy;
+    for (index = 0; index < line_count; index++) {
+        double x = origin_x;
+        double y = origin_y + index * line_height;
+        char char_buffer[8];
+        int offset = 0;
+        if (g_str_equal(align, "center")) x += (block_width - widths[index]) / 2.0;
+        else if (g_str_equal(align, "right")) x += block_width - widths[index];
+        while (line[offset] != '\0' && line[offset] != '\n') {
+            double advance = font_size * 0.5;
+            if (!hud_utf8_next(line, &offset, char_buffer, sizeof char_buffer)) break;
+            if (glyphs != NULL && json_object_has_member(glyphs, char_buffer)) {
+                JsonNode *glyph_node = json_object_get_member(glyphs, char_buffer);
+                if (glyph_node != NULL && JSON_NODE_HOLDS_OBJECT(glyph_node)) {
+                    JsonObject *glyph_object = json_node_get_object(glyph_node);
+                    double stored = hud_number_or(glyph_object, "advance", 0.0);
+                    double u0 = hud_number_or(glyph_object, "u0", 0.0);
+                    double v0 = hud_number_or(glyph_object, "v0", 0.0);
+                    double u1 = hud_number_or(glyph_object, "u1", 0.0);
+                    double v1 = hud_number_or(glyph_object, "v1", 0.0);
+                    if (stored != 0.0) advance = stored;
+                    if (u1 > u0) {
+                        HudGlyph glyph;
+                        glyph.x = x;
+                        glyph.y = y;
+                        glyph.width = hud_number_or(glyph_object, "width", 0.0) * scale;
+                        glyph.height = hud_number_or(glyph_object, "height", 0.0) * scale;
+                        glyph.u0 = u0;
+                        glyph.v0 = v0;
+                        glyph.u1 = u1;
+                        glyph.v1 = v1;
+                        g_array_append_val(out, glyph);
+                    }
+                }
+            }
+            x += advance * scale;
+        }
+        line = strchr(line, '\n');
+        if (line == NULL) break;
+        line++;
+    }
+    g_free(widths);
+    g_free(copy);
+}
+
+static void hud_append_glyphs(GArray *sprites, int *scene, const GArray *glyphs,
+                             double base_x, double base_y, double z, const char *color,
+                             const char *image, const char *space, int layer, double order,
+                             const char *id_prefix)
+{
+    guint index;
+    for (index = 0; index < glyphs->len; index++) {
+        HudGlyph *glyph = &g_array_index(glyphs, HudGlyph, index);
+        GraphicsVisual *visual = g_new0(GraphicsVisual, 1);
+        SpriteDraw draw;
+        visual->id = g_strdup_printf("%s%u", id_prefix, index);
+        visual->kind = GRAPHICS_PART_SPRITE;
+        visual->x = base_x + glyph->x;
+        visual->y = base_y + glyph->y;
+        visual->z = z;
+        visual->width = glyph->width;
+        visual->height = glyph->height;
+        visual->anchor_x = 0.0;
+        visual->anchor_y = 0.0;
+        visual->color = g_strdup(color);
+        visual->image = g_strdup(image);
+        visual->shape = g_strdup("box");
+        visual->space_name = g_strdup(space);
+        visual->u0 = glyph->u0;
+        visual->v0 = glyph->v0;
+        visual->u1 = glyph->u1;
+        visual->v1 = glyph->v1;
+        visual->has_uv = TRUE;
+        visual->tile = FALSE;
+        visual->part = -1;
+        draw.visual = visual;
+        draw.layer = layer;
+        draw.order = order;
+        draw.scene = *scene;
+        g_array_append_val(sprites, draw);
+        *scene += 1;
+    }
+}
+
+static void hud_append_rect(GArray *sprites, int *scene, double x, double y, double width,
+                            double height, const char *color, int layer, double order,
+                            const char *id, double z)
+{
+    GraphicsVisual *visual = g_new0(GraphicsVisual, 1);
+    SpriteDraw draw;
+    visual->id = g_strdup(id);
+    visual->kind = GRAPHICS_PART_SPRITE;
+    visual->x = x;
+    visual->y = y;
+    visual->z = z;
+    visual->width = width;
+    visual->height = height;
+    visual->anchor_x = 0.0;
+    visual->anchor_y = 0.0;
+    visual->color = g_strdup(color);
+    visual->image = g_strdup("");
+    visual->shape = g_strdup("box");
+    visual->space_name = g_strdup("screen");
+    visual->u0 = 0.0;
+    visual->v0 = 0.0;
+    visual->u1 = 1.0;
+    visual->v1 = 1.0;
+    visual->has_uv = TRUE;
+    visual->tile = FALSE;
+    visual->part = -1;
+    draw.visual = visual;
+    draw.layer = layer;
+    draw.order = order;
+    draw.scene = *scene;
+    g_array_append_val(sprites, draw);
+    *scene += 1;
+}
+
+static gboolean hud_suffix(const char *text, const char *suffix)
+{
+    size_t length = strlen(text);
+    size_t tail = strlen(suffix);
+    return length >= tail && g_ascii_strcasecmp(text + length - tail, suffix) == 0;
+}
+
+static char *hud_font_metadata(const char *path)
+{
+    size_t length = strlen(path);
+    if (hud_suffix(path, ".json")) return g_strdup(path);
+    if (hud_suffix(path, ".png")) return g_strdup_printf("%.*s.json", (int) (length - 4), path);
+    if (g_str_has_prefix(path, "imported/")) return g_strdup_printf("%s.json", path);
+    return g_strdup_printf("imported/%s.json", path);
+}
+
+char *graphics_world_font_image(const char *path)
+{
+    size_t length;
+    if (path == NULL || path[0] == '\0') return NULL;
+    length = strlen(path);
+    if (hud_suffix(path, ".json")) return g_strdup_printf("%.*s.png", (int) (length - 5), path);
+    if (hud_suffix(path, ".png")) return g_strdup(path);
+    if (g_str_has_prefix(path, "imported/")) return g_strdup_printf("%s.png", path);
+    return g_strdup_printf("imported/%s.png", path);
+}
+
+/* Loads a cooked font JSON from embedded resources once. A missing or bad
+ * font is remembered so the draw list does not read it again each frame. */
+static JsonObject *hud_font(GraphicsWorld *world, const char *path)
+{
+    char *metadata;
+    const char *candidates[2];
+    int index;
+    if (world == NULL || path == NULL || path[0] == '\0') return NULL;
+    if (g_hash_table_contains(world->fonts, path)) return g_hash_table_lookup(world->fonts, path);
+    metadata = hud_font_metadata(path);
+    candidates[0] = path;
+    candidates[1] = g_str_equal(metadata, path) ? NULL : metadata;
+    for (index = 0; index < 2; index++) {
+        GError *gerror = NULL;
+        gsize length = 0;
+        char *text;
+        const char *error;
+        if (candidates[index] == NULL) continue;
+        text = marino_resource_read(candidates[index], &length, &gerror);
+        if (text == NULL) {
+            g_clear_error(&gerror);
+            continue;
+        }
+        error = graphics_world_define_font(world, path, text);
+        g_free(text);
+        if (error == NULL) {
+            g_free(metadata);
+            return g_hash_table_lookup(world->fonts, path);
+        }
+    }
+    g_free(metadata);
+    g_hash_table_insert(world->fonts, g_strdup(path), NULL);
+    return NULL;
+}
+
+static void hud_add_widget(GraphicsWorld *world, WorldNode *node, GraphicsPart *part,
+                           const HudRect *rect, GraphicsPose pose, GArray *sprites, int *scene)
+{
+    const char *type = hud_string(part->record, "type", "");
+    const char *font_path = hud_string(part->record, "font", "");
+    const char *text = hud_string(part->record, "text", "");
+    const char *color = hud_string(part->record, "color", "#ffffff");
+    const char *background = hud_string(part->record, "background", "#3d4856");
+    const JsonObject *font = hud_font(world, font_path);
+    char *id_buf;
+    if (rect->width <= 0.0 || rect->height <= 0.0) return;
+    if (g_str_equal(type, "button")) {
+        id_buf = g_strdup_printf("%s#widget-background", node->id);
+        hud_append_rect(sprites, scene, rect->x, rect->y, rect->width, rect->height,
+                        background, 0, 0.0, id_buf, pose.z);
+        g_free(id_buf);
+        if (text[0] != '\0' && font != NULL) {
+            GArray *glyphs = g_array_new(FALSE, FALSE, sizeof(HudGlyph));
+            char *prefix = g_strdup_printf("%s#widget-label#glyph", node->id);
+            hud_layout_text(font, text, 0.0, "center", FALSE, 0.5, 0.5, glyphs);
+            hud_append_glyphs(sprites, scene, glyphs, rect->x, rect->y, pose.z,
+                              color, font_path, "screen", 0, 0.0, prefix);
+            g_free(prefix);
+            g_array_free(glyphs, TRUE);
+        }
+    } else if (g_str_equal(type, "slider")) {
+        double min = hud_number_or(part->record, "min", 0.0);
+        double max = hud_number_or(part->record, "max", 1.0);
+        double value = hud_number_or(part->record, "value", 0.0);
+        double fraction = max == min ? 0.0 : (value - min) / (max - min);
+        double fill_width;
+        double track_height = MIN(8.0, rect->height * 0.25);
+        double thumb_width = MIN(rect->width, MAX(1.0, MIN(rect->height * 0.35, 12.0)));
+        double thumb_x;
+        if (fraction < 0.0) fraction = 0.0;
+        if (fraction > 1.0) fraction = 1.0;
+        fill_width = rect->width * fraction;
+        thumb_x = fill_width - thumb_width / 2.0;
+        if (thumb_x < 0.0) thumb_x = 0.0;
+        if (thumb_x > rect->width - thumb_width) thumb_x = rect->width - thumb_width;
+        id_buf = g_strdup_printf("%s#widget-track", node->id);
+        hud_append_rect(sprites, scene, rect->x, rect->y + (rect->height - track_height) / 2.0,
+                        rect->width, track_height, "#3d4856", 0, 0.0, id_buf, pose.z);
+        g_free(id_buf);
+        if (fraction > 0.0) {
+            id_buf = g_strdup_printf("%s#widget-fill", node->id);
+            hud_append_rect(sprites, scene, rect->x, rect->y + (rect->height - track_height) / 2.0,
+                            fill_width, track_height, "#3ddc97", 0, 0.0, id_buf, pose.z);
+            g_free(id_buf);
+        }
+        id_buf = g_strdup_printf("%s#widget-thumb", node->id);
+        hud_append_rect(sprites, scene, rect->x + thumb_x, rect->y, thumb_width, rect->height,
+                        "#ffffff", 0, 0.0, id_buf, pose.z);
+        g_free(id_buf);
+    } else if (g_str_equal(type, "toggle")) {
+        gboolean checked = hud_bool_or(part->record, "checked", FALSE);
+        id_buf = g_strdup_printf("%s#widget-background", node->id);
+        hud_append_rect(sprites, scene, rect->x, rect->y, rect->width, rect->height,
+                        "#3d4856", 0, 0.0, id_buf, pose.z);
+        g_free(id_buf);
+        if (checked) {
+            id_buf = g_strdup_printf("%s#widget-check", node->id);
+            hud_append_rect(sprites, scene, rect->x + rect->width * 0.2,
+                            rect->y + rect->height * 0.2,
+                            rect->width * 0.6, rect->height * 0.6, "#3ddc97", 0, 0.0,
+                            id_buf, pose.z);
+            g_free(id_buf);
+        }
+    }
+}
+
+static int hud_node_glyphs(GraphicsWorld *world, WorldNode *node, GraphicsPart *text_part,
+                           GraphicsPose pose, GArray *sprites, int *scene)
+{
+    const char *font_path = hud_string(text_part->record, "font", "");
+    const JsonObject *font = hud_font(world, font_path);
+    GArray *glyphs;
+    double anchor_x = 0.0;
+    gboolean has_anchor_x;
+    char *prefix;
+    if (font == NULL) return *scene;
+    has_anchor_x = hud_number(text_part->record, "anchorX", &anchor_x);
+    glyphs = g_array_new(FALSE, FALSE, sizeof(HudGlyph));
+    hud_layout_text(font, hud_string(text_part->record, "text", ""),
+                    hud_number_or(text_part->record, "size", 0.0),
+                    hud_string(text_part->record, "align", "left"),
+                    has_anchor_x, anchor_x,
+                    hud_number_or(text_part->record, "anchorY", 0.0), glyphs);
+    prefix = g_strdup_printf("%s#glyph", node->id);
+    hud_append_glyphs(sprites, scene, glyphs, pose.x, pose.y, pose.z,
+                      hud_string(text_part->record, "color", "#ffffff"), font_path,
+                      g_str_equal(hud_string(text_part->record, "space", "screen"), "world")
+                      ? "world" : "screen",
+                      (int) hud_number_or(text_part->record, "sortingLayer", 0.0),
+                      hud_number_or(text_part->record, "order", 0.0),
+                      prefix);
+    g_free(prefix);
+    g_array_free(glyphs, TRUE);
+    return *scene;
+}
+
+void graphics_world_set_viewport(GraphicsWorld *world, double width, double height)
+{
+    if (world == NULL) return;
+    world->viewport_width = width > 0.0 ? width : 0.0;
+    world->viewport_height = height > 0.0 ? height : 0.0;
+}
+
+void graphics_world_set_safe_insets(GraphicsWorld *world, double left, double top,
+                                    double right, double bottom)
+{
+    if (world == NULL) return;
+    world->safe_left = isfinite(left) ? left : 0.0;
+    world->safe_top = isfinite(top) ? top : 0.0;
+    world->safe_right = isfinite(right) ? right : 0.0;
+    world->safe_bottom = isfinite(bottom) ? bottom : 0.0;
+}
+
+GraphicsSafeArea graphics_world_safe_area(const GraphicsWorld *world)
+{
+    GraphicsSafeArea area = { 0.0, 0.0, 0.0, 0.0 };
+    if (world == NULL) return area;
+    area.left = world->safe_left;
+    area.top = world->safe_top;
+    area.right = world->safe_right;
+    area.bottom = world->safe_bottom;
+    return area;
+}
+
+gboolean graphics_world_layout(GraphicsWorld *world, const char *id, GraphicsLayoutRect *out)
+{
+    HudRect *rect;
+    if (world == NULL || id == NULL || out == NULL) return FALSE;
+    rect = hud_layout_node(world, id);
+    if (rect == NULL) return FALSE;
+    out->x = rect->x;
+    out->y = rect->y;
+    out->width = rect->width;
+    out->height = rect->height;
+    g_free(rect);
+    return TRUE;
+}
+
+const char *graphics_world_define_font(GraphicsWorld *world, const char *path, const char *json_text)
+{
+    JsonParser *parser;
+    JsonNode *root;
+    if (world == NULL || path == NULL || path[0] == '\0') return "a font requires a path.";
+    if (json_text == NULL) return "a font must be an object.";
+    parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, json_text, -1, NULL)) {
+        g_object_unref(parser);
+        return failf(world, "Font '%s' is not valid JSON.", path);
+    }
+    root = json_parser_get_root(parser);
+    if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root)) {
+        g_object_unref(parser);
+        return "a font must be an object.";
+    }
+    g_hash_table_insert(world->fonts, g_strdup(path), json_object_ref(json_node_get_object(root)));
+    g_object_unref(parser);
+    return NULL;
+}
+
 GPtrArray *graphics_world_visuals(GraphicsWorld *world)
 {
     GPtrArray *visuals = g_ptr_array_new_with_free_func(graphics_visual_free);
@@ -1891,34 +4341,103 @@ GPtrArray *graphics_world_visuals(GraphicsWorld *world)
         g_array_free(sprites, TRUE);
         return visuals;
     }
+    pp13_note_lights(world);
     for (index = 0; index < world->order->len; index++) {
         WorldNode *node = lookup_node(world, g_ptr_array_index(world->order, index));
         GPtrArray *pictures;
         guint picture;
+        gboolean has_sprite = FALSE;
         if (node == NULL || node->removing || !node_active(world, node) || node->parts == NULL) continue;
         pictures = g_ptr_array_new();
         for (picture = 0; picture < node->parts->len; picture++) {
             GraphicsPart *part = g_ptr_array_index(node->parts, picture);
             if (part->kind == GRAPHICS_PART_SPRITE || part->kind == GRAPHICS_PART_MESH) {
                 g_ptr_array_add(pictures, part);
+                if (part->enabled && part->kind == GRAPHICS_PART_SPRITE) has_sprite = TRUE;
             }
         }
         for (picture = 0; picture < pictures->len; picture++) {
             GraphicsPart *part = g_ptr_array_index(pictures, picture);
-            GraphicsVisual *visual;
+            const char *visual_id;
+            GPtrArray *slices = NULL;
             if (!part->enabled) continue;
-            visual = visual_from(world, node, part, (int) picture, (int) pictures->len);
-            if (part->kind == GRAPHICS_PART_SPRITE) {
-                SpriteDraw draw;
-                draw.visual = visual;
-                draw.layer = part->sorting_layer;
-                draw.order = part->order;
-                draw.scene = scene;
-                g_array_append_val(sprites, draw);
-            } else {
-                g_ptr_array_add(meshes, visual);
+            visual_id = pictures->len == 1 ? node->id : NULL;
+            if (part->kind == GRAPHICS_PART_SPRITE && part->has_slice) {
+                char *owned = NULL;
+                const char *id = visual_id;
+                if (id == NULL) {
+                    owned = g_strdup_printf("%s#%u", node->id, picture);
+                    id = owned;
+                }
+                slices = slice_visuals(world, node, part, id);
+                g_free(owned);
             }
-            scene += 1;
+            if (slices != NULL) {
+                guint slice_index;
+                for (slice_index = 0; slice_index < slices->len; slice_index++) {
+                    SpriteDraw draw;
+                    draw.visual = g_ptr_array_index(slices, slice_index);
+                    draw.layer = part->sorting_layer;
+                    draw.order = part->order;
+                    draw.scene = scene;
+                    g_array_append_val(sprites, draw);
+                    scene += 1;
+                }
+                g_ptr_array_free(slices, FALSE);
+            } else {
+                GraphicsVisual *visual = visual_from(world, node, part, (int) picture, (int) pictures->len);
+                if (part->kind == GRAPHICS_PART_SPRITE) {
+                    HudRect *laid = hud_layout_node(world, node->id);
+                    if (laid != NULL) {
+                        visual->x = laid->x;
+                        visual->y = laid->y;
+                        visual->width = laid->width;
+                        visual->height = laid->height;
+                        visual->anchor_x = 0.0;
+                        visual->anchor_y = 0.0;
+                        g_free(laid);
+                    }
+                    SpriteDraw draw;
+                    draw.visual = visual;
+                    draw.layer = part->sorting_layer;
+                    draw.order = part->order;
+                    draw.scene = scene;
+                    g_array_append_val(sprites, draw);
+                } else {
+                    g_ptr_array_add(meshes, visual);
+                }
+                scene += 1;
+            }
+        }
+        {
+            GraphicsPose pose = world_pose(world, node);
+            guint part_index;
+            for (part_index = 0; part_index < node->parts->len; part_index++) {
+                GraphicsPart *part = g_ptr_array_index(node->parts, part_index);
+                if (part->enabled && part_type_is(part, "text")) {
+                    hud_node_glyphs(world, node, part, pose, sprites, &scene);
+                    break;
+                }
+            }
+            {
+                GraphicsCamera active;
+                if (!graphics_world_effective_camera(world, &active)) {
+                    memset(&active, 0, sizeof active);
+                    active.y = 1.2; active.z = 3.4; active.fov = 45.0; active.size = 5.0;
+                }
+                append_lod_visual(world, node, &pose, &active, meshes);
+            }
+            if (!has_sprite) {
+                for (part_index = 0; part_index < node->parts->len; part_index++) {
+                    GraphicsPart *part = g_ptr_array_index(node->parts, part_index);
+                    HudRect *rect;
+                    if (!part->enabled || !part_is_widget(part)) continue;
+                    rect = hud_layout_node(world, node->id);
+                    if (rect == NULL) continue;
+                    hud_add_widget(world, node, part, rect, pose, sprites, &scene);
+                    g_free(rect);
+                }
+            }
         }
         g_ptr_array_free(pictures, TRUE);
     }
@@ -1934,6 +4453,7 @@ GPtrArray *graphics_world_visuals(GraphicsWorld *world)
     }
     g_ptr_array_free(meshes, TRUE);
     g_array_free(sprites, TRUE);
+    graphics_pp8_append_visuals(world, visuals);
     return visuals;
 }
 
@@ -2040,6 +4560,14 @@ const char *graphics_world_step_fixed(GraphicsWorld *world, GraphicsWorldInvoke 
         if (error != NULL) return error;
         error = graphics_world_drain(world, invoke, data);
         if (error != NULL) return error;
+        error = step_physics2d(world, slice);
+        if (error != NULL) return error;
+        error = step_physics3d(world, slice);
+        if (error != NULL) return error;
+        error = graphics_pp8_step_particles(world, slice);
+        if (error != NULL) return error;
+        error = graphics_world_drain(world, invoke, data);
+        if (error != NULL) return error;
     }
     world->time = saved_time;
     world->frame_dt = saved_dt;
@@ -2062,6 +4590,7 @@ gboolean graphics_world_has_motion(const GraphicsWorld *world)
     guint index;
     if (world == NULL) return FALSE;
     if (world->timers != NULL && world->timers->len > 0) return TRUE;
+    if (has_dynamic_body2d(world)) return TRUE;
     for (index = 0; index < world->order->len; index++) {
         WorldNode *node = lookup_node((GraphicsWorld *) world, g_ptr_array_index(world->order, index));
         guint part_index;
@@ -2130,6 +4659,8 @@ gboolean graphics_world_effective_camera(GraphicsWorld *world, GraphicsCamera *c
         camera->target_y = part->target_y;
         camera->target_z = part->target_z;
         camera->fov = part->fov;
+        camera->projection = part->projection;
+        camera->size = part->camera_size > 0.0 ? part->camera_size : 5.0;
         return TRUE;
     }
     return FALSE;
@@ -2163,6 +4694,7 @@ const char *graphics_world_begin_frame(GraphicsWorld *world, double dt)
         }
         node->started = TRUE;
     }
+    graphics_world_update_audio(world);
     return NULL;
 }
 
@@ -2201,7 +4733,7 @@ const char *graphics_world_drain(GraphicsWorld *world, GraphicsWorldInvoke invok
         call = g_queue_pop_head(world->calls);
         if (call->source != NULL && call->source[0] != '\0' && invoke != NULL) {
             invoke(data, call->source, call->type, call->target_id, call->time, call->dt,
-                   call->fields_json, call->extra_json);
+                   call->fields_json, call->extra_json, call->timer_id);
         }
         if (call->drops) forget_node(world, call->target_id);
         call_free(call);
@@ -2624,6 +5156,10 @@ const char *graphics_world_load_scene(GraphicsWorld *world, GPtrArray *placement
     if (error == NULL) error = graphics_world_drain(world, invoke, data);
     if (error != NULL) return error;
     cancel_timers(world);
+    if (world->contacts2d != NULL) {
+        g_ptr_array_free(world->contacts2d, TRUE);
+        world->contacts2d = NULL;
+    }
     error = place_loaded_scene(world, placements, camera, path, TRUE);
     if (error == NULL) error = graphics_world_drain(world, invoke, data);
     return error;
@@ -2677,4 +5213,352 @@ const char *graphics_world_unload(GraphicsWorld *world, const char *path)
     return NULL;
 }
 
+#if defined __has_include
+#  if __has_include("marino_capabilities.h")
+#    include "marino_capabilities.h"
+#  endif
+#endif
+#ifndef MARINO_CAP_GRAPHICS_PHYSICS2D
+#define MARINO_CAP_GRAPHICS_PHYSICS2D 1
+#endif
+#ifndef MARINO_CAP_GRAPHICS_PHYSICS3D
+#define MARINO_CAP_GRAPHICS_PHYSICS3D 1
+#endif
+#ifndef MARINO_CAP_GRAPHICS_TILEMAP
+#define MARINO_CAP_GRAPHICS_TILEMAP 1
+#endif
+#ifndef MARINO_CAP_GRAPHICS_FX
+#define MARINO_CAP_GRAPHICS_FX 1
+#endif
+#ifndef MARINO_CAP_GRAPHICS_MOTION
+#define MARINO_CAP_GRAPHICS_MOTION 1
+#endif
+
+#ifndef MARINO_CAP_GRAPHICS_ASSETS
+#define MARINO_CAP_GRAPHICS_ASSETS 1
+#endif
+#ifndef MARINO_CAP_GRAPHICS_SNAPSHOT
+#define MARINO_CAP_GRAPHICS_SNAPSHOT 1
+#endif
+
 #include "graphics_motion.inc"
+#include "graphics_pp8.inc"
+#include "graphics_mesh_assets.inc"
+
+/* Component field readers stay with the world. The 3D solver uses them when
+ * the 2D unit is left out of the build. */
+static gboolean record_has(const GraphicsPart *part, const char *name)
+{
+    if (part == NULL || part->record == NULL || name == NULL) return FALSE;
+    return json_object_has_member((JsonObject *) part->record, name) &&
+        !json_object_get_null_member((JsonObject *) part->record, name);
+}
+
+static gboolean record_double(const GraphicsPart *part, const char *name, double *out)
+{
+    JsonNode *node;
+    GType type;
+    if (!record_has(part, name)) return FALSE;
+    node = json_object_get_member((JsonObject *) part->record, name);
+    if (node == NULL || !JSON_NODE_HOLDS_VALUE(node)) return FALSE;
+    type = json_node_get_value_type(node);
+    if (type != G_TYPE_DOUBLE && type != G_TYPE_INT64) return FALSE;
+    *out = json_node_get_double(node);
+    return isfinite(*out);
+}
+
+static gboolean record_bool(const GraphicsPart *part, const char *name, gboolean fallback)
+{
+    JsonNode *node;
+    if (!record_has(part, name)) return fallback;
+    node = json_object_get_member((JsonObject *) part->record, name);
+    if (node == NULL || !JSON_NODE_HOLDS_VALUE(node) ||
+        json_node_get_value_type(node) != G_TYPE_BOOLEAN) return fallback;
+    return json_node_get_boolean(node);
+}
+
+static const char *record_string(const GraphicsPart *part, const char *name, const char *fallback)
+{
+    JsonNode *node;
+    const char *value;
+    if (!record_has(part, name)) return fallback;
+    node = json_object_get_member((JsonObject *) part->record, name);
+    if (node == NULL || !JSON_NODE_HOLDS_VALUE(node) ||
+        json_node_get_value_type(node) != G_TYPE_STRING) return fallback;
+    value = json_node_get_string(node);
+    return value != NULL ? value : fallback;
+}
+
+static GraphicsPart *find_part_by_type(const WorldNode *node, const char *type, gboolean require_enabled)
+{
+    guint index;
+    if (node == NULL || node->parts == NULL || type == NULL) return NULL;
+    for (index = 0; index < node->parts->len; index++) {
+        GraphicsPart *part = g_ptr_array_index(node->parts, index);
+        const char *name;
+        if (require_enabled && !part->enabled) continue;
+        name = part_type_name(part);
+        if (name != NULL && g_str_equal(name, type)) return part;
+    }
+    return NULL;
+}
+
+#if MARINO_CAP_GRAPHICS_PHYSICS2D
+#include "graphics_physics2d.inc"
+#else
+static GraphicsPart *physics_part(const WorldNode *node, const char *type)
+{
+    guint index;
+    if (node == NULL || node->parts == NULL || type == NULL) return NULL;
+    for (index = 0; index < node->parts->len; index++) {
+        GraphicsPart *part = g_ptr_array_index(node->parts, index);
+        const char *name = part_type_name(part);
+        if (name != NULL && g_str_equal(name, type)) return part;
+    }
+    return NULL;
+}
+
+static const char *physics_record_text(const GraphicsPart *part, const char *name, const char *fallback)
+{
+    JsonNode *node;
+    const char *value;
+    if (part == NULL || part->record == NULL || name == NULL) return fallback;
+    if (!json_object_has_member((JsonObject *) part->record, name)) return fallback;
+    node = json_object_get_member((JsonObject *) part->record, name);
+    if (node == NULL || !JSON_NODE_HOLDS_VALUE(node) ||
+        json_node_get_value_type(node) != G_TYPE_STRING) return fallback;
+    value = json_node_get_string(node);
+    return value != NULL ? value : fallback;
+}
+
+static gboolean physics_record_number(const GraphicsPart *part, const char *name, double *out)
+{
+    JsonNode *node;
+    GType type;
+    if (part == NULL || part->record == NULL || name == NULL) return FALSE;
+    if (!json_object_has_member((JsonObject *) part->record, name)) return FALSE;
+    node = json_object_get_member((JsonObject *) part->record, name);
+    if (node == NULL || !JSON_NODE_HOLDS_VALUE(node)) return FALSE;
+    type = json_node_get_value_type(node);
+    if (type != G_TYPE_DOUBLE && type != G_TYPE_INT64) return FALSE;
+    *out = json_node_get_double(node);
+    return isfinite(*out);
+}
+
+/* Load-time shape checks stay when the 2D solver is omitted. A 3D scene still
+ * rejects a dynamic mesh3d and a node that has both body kinds. */
+static const char *fill_physics_shapes2d(GraphicsWorld *world, WorldNode *node)
+{
+    GraphicsPart *body;
+    GraphicsPart *body3;
+    GraphicsPart *mesh3;
+    GraphicsPart *box;
+    GraphicsPart *circle;
+    GraphicsPart *sprite;
+    double value;
+    if (node == NULL) return NULL;
+    body3 = physics_part(node, "body3d");
+    mesh3 = physics_part(node, "mesh3d");
+    body = physics_part(node, "body2d");
+    if (body != NULL && body3 != NULL) {
+        return failf(world, "Node '%s' has both body2d and body3d.", node->id);
+    }
+    if (mesh3 != NULL &&
+        (body3 == NULL || !g_str_equal(physics_record_text(body3, "motion", "dynamic"), "static"))) {
+        return failf(world, "mesh3d requires a static body.");
+    }
+    if (body == NULL) return NULL;
+    box = physics_part(node, "box2d");
+    circle = physics_part(node, "circle2d");
+    if (box == NULL && circle == NULL) {
+        return failf(world, "body2d '%s' requires a box2d or circle2d.", node->id);
+    }
+    sprite = physics_part(node, "sprite");
+    if (box != NULL) {
+        if (box->record == NULL) box->record = json_object_new();
+        if (!physics_record_number(box, "width", &value)) {
+            json_object_set_double_member((JsonObject *) box->record, "width",
+                                          sprite != NULL ? sprite->width : 1.0);
+        }
+        if (!physics_record_number(box, "height", &value)) {
+            json_object_set_double_member((JsonObject *) box->record, "height",
+                                          sprite != NULL ? sprite->height : 1.0);
+        }
+    }
+    if (circle != NULL) {
+        if (circle->record == NULL) circle->record = json_object_new();
+        if (!physics_record_number(circle, "radius", &value)) {
+            double radius = 0.5;
+            if (sprite != NULL) {
+                radius = sprite->width > sprite->height ? sprite->width : sprite->height;
+                radius *= 0.5;
+            }
+            json_object_set_double_member((JsonObject *) circle->record, "radius", radius);
+        }
+    }
+    return NULL;
+}
+
+static const char *step_physics2d(GraphicsWorld *world, double dt)
+{
+    (void) world;
+    (void) dt;
+    return NULL;
+}
+
+static gboolean has_dynamic_body2d(const GraphicsWorld *world)
+{
+    (void) world;
+    return FALSE;
+}
+
+const char *graphics_world_set_gravity(GraphicsWorld *world, double x, double y)
+{
+    (void) world;
+    (void) x;
+    (void) y;
+    return "2D physics is not in this build.";
+}
+
+const char *graphics_world_set_physics_matrix(GraphicsWorld *world, const char *const rows[32])
+{
+    (void) world;
+    (void) rows;
+    return "2D physics is not in this build.";
+}
+
+const char *graphics_world_set_velocity(GraphicsWorld *world, const char *id, double vx, double vy)
+{
+    (void) world;
+    (void) id;
+    (void) vx;
+    (void) vy;
+    return "2D physics is not in this build.";
+}
+
+const char *graphics_world_body_state(GraphicsWorld *world, const char *id, GraphicsBodyState2d *out)
+{
+    (void) world;
+    (void) id;
+    (void) out;
+    return "2D physics is not in this build.";
+}
+
+const char *graphics_world_raycast2d(GraphicsWorld *world, double x, double y,
+                                     double dx, double dy, guint32 mask,
+                                     gboolean *hit_out, GraphicsRaycastHit2d *out)
+{
+    (void) world;
+    (void) x;
+    (void) y;
+    (void) dx;
+    (void) dy;
+    (void) mask;
+    (void) hit_out;
+    (void) out;
+    return "2D physics is not in this build.";
+}
+
+const char *graphics_world_overlap2d(GraphicsWorld *world, double x, double y,
+                                     double radius, guint32 mask, GPtrArray **ids_out)
+{
+    (void) world;
+    (void) x;
+    (void) y;
+    (void) radius;
+    (void) mask;
+    (void) ids_out;
+    return "2D physics is not in this build.";
+}
+
+const char *graphics_world_move2d(GraphicsWorld *world, const char *id,
+                                  double dx, double dy, GraphicsMoveResult2d *out)
+{
+    (void) world;
+    (void) id;
+    (void) dx;
+    (void) dy;
+    (void) out;
+    return "2D physics is not in this build.";
+}
+#endif
+
+#if MARINO_CAP_GRAPHICS_PHYSICS3D
+#include "graphics_physics3d.inc"
+#else
+static const char *step_physics3d(GraphicsWorld *world, double dt)
+{
+    (void) world;
+    (void) dt;
+    return NULL;
+}
+
+const char *graphics_world_move3d(GraphicsWorld *world, const char *id, double dx, double dy, double dz,
+                                  gboolean *grounded)
+{
+    (void) world;
+    (void) id;
+    (void) dx;
+    (void) dy;
+    (void) dz;
+    (void) grounded;
+    return "3D physics is not in this build.";
+}
+
+const char *graphics_world_raycast3d(GraphicsWorld *world, double ox, double oy, double oz,
+                                     double dx, double dy, double dz, guint32 mask,
+                                     GraphicsRaycastHit3d *out)
+{
+    (void) world;
+    (void) ox;
+    (void) oy;
+    (void) oz;
+    (void) dx;
+    (void) dy;
+    (void) dz;
+    (void) mask;
+    (void) out;
+    return "3D physics is not in this build.";
+}
+
+const char *graphics_world_set_velocity3d(GraphicsWorld *world, const char *id, double vx, double vy, double vz)
+{
+    (void) world;
+    (void) id;
+    (void) vx;
+    (void) vy;
+    (void) vz;
+    return "3D physics is not in this build.";
+}
+
+const char *graphics_world_body_state3d(GraphicsWorld *world, const char *id, GraphicsBodyState3d *out)
+{
+    (void) world;
+    (void) id;
+    (void) out;
+    return "3D physics is not in this build.";
+}
+#endif
+
+#include "graphics_snapshot.inc"
+
+void graphics_world_replicate(GraphicsWorld *world, const char *path)
+{
+    if (world == NULL || world->replicated_paths == NULL || path == NULL) return;
+    g_hash_table_add(world->replicated_paths, g_strdup(path));
+}
+
+void graphics_world_interest(GraphicsWorld *world, const char *id, double radius)
+{
+    double *value;
+    if (world == NULL || world->replication_interest == NULL || id == NULL) return;
+    value = g_new(double, 1);
+    *value = radius;
+    g_hash_table_replace(world->replication_interest, g_strdup(id), value);
+}
+
+gboolean graphics_world_remote(GraphicsWorld *world, const char *id, const char *name)
+{
+    (void) name;
+    return world != NULL && id != NULL && lookup_node(world, id) != NULL;
+}

@@ -8,7 +8,7 @@ import test from "node:test";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const web = path.resolve(here, "..", "..", "web", "world-fixture.js");
-const native = path.join(here, "bin", "world-fixture.dll");
+const native = process.env.MARINO_WORLD_FIXTURE || path.join(here, "bin", "world-fixture.dll");
 const character = { type: "character2d", radius: 0.5, height: 1 };
 const wall = (id, x, y, width, height, options = {}) => ({
   id, x, y, enabled: options.enabled ?? true,

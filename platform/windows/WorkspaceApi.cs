@@ -9,22 +9,19 @@ using Jint.Native.Object;
 
 namespace Marino.Windows;
 
-public sealed class WorkspaceApi
+public sealed partial class WorkspaceApi
 {
     private const long TextMaxBytes = 8 * 1024 * 1024;
     private const long BinaryMaxBytes = 64 * 1024 * 1024;
     private static readonly Regex NamePattern = new("^[A-Za-z0-9][A-Za-z0-9._-]*$", RegexOptions.CultureInvariant);
-    private static readonly HashSet<string> ImportExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "png", "jpg", "jpeg", "gif", "wav", "js", "json", "scene", "component"
-    };
 
     private readonly Engine engine;
     private readonly string? appsRoot;
     private readonly string? frameworkRoot;
-    private int buildRunning;
 
+#if MARINO_CAP_WORKSPACE_EDITOR || MARINO_CAP_WORKSPACE_TRANSPORT
     private readonly record struct BuildOutcome(string Project, string Platform, string Output);
+#endif
 
     public WorkspaceApi(Engine engine)
     {
@@ -33,312 +30,22 @@ public sealed class WorkspaceApi
         frameworkRoot = FindFrameworkRoot();
     }
 
-    public WorkspaceThenable projects() => Run(ListProjects);
-    public WorkspaceThenable list(JsValue project) => list(project, JsValue.Undefined);
-    public WorkspaceThenable list(JsValue project, JsValue path) =>
-        list(project, path, JsValue.Undefined);
-    public WorkspaceThenable list(JsValue project, JsValue path, JsValue hidden) =>
-        Run(() => ListDirectory(Text(project), Text(path), HiddenFlag(hidden)));
-    public WorkspaceThenable read(JsValue project, JsValue path) => Run(() => ReadText(Text(project), Text(path)));
-    public WorkspaceThenable readBytes(JsValue project, JsValue path) => Run(() => ReadBytes(Text(project), Text(path)));
-    public WorkspaceThenable write(JsValue project, JsValue path, JsValue text) =>
-        Run(() => WriteText(Text(project), Text(path), Text(text)));
-    public WorkspaceThenable writeBytes(JsValue project, JsValue path, JsValue data) =>
-        Run(() => WriteBytes(Text(project), Text(path), Text(data)));
-    public WorkspaceThenable remove(JsValue project, JsValue path) => Run(() => RemoveEntry(Text(project), Text(path)));
-    public WorkspaceThenable mkdir(JsValue project, JsValue path) => Run(() => MakeDirectory(Text(project), Text(path)));
-    public WorkspaceThenable rename(JsValue project, JsValue from, JsValue to) =>
-        Run(() => RenameEntry(Text(project), Text(from), Text(to)));
-    public WorkspaceThenable create(JsValue name) => Run(() => CreateProject(Text(name)));
 
-    public WorkspaceThenable importFile(JsValue project, JsValue directory)
-    {
-        SynchronizationContext? context = SynchronizationContext.Current;
-        string projectText = Text(project);
-        string directoryText = Text(directory);
-        try
-        {
-            ProjectDir(projectText);
-            Relative(directoryText, true);
-            RequireRoot();
-        }
-        catch (Exception ex)
-        {
-            return WorkspaceThenable.Failed(engine, ex.Message, context);
-        }
 
-        var tcs = new TaskCompletionSource<JsValue>();
-        void ShowDialog()
-        {
-            try
-            {
-                using var dialog = new OpenFileDialog
-                {
-                    Title = "Import asset",
-                    Filter = "Assets|*.png;*.jpg;*.jpeg;*.gif;*.wav;*.js;*.json;*.mfproj;*.ui;*.scene;*.component",
-                    CheckFileExists = true,
-                    Multiselect = false
-                };
-                if (dialog.ShowDialog() != DialogResult.OK)
-                {
-                    var canceled = new JsObject(engine);
-                    canceled.Set("ok", false);
-                    canceled.Set("canceled", true);
-                    tcs.SetResult(canceled);
-                    return;
-                }
 
-                tcs.SetResult(ImportFrom(projectText, directoryText, dialog.FileName));
-            }
-            catch (Exception ex)
-            {
-                tcs.SetException(ex);
-            }
-        }
 
-        if (context != null) context.Post(_ => ShowDialog(), null);
-        else ShowDialog();
-        return WorkspaceThenable.FromTask(engine, tcs.Task, context);
-    }
 
-    public WorkspaceThenable build(JsValue project, JsValue platform) =>
-        build(project, platform, JsValue.Undefined);
 
-    public WorkspaceThenable build(JsValue project, JsValue platform, JsValue onOutput)
-    {
-        SynchronizationContext? context = SynchronizationContext.Current;
-        Action<string>? report = OutputReporter(onOutput, context);
-        string projectText;
-        string platformText;
-        string script;
-        string repo;
-        try
-        {
-            projectText = ProjectDir(Text(project));
-            platformText = RequirePlatform(Text(platform));
-            repo = RequireFrameworkRoot();
-            script = MarinoScript(repo, "Build is unavailable.");
-            if (Interlocked.CompareExchange(ref buildRunning, 1, 0) != 0)
-            {
-                throw new InvalidOperationException("A build is already running.");
-            }
-        }
-        catch (Exception ex)
-        {
-            return WorkspaceThenable.Failed(engine, ex.Message, context);
-        }
 
-        var tcs = new TaskCompletionSource<JsValue>();
-        Task.Run(() => RunBuild(repo, script, projectText, platformText, report)).ContinueWith(completed =>
-        {
-            void Deliver()
-            {
-                Interlocked.Exchange(ref buildRunning, 0);
-                if (completed.IsFaulted || completed.IsCanceled)
-                {
-                    string message = completed.Exception?.GetBaseException().Message ?? "Build failed.";
-                    tcs.TrySetException(new InvalidOperationException(message));
-                    return;
-                }
-                BuildOutcome outcome = completed.Result;
-                var result = new JsObject(engine);
-                result.Set("ok", true);
-                result.Set("project", outcome.Project);
-                result.Set("platform", outcome.Platform);
-                result.Set("output", outcome.Output);
-                tcs.TrySetResult(result);
-            }
 
-            if (context != null) context.Post(_ => Deliver(), null);
-            else Deliver();
-        });
-        return WorkspaceThenable.FromTask(engine, tcs.Task, context);
-    }
 
-    public WorkspaceThenable run(JsValue project, JsValue platform) =>
-        run(project, platform, JsValue.Undefined);
 
-    public WorkspaceThenable run(JsValue project, JsValue platform, JsValue onOutput)
-    {
-        SynchronizationContext? context = SynchronizationContext.Current;
-        Action<string>? report = OutputReporter(onOutput, context);
-        string projectText;
-        string platformText;
-        string script;
-        string repo;
-        try
-        {
-            projectText = ProjectDir(Text(project));
-            platformText = RequirePlatform(Text(platform));
-            repo = RequireFrameworkRoot();
-            script = MarinoScript(repo, "Build is unavailable.");
-            if (Interlocked.CompareExchange(ref buildRunning, 1, 0) != 0)
-            {
-                throw new InvalidOperationException("A build is already running.");
-            }
-        }
-        catch (Exception ex)
-        {
-            return WorkspaceThenable.Failed(engine, ex.Message, context);
-        }
 
-        var tcs = new TaskCompletionSource<JsValue>();
-        Task.Run(() =>
-        {
-            BuildOutcome built = RunCommand(repo, script, "build", projectText, platformText, "--no-serve", "Build failed.", "Build is unavailable.", report);
-            BuildOutcome launched = RunCommand(repo, script, "run", projectText, platformText, "--detach", "Run failed.", "Run is unavailable.", report);
-            return new BuildOutcome(projectText, platformText, Tail(MergeOutput(built.Output, launched.Output), 8000));
-        }).ContinueWith(completed =>
-        {
-            void Deliver()
-            {
-                Interlocked.Exchange(ref buildRunning, 0);
-                if (completed.IsFaulted || completed.IsCanceled)
-                {
-                    string message = completed.Exception?.GetBaseException().Message ?? "Run failed.";
-                    tcs.TrySetException(new InvalidOperationException(message));
-                    return;
-                }
-                BuildOutcome outcome = completed.Result;
-                var result = new JsObject(engine);
-                result.Set("ok", true);
-                result.Set("project", outcome.Project);
-                result.Set("platform", outcome.Platform);
-                result.Set("output", outcome.Output);
-                tcs.TrySetResult(result);
-            }
 
-            if (context != null) context.Post(_ => Deliver(), null);
-            else Deliver();
-        });
-        return WorkspaceThenable.FromTask(engine, tcs.Task, context);
-    }
 
-    public WorkspaceThenable stop(JsValue project, JsValue platform) =>
-        stop(project, platform, JsValue.Undefined);
 
-    public WorkspaceThenable stop(JsValue project, JsValue platform, JsValue onOutput)
-    {
-        SynchronizationContext? context = SynchronizationContext.Current;
-        Action<string>? report = OutputReporter(onOutput, context);
-        string projectText;
-        string platformText;
-        string script;
-        string repo;
-        try
-        {
-            projectText = ProjectDir(Text(project));
-            platformText = RequirePlatform(Text(platform));
-            repo = RequireFrameworkRoot();
-            script = MarinoScript(repo, "Run is unavailable.");
-            if (Interlocked.CompareExchange(ref buildRunning, 1, 0) != 0)
-            {
-                throw new InvalidOperationException("A build is already running.");
-            }
-        }
-        catch (Exception ex)
-        {
-            return WorkspaceThenable.Failed(engine, ex.Message, context);
-        }
 
-        var tcs = new TaskCompletionSource<JsValue>();
-        Task.Run(() => RunCommand(repo, script, "run", projectText, platformText, "--stop", "Stop failed.", "Run is unavailable.", report))
-            .ContinueWith(completed =>
-        {
-            void Deliver()
-            {
-                Interlocked.Exchange(ref buildRunning, 0);
-                if (completed.IsFaulted || completed.IsCanceled)
-                {
-                    string message = completed.Exception?.GetBaseException().Message ?? "Stop failed.";
-                    tcs.TrySetException(new InvalidOperationException(message));
-                    return;
-                }
-                BuildOutcome outcome = completed.Result;
-                var result = new JsObject(engine);
-                result.Set("ok", true);
-                result.Set("project", outcome.Project);
-                result.Set("platform", outcome.Platform);
-                result.Set("output", outcome.Output);
-                tcs.TrySetResult(result);
-            }
 
-            if (context != null) context.Post(_ => Deliver(), null);
-            else Deliver();
-        });
-        return WorkspaceThenable.FromTask(engine, tcs.Task, context);
-    }
-
-    public WorkspaceThenable preview(JsValue project, JsValue uiPath) =>
-        preview(project, uiPath, JsValue.Undefined);
-
-    public WorkspaceThenable preview(JsValue project, JsValue uiPath, JsValue onOutput)
-    {
-        SynchronizationContext? context = SynchronizationContext.Current;
-        Action<string>? report = OutputReporter(onOutput, context);
-        string projectText;
-        string relative;
-        string script;
-        string repo;
-        try
-        {
-            projectText = ProjectDir(Text(project));
-            relative = Relative(Text(uiPath), false);
-            if (!relative.EndsWith(".ui", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException("Select an interface.");
-            }
-            repo = RequireFrameworkRoot();
-            script = MarinoScript(repo, "Preview is unavailable.");
-            if (Interlocked.CompareExchange(ref buildRunning, 1, 0) != 0)
-            {
-                throw new InvalidOperationException("A build is already running.");
-            }
-        }
-        catch (Exception ex)
-        {
-            return WorkspaceThenable.Failed(engine, ex.Message, context);
-        }
-
-        var tcs = new TaskCompletionSource<JsValue>();
-        Task.Run(() => RunCommand(repo, script, "preview", projectText, "windows", relative, "Preview failed.", "Preview is unavailable.", report))
-            .ContinueWith(completed =>
-        {
-            void Deliver()
-            {
-                Interlocked.Exchange(ref buildRunning, 0);
-                if (completed.IsFaulted || completed.IsCanceled)
-                {
-                    string message = completed.Exception?.GetBaseException().Message ?? "Preview failed.";
-                    tcs.TrySetException(new InvalidOperationException(message));
-                    return;
-                }
-                BuildOutcome outcome = completed.Result;
-                var result = new JsObject(engine);
-                result.Set("ok", true);
-                result.Set("project", outcome.Project);
-                result.Set("platform", "windows");
-                result.Set("output", outcome.Output);
-                tcs.TrySetResult(result);
-            }
-
-            if (context != null) context.Post(_ => Deliver(), null);
-            else Deliver();
-        });
-        return WorkspaceThenable.FromTask(engine, tcs.Task, context);
-    }
-
-    private static string MarinoScript(string repo, string missing)
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            string batch = Path.Combine(repo, "bin", "marino.bat");
-            if (File.Exists(batch)) return batch;
-        }
-        string shell = Path.Combine(repo, "bin", "marino");
-        if (!File.Exists(shell)) throw new InvalidOperationException(missing);
-        return shell;
-    }
 
     private static string RequirePlatform(string platform)
     {
@@ -351,26 +58,7 @@ public sealed class WorkspaceApi
         return name;
     }
 
-    private static string Tail(string text, int limit)
-    {
-        if (text.Length <= limit) return text;
-        return text.Substring(text.Length - limit);
-    }
 
-    private static string CommandFailure(string label, string output)
-    {
-        string trimmed = output.Trim();
-        if (trimmed.Length == 0) return label;
-        return label + "\n" + Tail(trimmed, 1500);
-    }
-
-    private static string MergeOutput(string first, string second)
-    {
-        if (string.IsNullOrEmpty(first)) return second ?? "";
-        if (string.IsNullOrEmpty(second)) return first;
-        if (first.EndsWith("\n", StringComparison.Ordinal)) return first + second;
-        return first + "\n" + second;
-    }
 
     private Action<string>? OutputReporter(JsValue onOutput, SynchronizationContext? context)
     {
@@ -395,85 +83,7 @@ public sealed class WorkspaceApi
         };
     }
 
-    private static BuildOutcome RunBuild(string repo, string script, string project, string platform, Action<string>? report)
-    {
-        return RunCommand(repo, script, "build", project, platform, "--no-serve", "Build failed.", "Build is unavailable.", report);
-    }
 
-    private static BuildOutcome RunCommand(string repo, string script, string action, string project, string platform, string flag, string failedLabel, string unavailable, Action<string>? report)
-    {
-        bool batch = script.EndsWith(".bat", StringComparison.OrdinalIgnoreCase);
-        var start = new ProcessStartInfo
-        {
-            FileName = batch ? "cmd.exe" : script,
-            WorkingDirectory = repo,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-        if (batch)
-        {
-            start.ArgumentList.Add("/d");
-            start.ArgumentList.Add("/c");
-            start.ArgumentList.Add(script);
-        }
-        start.ArgumentList.Add(action);
-        start.ArgumentList.Add(platform);
-        start.ArgumentList.Add(project);
-        start.ArgumentList.Add(flag);
-        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (!string.IsNullOrEmpty(home))
-        {
-            string dotnet = Path.Combine(home, ".dotnet");
-            if (Directory.Exists(dotnet))
-            {
-                string current = Environment.GetEnvironmentVariable("PATH") ?? "";
-                start.Environment["PATH"] = current.Length == 0
-                    ? dotnet
-                    : dotnet + Path.PathSeparator + current;
-            }
-        }
-
-        using var process = new Process { StartInfo = start };
-        var builder = new StringBuilder();
-        var gate = new object();
-        void Take(string? data)
-        {
-            if (data == null) return;
-            string line = data + "\n";
-            lock (gate)
-            {
-                builder.Append(line);
-                if (builder.Length > 200000) builder.Remove(0, builder.Length - 200000);
-            }
-            try
-            {
-                report?.Invoke(line);
-            }
-            catch (Exception)
-            {
-                // A listener must not fail the build.
-            }
-        }
-        process.OutputDataReceived += (_, e) => Take(e.Data);
-        process.ErrorDataReceived += (_, e) => Take(e.Data);
-        try
-        {
-            process.Start();
-        }
-        catch (Exception)
-        {
-            throw new InvalidOperationException(unavailable);
-        }
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
-        process.WaitForExit();
-        string output;
-        lock (gate) output = builder.ToString();
-        if (process.ExitCode != 0) throw new InvalidOperationException(CommandFailure(failedLabel, output));
-        return new BuildOutcome(project, platform, Tail(output, 8000));
-    }
 
     private WorkspaceThenable Run(Func<JsValue> action)
     {
@@ -677,229 +287,17 @@ public sealed class WorkspaceApi
         }
     }
 
-    private JsValue ListProjects()
-    {
-        string root = RequireRoot();
-        var names = new List<string>();
-        foreach (string dir in Directory.GetDirectories(root))
-        {
-            string name = Path.GetFileName(dir);
-            if (!NamePattern.IsMatch(name)) continue;
-            if (File.Exists(Path.Combine(dir, name + ".mfproj"))) names.Add(Path.GetFullPath(dir));
-        }
-        names.Sort(StringComparer.Ordinal);
-        var array = new JsArray(engine);
-        foreach (string name in names) array.Push(new JsString(name));
-        return array;
-    }
 
-    private static bool HiddenFlag(JsValue hidden)
-    {
-        if (hidden.IsUndefined()) return false;
-        if (!hidden.IsBoolean())
-        {
-            throw new InvalidOperationException("list hidden must be a boolean.");
-        }
-        return hidden.AsBoolean();
-    }
 
-    private JsValue ListDirectory(string project, string relative, bool hidden)
-    {
-        string full = Child(ProjectDir(project), relative, true);
-        if (!Directory.Exists(full)) throw new InvalidOperationException("File not found.");
-        var entries = new List<(string Name, bool Directory, long Size)>();
-        foreach (string child in Directory.GetFileSystemEntries(full))
-        {
-            string name = Path.GetFileName(child);
-            if (string.IsNullOrEmpty(name) || name is "." or "..") continue;
-            if (!hidden && name.StartsWith('.')) continue;
-            if (Directory.Exists(child)) entries.Add((name, true, 0));
-            else if (File.Exists(child)) entries.Add((name, false, new FileInfo(child).Length));
-        }
-        entries.Sort((left, right) =>
-        {
-            if (left.Directory != right.Directory) return left.Directory ? -1 : 1;
-            return string.Compare(left.Name, right.Name, StringComparison.Ordinal);
-        });
-        var array = new JsArray(engine);
-        foreach ((string name, bool directory, long size) in entries)
-        {
-            var item = new JsObject(engine);
-            item.Set("name", name);
-            item.Set("directory", directory);
-            item.Set("size", (double) size);
-            array.Push(item);
-        }
-        return array;
-    }
 
-    private JsValue ReadText(string project, string relative)
-    {
-        string full = Child(ProjectDir(project), relative, false);
-        if (!File.Exists(full) || Directory.Exists(full)) throw new InvalidOperationException("File not found.");
-        AssertSize(new FileInfo(full).Length, false);
-        return new JsString(File.ReadAllText(full));
-    }
 
-    private JsValue ReadBytes(string project, string relative)
-    {
-        string full = Child(ProjectDir(project), relative, false);
-        if (!File.Exists(full) || Directory.Exists(full)) throw new InvalidOperationException("File not found.");
-        byte[] data = File.ReadAllBytes(full);
-        AssertSize(data.Length, true);
-        return new JsString(Convert.ToBase64String(data));
-    }
 
-    private string PrepareWrite(string project, string relative)
-    {
-        string full = Child(ProjectDir(project), relative, false);
-        if (Directory.Exists(full)) throw new InvalidOperationException("That path is a directory.");
-        string? parent = Path.GetDirectoryName(full);
-        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
-        return full;
-    }
 
-    private JsValue WriteText(string project, string relative, string text)
-    {
-        AssertSize(Encoding.UTF8.GetByteCount(text), false);
-        string full = PrepareWrite(project, relative);
-        File.WriteAllText(full, text);
-        return Status(Relative(relative, false));
-    }
 
-    private JsValue WriteBytes(string project, string relative, string data)
-    {
-        byte[] bytes = DecodeBase64(data);
-        string full = PrepareWrite(project, relative);
-        File.WriteAllBytes(full, bytes);
-        return Status(Relative(relative, false));
-    }
 
-    private JsValue RenameEntry(string project, string fromRelative, string toRelative)
-    {
-        string root = ProjectDir(project);
-        string fromRel = Relative(fromRelative, false);
-        string toRel = Relative(toRelative, false);
-        string fromFull = Child(root, fromRel, false);
-        string toFull = Child(root, toRel, false);
-        bool fromExists = File.Exists(fromFull) || Directory.Exists(fromFull);
-        if (!fromExists) throw new InvalidOperationException("File not found.");
-        bool sameFile = string.Equals(Path.GetFullPath(fromFull), Path.GetFullPath(toFull), StringComparison.OrdinalIgnoreCase);
-        if (sameFile && string.Equals(fromRel, toRel, StringComparison.Ordinal)) return Status(toRel);
-        if (!sameFile && (File.Exists(toFull) || Directory.Exists(toFull)))
-        {
-            throw new InvalidOperationException("That file already exists.");
-        }
-        string fromPrefix = fromFull.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-            + Path.DirectorySeparatorChar;
-        if (!sameFile && toFull.StartsWith(fromPrefix, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new InvalidOperationException("The new path is inside the old path.");
-        }
-        string? parent = Path.GetDirectoryName(toFull);
-        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
-        bool directory = Directory.Exists(fromFull);
-        if (sameFile)
-        {
-            string temp = toFull + ".marino-rename";
-            if (directory) Directory.Move(fromFull, temp);
-            else File.Move(fromFull, temp);
-            if (directory) Directory.Move(temp, toFull);
-            else File.Move(temp, toFull);
-        }
-        else if (directory)
-        {
-            Directory.Move(fromFull, toFull);
-        }
-        else
-        {
-            File.Move(fromFull, toFull);
-        }
-        return Status(toRel);
-    }
 
-    private JsValue MakeDirectory(string project, string relative)
-    {
-        string rel = Relative(relative, false);
-        string full = Child(ProjectDir(project), rel, false);
-        if (File.Exists(full) || Directory.Exists(full))
-        {
-            throw new InvalidOperationException("That file already exists.");
-        }
-        Directory.CreateDirectory(full);
-        return Status(rel);
-    }
 
-    private JsValue RemoveEntry(string project, string relative)
-    {
-        string full = Child(ProjectDir(project), relative, false);
-        if (!File.Exists(full) && !Directory.Exists(full)) throw new InvalidOperationException("File not found.");
-        FileAttributes attributes = File.GetAttributes(full);
-        if (attributes.HasFlag(FileAttributes.ReparsePoint))
-        {
-            File.Delete(full);
-        }
-        else if (attributes.HasFlag(FileAttributes.Directory))
-        {
-            if (Directory.EnumerateFileSystemEntries(full).Any())
-            {
-                throw new InvalidOperationException("Directory is not empty.");
-            }
-            Directory.Delete(full);
-        }
-        else
-        {
-            File.Delete(full);
-        }
-        var result = new JsObject(engine);
-        result.Set("ok", true);
-        return result;
-    }
 
-    private JsValue CreateProject(string name)
-    {
-        string project = RequireName(name);
-        string root = RequireRoot();
-        string dir = Path.GetFullPath(Path.Combine(root, project));
-        if (!Inside(root, dir)) throw new InvalidOperationException("Path escapes the workspace.");
-        if (Directory.Exists(dir) || File.Exists(dir)) throw new InvalidOperationException("Project already exists.");
-        Directory.CreateDirectory(dir);
-        Directory.CreateDirectory(Path.Combine(dir, "ui", project));
-        Directory.CreateDirectory(Path.Combine(dir, "assets"));
-        File.WriteAllText(Path.Combine(dir, project + ".mfproj"), StarterProject(project));
-        File.WriteAllText(Path.Combine(dir, "ui", project, project + ".ui"), StarterUi(project));
-        File.WriteAllText(Path.Combine(dir, "ui", project, project + ".js"), StarterScript());
-        File.WriteAllText(Path.Combine(dir, "README.md"), StarterReadme(project));
-        return Status(dir);
-    }
-
-    private JsValue ImportFrom(string project, string directory, string source)
-    {
-        string name = Path.GetFileName(source);
-        if (string.IsNullOrEmpty(name) || name.StartsWith('.') || name.IndexOfAny(new[] { '/', '\\' }) >= 0)
-        {
-            throw new InvalidOperationException("Path escapes the workspace.");
-        }
-        string extension = Path.GetExtension(name).TrimStart('.').ToLowerInvariant();
-        if (!ImportExtensions.Contains(extension)) throw new InvalidOperationException("That file type cannot be imported.");
-        byte[] bytes = File.ReadAllBytes(source);
-        AssertSize(bytes.Length, true);
-        string folderRel = Relative(directory, true);
-        string folder = Child(ProjectDir(project), folderRel, true);
-        if (File.Exists(folder) && !Directory.Exists(folder)) throw new InvalidOperationException("File not found.");
-        Directory.CreateDirectory(folder);
-        string dest = Path.Combine(folder, name);
-        if (!Inside(ProjectDir(project), dest)) throw new InvalidOperationException("Path escapes the workspace.");
-        if (File.Exists(dest)) throw new InvalidOperationException("Asset already exists.");
-        File.WriteAllBytes(dest, bytes);
-        string stored = folderRel.Length == 0 ? name : folderRel + "/" + name;
-        var result = new JsObject(engine);
-        result.Set("ok", true);
-        result.Set("canceled", false);
-        result.Set("name", name);
-        result.Set("path", stored);
-        return result;
-    }
 
     private JsObject Status(string path)
     {
@@ -915,87 +313,68 @@ public sealed class WorkspaceApi
         return value.IsString() ? value.AsString() : value.ToString();
     }
 
-    private static string StarterScript()
+
+
+
+
+
+    private static string Tail(string text, int limit)
     {
-        return "var app = new function() {\n" +
-               "  this.start = function() {\n" +
-               "  };\n" +
-               "}();\n" +
-               "\n" +
-               "api.onReady(function() {\n" +
-               "  app.start();\n" +
-               "});\n";
+        if (text.Length <= limit) return text;
+        return text.Substring(text.Length - limit);
     }
 
-    private static string StarterReadme(string name)
+    private static string MergeOutput(string first, string second)
     {
-        return "# " + name + "\n" +
-               "\n" +
-               name + " is a Marino Framework application. The window is `ui/" + name + "/" + name + ".ui` " +
-               "and its behavior starts in `ui/" + name + "/" + name + ".js`.\n" +
-               "\n" +
-               "## Building\n" +
-               "\n" +
-               "This repository describes the application. It does not contain a native " +
-               "toolkit. [Marino Framework](https://github.com/Marinoland/marino-framework) " +
-               "reads `" + name + ".mfproj` and builds the Linux, Windows, Android, and Web " +
-               "applications from these files. Clone that repository and set " +
-               "`MARINO_FRAMEWORK_HOME` to it.\n" +
-               "\n" +
-               "From the framework directory:\n" +
-               "\n" +
-               "```sh\n" +
-               "./bin/marino build \"$HOME/code/marino_apps/" + name + "\" linux\n" +
-               "./bin/marino run \"$HOME/code/marino_apps/" + name + "\" linux\n" +
-               "```\n" +
-               "\n" +
-               "Use `windows`, `android`, or `web` in place of `linux`. On Windows, run " +
-               "`bin\\marino.bat build` and `bin\\marino.bat run` the same way.\n";
+        if (string.IsNullOrEmpty(first)) return second ?? "";
+        if (string.IsNullOrEmpty(second)) return first;
+        if (first.EndsWith("\n", StringComparison.Ordinal)) return first + second;
+        return first + "\n" + second;
     }
 
-    private static string StarterProject(string name)
-    {
-        return "{\n" +
-               "  \"application\": {\n" +
-               "    \"id\": \"org.marino." + name + "\",\n" +
-               "    \"name\": \"" + name + "\"\n" +
-               "  },\n" +
-               "  \"platforms\": [\n" +
-               "    \"linux\",\n" +
-               "    \"windows\",\n" +
-               "    \"android\",\n" +
-               "    \"web\"\n" +
-               "  ],\n" +
-               "  \"includes\": [\n" +
-               "    \"ui/" + name + "/" + name + ".ui\"\n" +
-               "  ]\n" +
-               "}\n";
-    }
+#if !MARINO_CAP_WORKSPACE_CORE
+    private WorkspaceThenable MissingDocuments() =>
+        WorkspaceThenable.Failed(engine, "Workspace documents are not in this build.", SynchronizationContext.Current);
 
-    private static string StarterUi(string name)
-    {
-        return "{\n" +
-               "  \"ui\": {\n" +
-               "    \"window\": {\n" +
-               "      \"title\": \"" + name + "\",\n" +
-               "      \"width\": 800,\n" +
-               "      \"height\": 600,\n" +
-               "      \"layout\": {\n" +
-               "        \"type\": \"vertical\",\n" +
-               "        \"spread\": false,\n" +
-               "        \"children\": [\n" +
-               "          {\n" +
-               "            \"id\": \"title\",\n" +
-               "            \"type\": \"label\",\n" +
-               "            \"text\": \"" + name + "\"\n" +
-               "          }\n" +
-               "        ]\n" +
-               "      }\n" +
-               "    },\n" +
-               "    \"menus\": []\n" +
-               "  }\n" +
-               "}\n";
-    }
+    public WorkspaceThenable projects() => MissingDocuments();
+    public WorkspaceThenable list(JsValue project) => MissingDocuments();
+    public WorkspaceThenable list(JsValue project, JsValue path) => MissingDocuments();
+    public WorkspaceThenable list(JsValue project, JsValue path, JsValue hidden) => MissingDocuments();
+    public WorkspaceThenable read(JsValue project, JsValue path) => MissingDocuments();
+    public WorkspaceThenable readBytes(JsValue project, JsValue path) => MissingDocuments();
+    public WorkspaceThenable write(JsValue project, JsValue path, JsValue text) => MissingDocuments();
+    public WorkspaceThenable writeBytes(JsValue project, JsValue path, JsValue data) => MissingDocuments();
+    public WorkspaceThenable remove(JsValue project, JsValue path) => MissingDocuments();
+    public WorkspaceThenable mkdir(JsValue project, JsValue path) => MissingDocuments();
+    public WorkspaceThenable rename(JsValue project, JsValue from, JsValue to) => MissingDocuments();
+    public WorkspaceThenable create(JsValue name) => MissingDocuments();
+#endif
+
+#if MARINO_CAP_WORKSPACE_EDITOR && !MARINO_CAP_WORKSPACE_TRANSPORT
+    private static string MarinoScript(string repo, string missing) =>
+        throw new InvalidOperationException("Workspace transport is not in this build.");
+
+    private static BuildOutcome RunBuild(string repo, string script, string project, string platform, Action<string>? report) =>
+        throw new InvalidOperationException("Workspace transport is not in this build.");
+
+    private static BuildOutcome RunCommand(string repo, string script, string action, string project, string platform, string flag, string failedLabel, string unavailable, Action<string>? report) =>
+        throw new InvalidOperationException("Workspace transport is not in this build.");
+#endif
+
+#if !MARINO_CAP_WORKSPACE_EDITOR
+    private WorkspaceThenable MissingEditor() =>
+        WorkspaceThenable.Failed(engine, "Workspace editor is not in this build.", SynchronizationContext.Current);
+
+    public WorkspaceThenable importFile(JsValue project, JsValue directory) => MissingEditor();
+    public WorkspaceThenable build(JsValue project, JsValue platform) => MissingEditor();
+    public WorkspaceThenable build(JsValue project, JsValue platform, JsValue onOutput) => MissingEditor();
+    public WorkspaceThenable run(JsValue project, JsValue platform) => MissingEditor();
+    public WorkspaceThenable run(JsValue project, JsValue platform, JsValue onOutput) => MissingEditor();
+    public WorkspaceThenable stop(JsValue project, JsValue platform) => MissingEditor();
+    public WorkspaceThenable stop(JsValue project, JsValue platform, JsValue onOutput) => MissingEditor();
+    public WorkspaceThenable preview(JsValue project, JsValue uiPath) => MissingEditor();
+    public WorkspaceThenable preview(JsValue project, JsValue uiPath, JsValue onOutput) => MissingEditor();
+#endif
 }
 
 public sealed class WorkspaceThenable

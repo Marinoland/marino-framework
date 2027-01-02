@@ -36,6 +36,9 @@ public sealed class NativeApi
 #if MARINO_CAP_WORKSPACE
     public WorkspaceApi workspace { get; }
 #endif
+#if MARINO_CAP_WORKSPACE && MARINO_CAP_GRAPHICS
+    public PlayRealmApi playRealm { get; }
+#endif
     public ClipboardApi clipboard { get; }
     public InputSnapshot input { get; }
     internal List<JsValue> KeyHandlers { get; } = new();
@@ -71,6 +74,9 @@ public sealed class NativeApi
 #endif
 #if MARINO_CAP_WORKSPACE
         workspace = new WorkspaceApi(engine);
+#endif
+#if MARINO_CAP_WORKSPACE && MARINO_CAP_GRAPHICS
+        playRealm = new PlayRealmApi(graphics);
 #endif
     }
 

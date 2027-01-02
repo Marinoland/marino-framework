@@ -29,6 +29,7 @@
 #endif
 #if MARINO_CAP_GRAPHICS
 #include "graphics_api.h"
+#include "graphics_scene.h"
 #endif
 #if MARINO_CAP_WORKSPACE
 #include "workspace_client.h"
@@ -4379,6 +4380,459 @@ load_menu_actions(ActionRuntime *runtime, JsonArray *items, GError **error)
     return TRUE;
 }
 
+#if MARINO_CAP_WORKSPACE && MARINO_CAP_GRAPHICS
+typedef struct _PlayRealm {
+    ActionRuntime *runtime;
+    JSGlobalContextRef context;
+    JSObjectRef stage;
+} PlayRealm;
+
+typedef struct {
+    PlayRealm *realm;
+} PlayRealmHandle;
+
+static JSValueRef
+play_child_platform(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+                    size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    JSStringRef value;
+    JSValueRef result;
+    (void) function; (void) this_object; (void) argument_count; (void) arguments; (void) exception;
+    value = JSStringCreateWithUTF8CString("linux");
+    result = JSValueMakeString(context, value);
+    JSStringRelease(value);
+    return result;
+}
+
+static JSValueRef
+play_child_log(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+               size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    char *text;
+    (void) function; (void) this_object; (void) exception;
+    if (argument_count < 1 || JSValueIsUndefined(context, arguments[0])) return JSValueMakeUndefined(context);
+    text = js_string(context, arguments[0]);
+    g_message("%s", text != NULL ? text : "");
+    g_free(text);
+    return JSValueMakeUndefined(context);
+}
+
+static JSValueRef
+play_child_on_ready(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+                    size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    JSObjectRef handler;
+    (void) function; (void) this_object;
+    if (argument_count < 1 || !JSValueIsObject(context, arguments[0])) {
+        set_exception(context, exception, "onReady requires a function.");
+        return JSValueMakeUndefined(context);
+    }
+    handler = JSValueToObject(context, arguments[0], exception);
+    if (handler == NULL || !JSObjectIsFunction(context, handler)) {
+        if (exception == NULL || *exception == NULL) {
+            set_exception(context, exception, "onReady requires a function.");
+        }
+        return JSValueMakeUndefined(context);
+    }
+    JSObjectCallAsFunction(context, handler, NULL, 0, NULL, exception);
+    return JSValueMakeUndefined(context);
+}
+
+static JSStaticFunction play_child_api_functions[] = {
+    { "platform", play_child_platform, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "log", play_child_log, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "onReady", play_child_on_ready, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { NULL, NULL, 0 }
+};
+
+static void
+play_realm_destroy(PlayRealm *realm)
+{
+    if (realm == NULL) return;
+    if (realm->stage != NULL && realm->context != NULL) {
+        graphics_api_dispose_play_stage(realm->stage);
+        JSValueUnprotect(realm->context, realm->stage);
+        realm->stage = NULL;
+    }
+    if (realm->context != NULL) {
+        JSGlobalContextRelease(realm->context);
+        realm->context = NULL;
+    }
+    g_free(realm);
+}
+
+static void
+play_handle_finalize(JSObjectRef object)
+{
+    PlayRealmHandle *handle = JSObjectGetPrivate(object);
+    if (handle == NULL) return;
+    play_realm_destroy(handle->realm);
+    handle->realm = NULL;
+    g_free(handle);
+    JSObjectSetPrivate(object, NULL);
+}
+
+static JSValueRef
+play_handle_eval(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+                 size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    PlayRealmHandle *handle = JSObjectGetPrivate(this_object);
+    PlayRealm *realm = handle != NULL ? handle->realm : NULL;
+    char *source;
+    JSStringRef script;
+    JSValueRef child_exception = NULL;
+    JSStringRef empty;
+    (void) function; (void) exception;
+    if (realm == NULL || realm->context == NULL) return JSValueMakeString(context, JSStringCreateWithUTF8CString("Play realm is not active."));
+    if (argument_count < 1 || !JSValueIsString(context, arguments[0])) {
+        empty = JSStringCreateWithUTF8CString("Script must be a string.");
+        JSValueRef error = JSValueMakeString(context, empty);
+        JSStringRelease(empty);
+        return error;
+    }
+    source = js_string(context, arguments[0]);
+    script = JSStringCreateWithUTF8CString(source != NULL ? source : "");
+    g_free(source);
+    JSEvaluateScript(realm->context, script, NULL, NULL, 1, &child_exception);
+    JSStringRelease(script);
+    if (child_exception != NULL) {
+        char *message = js_string(realm->context, child_exception);
+        JSStringRef text = JSStringCreateWithUTF8CString(message != NULL ? message : "Unknown error.");
+        JSValueRef result = JSValueMakeString(context, text);
+        JSStringRelease(text);
+        g_free(message);
+        return result;
+    }
+    empty = JSStringCreateWithUTF8CString("");
+    {
+        JSValueRef result = JSValueMakeString(context, empty);
+        JSStringRelease(empty);
+        return result;
+    }
+}
+
+static JSValueRef
+play_handle_pause(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+                  size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    PlayRealmHandle *handle = JSObjectGetPrivate(this_object);
+    GraphicsView *view = handle != NULL && handle->realm != NULL && handle->realm->stage != NULL
+        ? graphics_api_play_stage_view(handle->realm->stage) : NULL;
+    (void) function; (void) exception;
+    if (view != NULL && graphics_view_world(view) != NULL) {
+        graphics_world_set_pause(graphics_view_world(view),
+                                 argument_count > 0 && JSValueIsBoolean(context, arguments[0])
+                                     ? JSValueToBoolean(context, arguments[0]) : FALSE);
+    }
+    return JSValueMakeUndefined(context);
+}
+
+static JSValueRef
+play_handle_time_scale(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+                       size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    PlayRealmHandle *handle = JSObjectGetPrivate(this_object);
+    GraphicsView *view = handle != NULL && handle->realm != NULL && handle->realm->stage != NULL
+        ? graphics_api_play_stage_view(handle->realm->stage) : NULL;
+    double scale;
+    (void) function; (void) exception;
+    if (view == NULL || graphics_view_world(view) == NULL || argument_count < 1 ||
+        !JSValueIsNumber(context, arguments[0])) return JSValueMakeUndefined(context);
+    scale = JSValueToNumber(context, arguments[0], NULL);
+    if (isfinite(scale) && scale >= 0.0) {
+        graphics_world_set_time_scale(graphics_view_world(view), scale);
+    }
+    return JSValueMakeUndefined(context);
+}
+
+static JSValueRef
+play_handle_query(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+                  size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    PlayRealmHandle *handle = JSObjectGetPrivate(this_object);
+    GraphicsView *view = handle != NULL && handle->realm != NULL && handle->realm->stage != NULL
+        ? graphics_api_play_stage_view(handle->realm->stage) : NULL;
+    GraphicsVisual *visual = NULL;
+    char *id;
+    char *json;
+    JSStringRef text;
+    JSValueRef result;
+    (void) function; (void) exception;
+    if (view == NULL || graphics_view_world(view) == NULL || argument_count < 1 ||
+        !JSValueIsString(context, arguments[0])) return JSValueMakeNull(context);
+    id = js_string(context, arguments[0]);
+    if (graphics_world_visual(graphics_view_world(view), id, &visual) != NULL) {
+        g_free(id);
+        return JSValueMakeNull(context);
+    }
+    json = g_strdup_printf(
+        "{\"id\":\"%s\",\"x\":%.17g,\"y\":%.17g,\"z\":%.17g,\"width\":%.17g,\"height\":%.17g,\"rotation\":%.17g}",
+        id, visual->x, visual->y, visual->z, visual->width, visual->height, visual->rotation);
+    graphics_visual_free(visual);
+    g_free(id);
+    text = JSStringCreateWithUTF8CString(json);
+    result = JSValueMakeString(context, text);
+    JSStringRelease(text);
+    g_free(json);
+    return result;
+}
+
+static JSValueRef
+play_handle_set(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+                size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    PlayRealmHandle *handle = JSObjectGetPrivate(this_object);
+    GraphicsView *view = handle != NULL && handle->realm != NULL && handle->realm->stage != NULL
+        ? graphics_api_play_stage_view(handle->realm->stage) : NULL;
+    char *id;
+    char *fields_text;
+    JsonParser *parser;
+    JsonNode *root;
+    JsonObject *fields;
+    GraphicsChanges changes;
+    char *error = NULL;
+    const char *world_error = NULL;
+    JSStringRef empty;
+    JSValueRef result;
+    (void) function; (void) exception;
+    if (view == NULL || graphics_view_world(view) == NULL || argument_count < 2 ||
+        !JSValueIsString(context, arguments[0]) || !JSValueIsString(context, arguments[1])) {
+        return JSValueMakeUndefined(context);
+    }
+    id = js_string(context, arguments[0]);
+    fields_text = js_string(context, arguments[1]);
+    parser = json_parser_new();
+    if (fields_text != NULL && json_parser_load_from_data(parser, fields_text, -1, NULL) &&
+        (root = json_parser_get_root(parser)) != NULL && JSON_NODE_HOLDS_OBJECT(root)) {
+        memset(&changes, 0, sizeof changes);
+        fields = json_node_get_object(root);
+        error = graphics_scene_changes(fields, &changes);
+        if (error == NULL) {
+            world_error = graphics_world_set(graphics_view_world(view), id, &changes);
+        }
+        graphics_scene_changes_clear(&changes);
+        if (error == NULL && world_error == NULL) {
+            world_error = graphics_view_drain(view);
+            if (world_error == NULL) world_error = graphics_view_sync(view);
+        }
+        if (error != NULL) g_free(error);
+        if (world_error != NULL) {
+            g_object_unref(parser);
+            g_free(id);
+            g_free(fields_text);
+            empty = JSStringCreateWithUTF8CString(world_error);
+            result = JSValueMakeString(context, empty);
+            JSStringRelease(empty);
+            return result;
+        }
+    }
+    g_object_unref(parser);
+    g_free(id);
+    g_free(fields_text);
+    empty = JSStringCreateWithUTF8CString("");
+    result = JSValueMakeString(context, empty);
+    JSStringRelease(empty);
+    return result;
+}
+
+static JSValueRef
+play_handle_stats(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+                  size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    PlayRealmHandle *handle = JSObjectGetPrivate(this_object);
+    GraphicsView *view = handle != NULL && handle->realm != NULL && handle->realm->stage != NULL
+        ? graphics_api_play_stage_view(handle->realm->stage) : NULL;
+    char *json;
+    JSStringRef text;
+    JSValueRef result;
+    (void) function; (void) argument_count; (void) arguments; (void) exception;
+    if (view == NULL || graphics_view_world(view) == NULL) return JSValueMakeNull(context);
+    json = graphics_world_stats_json(graphics_view_world(view));
+    text = JSStringCreateWithUTF8CString(json != NULL ? json : "{}");
+    result = JSValueMakeString(context, text);
+    JSStringRelease(text);
+    g_free(json);
+    return result;
+}
+
+static JSValueRef
+play_handle_advance(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+                    size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    (void) context; (void) function; (void) this_object; (void) argument_count;
+    (void) arguments; (void) exception;
+    return JSValueMakeUndefined(context);
+}
+
+static JSValueRef
+play_handle_destroy(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+                    size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    PlayRealmHandle *handle = JSObjectGetPrivate(this_object);
+    (void) function; (void) argument_count; (void) arguments; (void) exception;
+    if (handle != NULL && handle->realm != NULL) {
+        play_realm_destroy(handle->realm);
+        handle->realm = NULL;
+    }
+    return JSValueMakeUndefined(context);
+}
+
+static JSStaticFunction play_handle_functions[] = {
+    { "eval", play_handle_eval, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "advance", play_handle_advance, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "pause", play_handle_pause, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "timeScale", play_handle_time_scale, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "query", play_handle_query, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "set", play_handle_set, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "stats", play_handle_stats, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { "destroy", play_handle_destroy, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { NULL, NULL, 0 }
+};
+
+static void
+play_set_child_object(JSContextRef context, JSObjectRef target, const char *name, JSObjectRef value)
+{
+    JSStringRef key = JSStringCreateWithUTF8CString(name);
+    JSObjectSetProperty(context, target, key, value, kJSPropertyAttributeReadOnly, NULL);
+    JSStringRelease(key);
+}
+
+static JSValueRef
+play_realm_create(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+                  size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    ActionRuntime *runtime = JSObjectGetPrivate(this_object);
+    PlayRealm *realm;
+    PlayRealmHandle *handle;
+    JSClassDefinition definition;
+    JSClassRef api_class;
+    JSClassRef handle_class;
+    JSObjectRef child_api;
+    JSObjectRef global;
+    JSObjectRef sound;
+    JSObjectRef empty;
+    JSObjectRef handle_object;
+    JSGlobalContextRef child;
+    char *view_id = NULL;
+    char *scene_text = NULL;
+    JSStringRef name;
+    JSValueRef exception_value = NULL;
+    JSStringRef bootstrap;
+    JSObjectRef extras;
+    int index;
+    (void) function;
+    if (runtime == NULL) return JSValueMakeUndefined(context);
+    if (argument_count < 1 || !JSValueIsString(context, arguments[0])) {
+        set_exception(context, exception, "playRealm requires scene text.");
+        return JSValueMakeUndefined(context);
+    }
+    scene_text = js_string(context, arguments[0]);
+    (void) scene_text;
+    g_free(scene_text);
+    if (argument_count > 1 && JSValueIsString(context, arguments[1])) {
+        view_id = js_string(context, arguments[1]);
+    }
+    realm = g_new0(PlayRealm, 1);
+    realm->runtime = runtime;
+    realm->context = JSGlobalContextCreate(NULL);
+    child = realm->context;
+    definition = kJSClassDefinitionEmpty;
+    definition.className = "MarinoPlayAPI";
+    definition.staticFunctions = play_child_api_functions;
+    api_class = JSClassCreate(&definition);
+    child_api = JSObjectMake(child, api_class, realm);
+    JSClassRelease(api_class);
+    realm->stage = graphics_api_create_play_stage(child, view_id != NULL && view_id[0] != '\0' ? view_id : "scene-stage");
+    g_free(view_id);
+    if (realm->stage == NULL) {
+        play_realm_destroy(realm);
+        set_exception(context, exception, "No graphics control with id 'scene-stage'.");
+        return JSValueMakeUndefined(context);
+    }
+    graphics_api_install_play(child, child_api, realm->stage);
+    sound = JSObjectMake(child, NULL, NULL);
+    play_set_child_object(child, child_api, "sound", sound);
+    empty = JSObjectMake(child, NULL, NULL);
+    play_set_child_object(child, child_api, "input", empty);
+    play_set_child_object(child, child_api, "file", empty);
+    if (argument_count > 2 && JSValueIsArray(context, arguments[2])) {
+        extras = JSValueToObject(context, arguments[2], NULL);
+        if (extras != NULL) {
+            JSStringRef length_name = JSStringCreateWithUTF8CString("length");
+            JSValueRef length_value = JSObjectGetProperty(context, extras, length_name, NULL);
+            JSStringRelease(length_name);
+            double length = length_value != NULL ? JSValueToNumber(context, length_value, NULL) : 0;
+            for (index = 0; index < (int) length && index < 16; index++) {
+                char index_text[16];
+                JSStringRef index_name;
+                JSValueRef item;
+                char *component;
+                g_snprintf(index_text, sizeof index_text, "%d", index);
+                index_name = JSStringCreateWithUTF8CString(index_text);
+                item = JSObjectGetProperty(context, extras, index_name, NULL);
+                JSStringRelease(index_name);
+                if (item == NULL || !JSValueIsString(context, item)) continue;
+                component = js_string(context, item);
+                if (component != NULL && (g_str_equal(component, "accelerometer") ||
+                                          g_str_equal(component, "http") ||
+                                          g_str_equal(component, "net"))) {
+                    JSObjectRef extra = JSObjectMake(child, NULL, NULL);
+                    play_set_child_object(child, child_api, component, extra);
+                }
+                g_free(component);
+            }
+        }
+    }
+    global = JSContextGetGlobalObject(child);
+    name = JSStringCreateWithUTF8CString("api");
+    JSObjectSetProperty(child, global, name, child_api, kJSPropertyAttributeReadOnly, NULL);
+    JSStringRelease(name);
+    bootstrap = JSStringCreateWithUTF8CString(
+        "var dom = { setText: function(){}, setStatus: function(){} };");
+    JSEvaluateScript(child, bootstrap, NULL, NULL, 1, &exception_value);
+    JSStringRelease(bootstrap);
+    if (exception_value != NULL) {
+        char *message = js_string(child, exception_value);
+        play_realm_destroy(realm);
+        set_exception(context, exception, message != NULL ? message : "Play realm failed to start.");
+        g_free(message);
+        return JSValueMakeUndefined(context);
+    }
+    handle = g_new0(PlayRealmHandle, 1);
+    handle->realm = realm;
+    definition = kJSClassDefinitionEmpty;
+    definition.className = "MarinoPlayRealmHandle";
+    definition.staticFunctions = play_handle_functions;
+    definition.finalize = play_handle_finalize;
+    handle_class = JSClassCreate(&definition);
+    handle_object = JSObjectMake(context, handle_class, handle);
+    JSClassRelease(handle_class);
+    return handle_object;
+}
+
+static JSStaticFunction play_realm_host_functions[] = {
+    { "create", play_realm_create, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontDelete },
+    { NULL, NULL, 0 }
+};
+
+static void
+play_realm_install(ActionRuntime *runtime, JSObjectRef api)
+{
+    JSClassDefinition definition = kJSClassDefinitionEmpty;
+    JSClassRef host_class;
+    JSObjectRef host;
+    JSStringRef name;
+    definition.className = "MarinoPlayRealm";
+    definition.staticFunctions = play_realm_host_functions;
+    host_class = JSClassCreate(&definition);
+    host = JSObjectMake(runtime->context, host_class, runtime);
+    JSClassRelease(host_class);
+    name = JSStringCreateWithUTF8CString("playRealm");
+    JSObjectSetProperty(runtime->context, api, name, host, kJSPropertyAttributeReadOnly, NULL);
+    JSStringRelease(name);
+}
+#endif
+
 ActionRuntime *
 action_runtime_new(JsonObject *controls,
                    JsonArray *menus,
@@ -4555,6 +5009,9 @@ action_runtime_new(JsonObject *controls,
 
 #if MARINO_CAP_GRAPHICS
     graphics_api_install(runtime->context, api);
+#endif
+#if MARINO_CAP_WORKSPACE && MARINO_CAP_GRAPHICS
+    play_realm_install(runtime, api);
 #endif
 
     for (const MarinoEmbeddedResource *resource = marino_embedded_resources;

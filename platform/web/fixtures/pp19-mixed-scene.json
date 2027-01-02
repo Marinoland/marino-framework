@@ -1,0 +1,231 @@
+{
+  "files": {
+    "test.scene": {
+      "fog": {
+        "color": "#101418",
+        "mode": "linear",
+        "start": 10,
+        "end": 40
+      },
+      "objects": [
+        {
+          "id": "root",
+          "components": []
+        },
+        {
+          "id": "child",
+          "x": 1,
+          "y": 2,
+          "components": []
+        },
+        {
+          "id": "hero",
+          "components": [
+            {
+              "type": "skin",
+              "mesh": "assets/hero.mesh",
+              "bones": [
+                "root",
+                "child"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sun",
+          "components": [
+            {
+              "type": "light",
+              "kind": "directional",
+              "shadow": true
+            }
+          ]
+        },
+        {
+          "id": "map",
+          "components": [
+            {
+              "type": "tilemap",
+              "tileset": "g.tileset.json",
+              "cell": 1,
+              "columns": 2,
+              "rows": 1,
+              "data": [
+                1,
+                0
+              ]
+            }
+          ]
+        },
+        {
+          "id": "ball",
+          "y": 2,
+          "components": [
+            {
+              "type": "body2d",
+              "motion": "dynamic",
+              "mass": 1
+            },
+            {
+              "type": "circle2d",
+              "radius": 0.5
+            }
+          ]
+        }
+      ]
+    },
+    "assets/hero.json": {
+      "skin": {
+        "bones": [
+          {
+            "name": "root",
+            "inverseBind": [
+              1,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              1
+            ]
+          },
+          {
+            "name": "child",
+            "inverseBind": [
+              1,
+              0,
+              0,
+              -1,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        ],
+        "joints": [
+          [
+            1,
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            0,
+            0
+          ]
+        ],
+        "weights": [
+          [
+            1,
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            0,
+            0
+          ]
+        ]
+      }
+    },
+    "g.tileset.json": {
+      "tiles": [
+        {
+          "id": 1,
+          "solid": true
+        }
+      ]
+    }
+  },
+  "binaryFiles": {
+    "assets/hero.mesh": "TU1TSAEAAAADAAAAAwAAAAEAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAIA/AAABAAIA"
+  },
+  "scene": "test.scene",
+  "steps": [
+    {
+      "op": "frame",
+      "dt": 0.02
+    }
+  ],
+  "expect": {
+    "calls": [],
+    "nodes": [
+      {
+        "id": "root",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "child",
+        "x": 1,
+        "y": 2,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "hero",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "sun",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "map",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "ball",
+        "x": 0,
+        "y": 2.392,
+        "z": 0,
+        "parent": ""
+      }
+    ]
+  }
+}

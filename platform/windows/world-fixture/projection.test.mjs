@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const native = path.join(here, "bin", "world-fixture.dll");
+const native = process.env.MARINO_WORLD_FIXTURE || path.join(here, "bin", "world-fixture.dll");
 
 function run(projection, size, fov, objects, steps, sceneCamera = false, clip = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "marino-projection-"));

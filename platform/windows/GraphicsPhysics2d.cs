@@ -63,27 +63,6 @@ sealed partial class GraphicsWorld
         return result;
     }
 
-    static void FillPhysicsShapes(WorldNode node)
-    {
-        if (node.Components.Any(component => component.Type == "body2d") &&
-            node.Components.Any(component => component.Type == "body3d"))
-            throw Fail($"Node '{node.Id}' has both body2d and body3d.");
-        if (!node.Components.Any(component => component.Type == "body2d")) return;
-        GfxComponent? box = node.Components.FirstOrDefault(component => component.Type == "box2d");
-        GfxComponent? circle = node.Components.FirstOrDefault(component => component.Type == "circle2d");
-        if (box == null && circle == null) throw Fail($"body2d '{node.Id}' requires a box2d or circle2d.");
-        GfxComponent? sprite = node.Components.FirstOrDefault(component => component.Type == "sprite");
-        if (box != null)
-        {
-            if (double.IsNaN(box.PhysicsWidth)) box.PhysicsWidth = sprite?.Width ?? 1;
-            if (double.IsNaN(box.PhysicsHeight)) box.PhysicsHeight = sprite?.Height ?? 1;
-        }
-        if (circle != null && double.IsNaN(circle.PhysicsRadius))
-        {
-            circle.PhysicsRadius = sprite == null ? 0.5 : Math.Max(sprite.Width, sprite.Height) / 2;
-        }
-    }
-
     readonly record struct Solid2d(double MinX, double MaxX, double MinY, double MaxY);
     internal readonly record struct CharacterMove2d(double X, double Y, bool Grounded);
     internal readonly record struct RayHit2d(string Id, double X, double Y, double Nx, double Ny, double Distance);

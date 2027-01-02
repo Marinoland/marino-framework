@@ -3,6 +3,16 @@
 #include <gio/gio.h>
 #include <string.h>
 
+#if defined __has_include
+#  if __has_include("marino_capabilities.h")
+#    include "marino_capabilities.h"
+#  endif
+#endif
+#ifndef MARINO_CAP_FILE_PICKER
+#define MARINO_CAP_FILE_PICKER 1
+#endif
+
+
 typedef struct _FileClientRequest FileClientRequest;
 
 struct _FileClient {
@@ -134,6 +144,7 @@ resolve_storage_path(FileClient *client, const char *relative_path, GError **err
     return g_build_filename(client->storage_root, relative_path, NULL);
 }
 
+#if MARINO_CAP_FILE_PICKER
 static void
 apply_dialog_filters(GtkFileDialog *dialog, JSContextRef context, JSObjectRef options)
 {
@@ -433,6 +444,49 @@ file_save_as(JSContextRef context, JSObjectRef function, JSObjectRef this_object
     FileClient *client = JSObjectGetPrivate(this_object);
     return file_save_internal(context, client, argument_count, arguments, exception, TRUE);
 }
+
+#else
+static JSValueRef
+file_picker_missing(JSContextRef context, JSObjectRef this_object, JSValueRef *exception)
+{
+    FileClient *client = JSObjectGetPrivate(this_object);
+    FileClientRequest *req = NULL;
+    JSObjectRef promise = make_promise(client, exception, &req);
+    if (promise == NULL) return JSValueMakeUndefined(context);
+    reject_with(req, "File pickers are not in this build.");
+    return promise;
+}
+
+static JSValueRef
+file_open(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+          size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    (void) function;
+    (void) argument_count;
+    (void) arguments;
+    return file_picker_missing(context, this_object, exception);
+}
+
+static JSValueRef
+file_save(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+          size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    (void) function;
+    (void) argument_count;
+    (void) arguments;
+    return file_picker_missing(context, this_object, exception);
+}
+
+static JSValueRef
+file_save_as(JSContextRef context, JSObjectRef function, JSObjectRef this_object,
+             size_t argument_count, const JSValueRef arguments[], JSValueRef *exception)
+{
+    (void) function;
+    (void) argument_count;
+    (void) arguments;
+    return file_picker_missing(context, this_object, exception);
+}
+#endif
 
 static JSValueRef
 storage_read(JSContextRef context, JSObjectRef function, JSObjectRef this_object,

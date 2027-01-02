@@ -1,3 +1,6 @@
+import { filePicker } from "./file-hooks.js";
+import "./file-picker.js";
+
 const OPFS_SUPPORTED = typeof navigator !== "undefined" &&
   Boolean(navigator.storage && typeof navigator.storage.getDirectory === "function");
 
@@ -182,184 +185,15 @@ export class FileApi {
     this.list = (path) => this.storage.list(path);
   }
 
-  async open(options = {}) {
-    if (typeof window !== "undefined" && typeof window.showOpenFilePicker === "function") {
-      try {
-        const pickerOptions = {};
-        if (Array.isArray(options.filters) && options.filters.length > 0) {
-          pickerOptions.types = options.filters.map((filter) => {
-            const exts = (filter.extensions || []).map((ext) =>
-              ext.startsWith(".") ? ext : `.${ext}`
-            );
-            return {
-              description: filter.name || "Supported files",
-              accept: { "*/*": exts },
-            };
-          });
-        }
-        const [handle] = await window.showOpenFilePicker(pickerOptions);
-        if (!handle) {
-          return { ok: false, canceled: true };
-        }
-        const file = await handle.getFile();
-        const content = await file.text();
-        const handleId = `web-fh-${this.nextHandleId++}`;
-        this.handleStore.set(handleId, handle);
-        return {
-          ok: true,
-          canceled: false,
-          name: file.name,
-          content,
-          path: null,
-          handle: handleId,
-        };
-      } catch (error) {
-        if (error.name === "AbortError") {
-          return { ok: false, canceled: true };
-        }
-        // Fall back to <input type="file"> on SecurityError / user interaction restrictions
-      }
-    }
-
-    // Input fallback for unsupported browsers (Firefox, Safari, mobile)
-    return new Promise((resolve) => {
-      const input = document.createElement("input");
-      input.type = "file";
-      input.style.display = "none";
-      if (Array.isArray(options.filters) && options.filters.length > 0) {
-        const acceptList = options.filters.flatMap((f) =>
-          (f.extensions || []).map((ext) => (ext.startsWith(".") ? ext : `.${ext}`))
-        );
-        if (acceptList.length > 0) {
-          input.accept = acceptList.join(",");
-        }
-      }
-
-      input.addEventListener("change", async () => {
-        const file = input.files?.[0];
-        input.remove();
-        if (!file) {
-          resolve({ ok: false, canceled: true });
-          return;
-        }
-        try {
-          const content = await file.text();
-          resolve({
-            ok: true,
-            canceled: false,
-            name: file.name,
-            content,
-            path: null,
-            handle: null,
-          });
-        } catch {
-          resolve({ ok: false, canceled: false, error: "Failed to read file." });
-        }
-      });
-
-      window.addEventListener(
-        "focus",
-        () => {
-          setTimeout(() => {
-            if (!input.files || input.files.length === 0) {
-              input.remove();
-              resolve({ ok: false, canceled: true });
-            }
-          }, 600);
-        },
-        { once: true }
-      );
-
-      document.body.appendChild(input);
-      input.click();
-    });
+  open(options) {
+    return filePicker.open(this, options);
   }
 
-  async save(options = {}) {
-    const content = typeof options.content === "string" ? options.content : String(options.content ?? "");
-    const handleId = options.handle;
-
-    // If existing handle provided from a previous open/save, write in-place
-    if (handleId && this.handleStore.has(handleId)) {
-      try {
-        const handle = this.handleStore.get(handleId);
-        const writable = await handle.createWritable();
-        await writable.write(content);
-        await writable.close();
-        return {
-          ok: true,
-          canceled: false,
-          name: handle.name,
-          path: null,
-          handle: handleId,
-        };
-      } catch (error) {
-        if (error.name === "AbortError") {
-          return { ok: false, canceled: true };
-        }
-        // Fall through to showSaveFilePicker
-      }
-    }
-
-    return this.saveAs(options);
+  save(options) {
+    return filePicker.save(this, options);
   }
 
-  async saveAs(options = {}) {
-    const content = typeof options.content === "string" ? options.content : String(options.content ?? "");
-    const suggestedName = options.name || "untitled.txt";
-
-    if (typeof window !== "undefined" && typeof window.showSaveFilePicker === "function") {
-      try {
-        const pickerOptions = { suggestedName };
-        if (Array.isArray(options.filters) && options.filters.length > 0) {
-          pickerOptions.types = options.filters.map((filter) => {
-            const exts = (filter.extensions || []).map((ext) =>
-              ext.startsWith(".") ? ext : `.${ext}`
-            );
-            return {
-              description: filter.name || "Supported files",
-              accept: { "*/*": exts },
-            };
-          });
-        }
-        const handle = await window.showSaveFilePicker(pickerOptions);
-        const writable = await handle.createWritable();
-        await writable.write(content);
-        await writable.close();
-        const handleId = `web-fh-${this.nextHandleId++}`;
-        this.handleStore.set(handleId, handle);
-        return {
-          ok: true,
-          canceled: false,
-          name: handle.name,
-          path: null,
-          handle: handleId,
-        };
-      } catch (error) {
-        if (error.name === "AbortError") {
-          return { ok: false, canceled: true };
-        }
-        // Fall back to blob download
-      }
-    }
-
-    // Download fallback for browsers without File System Access API
-    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = suggestedName;
-    link.style.display = "none";
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    return {
-      ok: true,
-      canceled: false,
-      name: suggestedName,
-      path: null,
-      handle: null,
-    };
+  saveAs(options) {
+    return filePicker.saveAs(this, options);
   }
 }

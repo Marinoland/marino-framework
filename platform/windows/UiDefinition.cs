@@ -519,7 +519,7 @@ internal static class UiDefinition
             case "image":
             case "wireframe":
                 break;
-#if MARINO_CAP_GRAPHICS
+#if MARINO_CAP_GRAPHICS || MARINO_CAP_GRAPHICS_UI
             case "graphics":
                 if (spec.TryGetProperty("scene", out JsonElement scene))
                 {

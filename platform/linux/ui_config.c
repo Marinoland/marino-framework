@@ -862,7 +862,7 @@ validate_control(JsonObject *control)
     if (g_str_equal(type, "image") || g_str_equal(type, "wireframe")) {
         return TRUE;
     }
-#if MARINO_CAP_GRAPHICS
+#if MARINO_CAP_GRAPHICS || MARINO_CAP_GRAPHICS_UI
     if (g_str_equal(type, "graphics")) {
         if (json_object_has_member(control, "scene")) {
             const char *scene = NULL;

@@ -1,0 +1,135 @@
+{
+  "files": {
+    "test.scene": {
+      "objects": [
+        {
+          "id": "point-rig",
+          "components": [
+            {
+              "type": "ik2",
+              "upper": "p-upper",
+              "lower": "p-lower",
+              "end": "p-end",
+              "target": {
+                "x": 0.5,
+                "y": 1,
+                "z": 0
+              }
+            }
+          ],
+          "children": [
+            {
+              "id": "p-upper",
+              "components": [],
+              "children": [
+                {
+                  "id": "p-lower",
+                  "x": 1,
+                  "components": [],
+                  "children": [
+                    {
+                      "id": "p-end",
+                      "x": 1,
+                      "components": []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "broken",
+          "components": [
+            {
+              "type": "ik2",
+              "upper": "missing",
+              "lower": "b-lower",
+              "end": "b-end",
+              "target": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            }
+          ],
+          "children": [
+            {
+              "id": "b-lower",
+              "x": 1,
+              "components": [],
+              "children": [
+                {
+                  "id": "b-end",
+                  "x": 1,
+                  "components": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "test.scene",
+  "steps": [
+    {
+      "op": "frame",
+      "dt": 0.016
+    }
+  ],
+  "expect": {
+    "calls": [],
+    "nodes": [
+      {
+        "id": "point-rig",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "p-upper",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": "point-rig"
+      },
+      {
+        "id": "p-lower",
+        "x": 0.9916198487095663,
+        "y": 0.1291900756452169,
+        "z": 0,
+        "parent": "p-upper"
+      },
+      {
+        "id": "p-end",
+        "x": 0.5,
+        "y": 1,
+        "z": 0,
+        "parent": "p-lower"
+      },
+      {
+        "id": "broken",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "b-lower",
+        "x": 1,
+        "y": 0,
+        "z": 0,
+        "parent": "broken"
+      },
+      {
+        "id": "b-end",
+        "x": 2,
+        "y": 0,
+        "z": 0,
+        "parent": "b-lower"
+      }
+    ]
+  }
+}

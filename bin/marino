@@ -5,13 +5,14 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
   cat <<'EOF'
-Usage: marino <build|run|clean|preview> [arguments...]
+Usage: marino <build|run|clean|preview|check> [arguments...]
 
 Actions:
   build    Build a platform for a project
   run      Run an existing platform build
   clean    Remove generated build directories
   preview  Build and open a disposable preview of one interface
+  check    Check that each component compiles only its own units
 
 Run "marino build --help", "marino run --help", or "marino clean --help" for details.
 EOF
@@ -407,16 +408,9 @@ action_build() {
       ;;
     web)
       local web_dir="${project_dir}/build/web"
-      local file name
       rm -rf "$web_dir"
       mkdir -p "$web_dir"
-      for file in platform/web/*; do
-        name="$(basename "$file")"
-        [[ -f "$file" && "$name" != "server.js" ]] || continue
-        cp "$file" "$web_dir/"
-      done
-      cp graphics-components.json "$web_dir/graphics-components.json"
-      sed -i 's|../../graphics-components.json|./graphics-components.json|g' "$web_dir/world-model.js"
+      # capabilities.py copies the index.html import closure, not tests or fixtures.
       python3 tools/capabilities.py \
         --project-dir "$project_dir" \
         --web-dir "${web_dir}"
@@ -751,7 +745,7 @@ launch_android() {
   "$adb" install -r "$apk"
   app_id="$(python3 tools/make_icon.py --print-application-id --project-dir "$project_dir")"
   "$adb" shell am force-stop "$app_id"
-  "$adb" shell am start -n "${app_id}/org.marino.starter.MainActivity"
+  "$adb" shell am start -n "${app_id}/com.marinoland.framework.MainActivity"
   if [[ "$release" -eq 1 ]]; then
     echo "Running ${project} for android release."
   else
@@ -945,6 +939,12 @@ action_preview() {
     --ui "${3:-}"
 }
 
+action_check() {
+  resolve_framework
+  cd "$root_dir"
+  exec python3 "$root_dir/tools/component_matrix.py" "$@"
+}
+
 action="${1:-}"
 if [[ -z "$action" || "$action" == "--help" || "$action" == "-h" ]]; then
   usage
@@ -965,8 +965,11 @@ case "$action" in
   preview)
     action_preview "$@"
     ;;
+  check)
+    action_check "$@"
+    ;;
   *)
-    echo "Unknown action '$action'. Choose build, run, clean, or preview." >&2
+    echo "Unknown action '$action'. Choose build, run, clean, preview, or check." >&2
     usage >&2
     exit 2
     ;;

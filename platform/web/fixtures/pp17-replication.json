@@ -1,0 +1,110 @@
+{
+  "files": {
+    "test.scene": {
+      "objects": []
+    }
+  },
+  "scene": "test.scene",
+  "steps": [
+    {
+      "op": "replPeer",
+      "id": "near",
+      "x": 1
+    },
+    {
+      "op": "replPeer",
+      "id": "far",
+      "x": 100
+    },
+    {
+      "op": "replicate",
+      "path": "coin.component"
+    },
+    {
+      "op": "replSpawn",
+      "id": "coin",
+      "path": "coin.component",
+      "x": 1,
+      "y": 2,
+      "z": 3,
+      "owner": "host"
+    },
+    {
+      "op": "replNode",
+      "peer": "near",
+      "id": "coin"
+    },
+    {
+      "op": "replMutate",
+      "id": "coin",
+      "x": 2,
+      "fields": {
+        "score": 4
+      }
+    },
+    {
+      "op": "replInterest",
+      "id": "coin",
+      "radius": 10
+    },
+    {
+      "op": "replPublish"
+    },
+    {
+      "op": "replNode",
+      "peer": "near",
+      "id": "coin"
+    },
+    {
+      "op": "replNode",
+      "peer": "far",
+      "id": "coin"
+    },
+    {
+      "op": "replKinds",
+      "peer": "near"
+    },
+    {
+      "op": "replKinds",
+      "peer": "far"
+    },
+    {
+      "op": "replRemote",
+      "caller": "host",
+      "id": "coin",
+      "name": "onHit",
+      "value": 1
+    },
+    {
+      "op": "replCalls",
+      "peer": "near"
+    },
+    {
+      "op": "replRemove",
+      "id": "coin"
+    },
+    {
+      "op": "replKinds",
+      "peer": "near"
+    },
+    {
+      "op": "replNode",
+      "peer": "near",
+      "id": "coin"
+    }
+  ],
+  "expect": {
+    "calls": [
+      "replNode:near:coin:{\"x\":1,\"y\":2,\"z\":3,\"fields\":{}}",
+      "replNode:near:coin:{\"x\":2,\"y\":2,\"z\":3,\"fields\":{\"score\":4}}",
+      "replNode:far:coin:{\"x\":1,\"y\":2,\"z\":3,\"fields\":{}}",
+      "replKinds:near:[\"spawn\",\"state\"]",
+      "replKinds:far:[\"spawn\"]",
+      "replRemote:host:coin:true",
+      "replCalls:near:1",
+      "replKinds:near:[\"spawn\",\"state\",\"call\",\"remove\"]",
+      "replNode:near:coin:null"
+    ],
+    "nodes": []
+  }
+}

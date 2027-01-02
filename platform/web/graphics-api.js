@@ -1,7 +1,8 @@
 // Retained scene drawn with WebGL 2. The script never sees the GL context.
 
 import { normalizeResourcePath } from "./resource-codec.js";
-import { builtScenesFromProject, requireListedScene } from "./world-late.js";
+import { builtScenesFromProject, configureFramebuffer, playerQuality, requireListedScene } from "./world-late.js";
+import { sceneMixer } from "./graphics-audio.js";
 import { compileComponent, createWorld, loadScene } from "./world-model.js";
 
 function spritePath(image) {
@@ -80,28 +81,147 @@ void main() {
 const MESH_VS = `#version 300 es
 layout(location = 0) in vec3 a_position;
 layout(location = 1) in vec3 a_normal;
-uniform mat4 u_mvp;
-uniform mat4 u_model;
+layout(location = 2) in vec2 a_uv;
+layout(location = 3) in vec4 i_m0;
+layout(location = 4) in vec4 i_m1;
+layout(location = 5) in vec4 i_m2;
+layout(location = 6) in vec4 i_m3;
+layout(location = 7) in vec4 i_color;
+uniform mat4 u_vp;
 out vec3 v_normal;
+out vec2 v_uv;
+out vec4 v_color;
 void main() {
-  gl_Position = u_mvp * vec4(a_position, 1.0);
-  v_normal = mat3(u_model) * a_normal;
+  mat4 model = mat4(i_m0, i_m1, i_m2, i_m3);
+  gl_Position = u_vp * model * vec4(a_position, 1.0);
+  v_normal = mat3(model) * a_normal;
+  v_uv = a_uv;
+  v_color = i_color;
 }`;
 
 const MESH_FS = `#version 300 es
 precision mediump float;
-uniform vec4 u_color;
+uniform sampler2D u_albedo;
+uniform vec4 u_material;
+uniform float u_cutoff;
+uniform float u_unlit;
+uniform float u_hasAlbedo;
 in vec3 v_normal;
+in vec2 v_uv;
+in vec4 v_color;
 out vec4 fragColor;
-float marinoPointAttenuation(float distance, float range) {
-  return 1.0 / (1.0 + (distance * distance) / (range * range));
-}
 void main() {
+  vec4 tex = u_hasAlbedo > 0.5 ? texture(u_albedo, v_uv) : vec4(1.0);
+  vec4 surface = v_color * u_material * tex;
+  if (u_cutoff > 0.0 && surface.a < u_cutoff) discard;
   vec3 normal = normalize(v_normal);
   vec3 light = normalize(vec3(0.4, 0.8, 0.5));
-  float shade = 0.25 + 0.75 * max(dot(normal, light), 0.0);
-  fragColor = vec4(u_color.rgb * shade, u_color.a);
+  float shade = u_unlit > 0.5 ? 1.0 : 0.25 + 0.75 * max(dot(normal, light), 0.0);
+  fragColor = vec4(surface.rgb * shade, surface.a);
 }`;
+
+const RIBBON_VS = `#version 300 es
+layout(location = 0) in vec3 a_position;
+uniform mat4 u_vp;
+void main() {
+  gl_Position = u_vp * vec4(a_position, 1.0);
+}`;
+
+const RIBBON_FS = `#version 300 es
+precision mediump float;
+uniform vec4 u_color;
+out vec4 fragColor;
+void main() {
+  fragColor = u_color;
+}`;
+
+const GRADE_VS = `#version 300 es
+layout(location = 0) in vec2 a_corner;
+out vec2 v_uv;
+void main() {
+  v_uv = a_corner;
+  gl_Position = vec4(a_corner * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+const GRADE_FS = `#version 300 es
+precision mediump float;
+uniform sampler2D u_scene;
+uniform float u_contrast;
+uniform float u_brightness;
+uniform float u_saturate;
+in vec2 v_uv;
+out vec4 fragColor;
+void main() {
+  vec4 color = texture(u_scene, v_uv);
+  vec3 graded = (color.rgb - 0.5) * u_contrast + 0.5 + u_brightness;
+  graded = 0.5 + (graded - 0.5) * u_saturate;
+  fragColor = vec4(clamp(graded, 0.0, 1.0), color.a);
+}`;
+
+function ribbonVertices(record, camera) {
+  const points = record.points || [];
+  const width = record.width || 2;
+  if (points.length < 2) return new Float32Array(0);
+  const sides = [];
+  for (let i = 0; i + 1 < points.length; i += 1) {
+    const a = points[i];
+    const b = points[i + 1];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const dz = b.z - a.z;
+    const ortho = camera.projection === "orthographic";
+    const vx = ortho ? camera.x - camera.targetX : camera.x - (a.x + b.x) / 2;
+    const vy = ortho ? camera.y - camera.targetY : camera.y - (a.y + b.y) / 2;
+    const vz = ortho ? camera.z - camera.targetZ : camera.z - (a.z + b.z) / 2;
+    let sx = dy * vz - dz * vy;
+    let sy = dz * vx - dx * vz;
+    let sz = dx * vy - dy * vx;
+    const length = Math.hypot(sx, sy, sz);
+    if (length < 1e-12) sides.push({ x: 0, y: 0, z: 0 });
+    else sides.push({ x: sx / length, y: sy / length, z: sz / length });
+  }
+  const join = (index, side) => {
+    const other = index > 0 && (sides[index - 1].x || sides[index - 1].y || sides[index - 1].z)
+      ? sides[index - 1] : side;
+    const next = index < sides.length && (sides[index].x || sides[index].y || sides[index].z)
+      ? sides[index] : side;
+    const sx = other.x + next.x;
+    const sy = other.y + next.y;
+    const sz = other.z + next.z;
+    const length = Math.hypot(sx, sy, sz);
+    if (length < 1e-12) return { x: side.x * width, y: side.y * width, z: side.z * width };
+    const ux = sx / length;
+    const uy = sy / length;
+    const uz = sz / length;
+    const dot = ux * side.x + uy * side.y + uz * side.z;
+    const scale = width / Math.max(0.25, dot);
+    return { x: ux * scale, y: uy * scale, z: uz * scale };
+  };
+  const values = [];
+  for (let i = 0; i < sides.length; i += 1) {
+    const side = sides[i];
+    if (!(side.x || side.y || side.z)) continue;
+    const a = points[i];
+    const b = points[i + 1];
+    const startDown = join(i, side);
+    const endDown = join(i + 1, side);
+    const x = a.x - startDown.x / 2;
+    const y = a.y - startDown.y / 2;
+    const z = a.z - startDown.z / 2;
+    const ex = b.x - endDown.x / 2;
+    const ey = b.y - endDown.y / 2;
+    const ez = b.z - endDown.z / 2;
+    values.push(
+      x, y, z,
+      x + startDown.x, y + startDown.y, z + startDown.z,
+      ex, ey, ez,
+      ex, ey, ez,
+      x + startDown.x, y + startDown.y, z + startDown.z,
+      ex + endDown.x, ey + endDown.y, ez + endDown.z,
+    );
+  }
+  return new Float32Array(values);
+}
 
 const QUAD = new Float32Array([
   0, 0, 1, 0, 1, 1,
@@ -413,9 +533,14 @@ class GraphicsStage {
       x: 0, y: 1.2, z: 3.4, targetX: 0, targetY: 0, targetZ: 0, fov: 45,
       projection: "perspective", size: 5,
     };
-    this.world = createWorld(canvas.dataset.graphicsId || "");
+    this.world = createWorld(canvas.dataset.graphicsId || "", sceneMixer(api.sharedMixer));
     this.world.clipReader = (path) => this.readResource(path);
     this.builtScenes = null;
+    this.quality = playerQuality(null);
+    this.msaaLog = "";
+    this.sceneTarget = null;
+    this.gradeProgram = null;
+    this.gradeUniforms = null;
     this.installBuiltScenes();
     loadSpriteCatalog(api.resources, this.world);
     this.scenePath = canvas.dataset.graphicsScene || "";
@@ -429,8 +554,12 @@ class GraphicsStage {
     this.failed = false;
     this.reported = false;
     this.frame = 0;
+    this.lastPasses = [];
+    this.lastFog = null;
+    this.lastSky = null;
     this.spriteProgram = null;
     this.meshProgram = null;
+    this.ribbonProgram = null;
     this.textures = new Map();
     this.whiteTexture = null;
     this.onPointerEvent = (type, event) => {
@@ -481,6 +610,8 @@ class GraphicsStage {
     try {
       this.spriteProgram = program(gl, SPRITE_VS, SPRITE_FS);
       this.meshProgram = program(gl, MESH_VS, MESH_FS);
+      this.ribbonProgram = program(gl, RIBBON_VS, RIBBON_FS);
+      this.gradeProgram = program(gl, GRADE_VS, GRADE_FS);
       this.quad = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
       gl.bufferData(gl.ARRAY_BUFFER, QUAD, gl.STATIC_DRAW);
@@ -492,6 +623,12 @@ class GraphicsStage {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      this.ribbon = gl.createBuffer();
+      this.ribbonVao = gl.createVertexArray();
+      gl.bindVertexArray(this.ribbonVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.ribbon);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
       this.boxVao = gl.createVertexArray();
       gl.bindVertexArray(this.boxVao);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.box);
@@ -499,7 +636,10 @@ class GraphicsStage {
       gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
       gl.enableVertexAttribArray(1);
       gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+      gl.disableVertexAttribArray(2);
       gl.bindVertexArray(null);
+      this.instanceBuffer = gl.createBuffer();
+      this.meshVaos = new Map();
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
       this.whiteTexture = gl.createTexture();
@@ -516,6 +656,132 @@ class GraphicsStage {
     }
     this.gl = gl;
     return gl;
+  }
+
+  deleteSceneTarget(gl) {
+    const target = this.sceneTarget;
+    if (target === null) return;
+    if (target.fbo) gl.deleteFramebuffer(target.fbo);
+    if (target.resolveFbo) gl.deleteFramebuffer(target.resolveFbo);
+    if (target.colorRb) gl.deleteRenderbuffer(target.colorRb);
+    if (target.depthRb) gl.deleteRenderbuffer(target.depthRb);
+    if (target.texture) gl.deleteTexture(target.texture);
+    this.sceneTarget = null;
+  }
+
+  colorTexture(gl, width, height) {
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return texture;
+  }
+
+  createSceneTarget(gl, width, height) {
+    const requested = this.quality.msaa;
+    const grade = this.quality.grade;
+    if (requested <= 1 && !grade) return { direct: true, width, height, requested, grade, samples: 1 };
+    const target = { width, height, requested, grade, samples: 1, direct: false };
+    if (requested > 1) {
+      const colorRb = gl.createRenderbuffer();
+      const depthRb = gl.createRenderbuffer();
+      const fbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, colorRb);
+      const info = configureFramebuffer(gl, requested, width, height);
+      target.samples = info.samples;
+      if (info.log !== "" && this.msaaLog !== info.log) {
+        this.msaaLog = info.log;
+        console.warn(info.log);
+      }
+      if (info.samples > 1) {
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, colorRb);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, depthRb);
+        gl.renderbufferStorageMultisample(gl.RENDERBUFFER, info.samples, gl.DEPTH_COMPONENT24, width, height);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthRb);
+        target.fbo = fbo;
+        target.colorRb = colorRb;
+        target.depthRb = depthRb;
+        if (grade) {
+          target.texture = this.colorTexture(gl, width, height);
+          target.resolveFbo = gl.createFramebuffer();
+          gl.bindFramebuffer(gl.FRAMEBUFFER, target.resolveFbo);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target.texture, 0);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        return target;
+      }
+      gl.deleteFramebuffer(fbo);
+      gl.deleteRenderbuffer(colorRb);
+      gl.deleteRenderbuffer(depthRb);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+    if (!grade) return { direct: true, width, height, requested, grade, samples: 1 };
+    target.texture = this.colorTexture(gl, width, height);
+    target.depthRb = gl.createRenderbuffer();
+    target.fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target.texture, 0);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, target.depthRb);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, width, height);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, target.depthRb);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return target;
+  }
+
+  bindSceneTarget(gl, width, height) {
+    const old = this.sceneTarget;
+    if (old === null || old.width !== width || old.height !== height ||
+        old.requested !== this.quality.msaa || old.grade !== this.quality.grade) {
+      this.deleteSceneTarget(gl);
+      this.sceneTarget = this.createSceneTarget(gl, width, height);
+    }
+    const target = this.sceneTarget;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.direct ? null : target.fbo);
+    return target;
+  }
+
+  drawGrade(gl, texture, width, height) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, width, height);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.CULL_FACE);
+    gl.disable(gl.BLEND);
+    gl.useProgram(this.gradeProgram);
+    gl.bindVertexArray(this.quadVao);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.uniform1i(gl.getUniformLocation(this.gradeProgram, "u_scene"), 0);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProgram, "u_contrast"), this.quality.contrast);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProgram, "u_brightness"), this.quality.brightness);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProgram, "u_saturate"), this.quality.saturate);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.bindVertexArray(null);
+  }
+
+  presentTarget(gl, target, width, height) {
+    if (target.direct) return;
+    if (target.colorRb) {
+      if (this.quality.grade) {
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.fbo);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, target.resolveFbo);
+        gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        this.drawGrade(gl, target.texture, width, height);
+      } else {
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.fbo);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+        gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      }
+      return;
+    }
+    if (this.quality.grade && target.texture) {
+      this.drawGrade(gl, target.texture, width, height);
+    }
   }
 
   prepareTexture(gl, filter, wrap) {
@@ -558,6 +824,39 @@ class GraphicsStage {
     this.prepareTexture(gl, settings.filter, settings.wrap);
     this.textures.set(clean, texture);
     return texture;
+  }
+
+  meshGeometry(path, vertices, uvs, dynamic = false) {
+    const key = dynamic ? `skin:${path}` : path;
+    const cached = this.meshVaos.get(key);
+    if (cached !== undefined) {
+      if (!dynamic) return cached;
+      const gl = this.gl;
+      gl.bindBuffer(gl.ARRAY_BUFFER, cached.vertexBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vertices), gl.DYNAMIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, cached.uvBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(uvs || []), gl.DYNAMIC_DRAW);
+      return cached;
+    }
+    const gl = this.gl;
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const vertexBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vertices), dynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+    const uvBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, uvBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(uvs || []), dynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 8, 0);
+    gl.bindVertexArray(null);
+    const geometry = { vao, count: vertices.length / 6, vertexBuffer, uvBuffer };
+    this.meshVaos.set(key, geometry);
+    return geometry;
   }
 
   visualSpec(kind, source) {
@@ -953,6 +1252,41 @@ class GraphicsStage {
     this.syncWorld();
   }
 
+  audio(id, action) {
+    this.guard();
+    this.world.audio(id, action);
+  }
+
+  mix(group, volume) {
+    this.guard();
+    this.world.mix(group, volume);
+  }
+
+  safeArea() {
+    this.guard();
+    return this.world.safeArea();
+  }
+
+  setGravity(gravity) {
+    this.guard();
+    this.world.setGravity(gravity);
+  }
+
+  setPhysicsMatrix(rows) {
+    this.guard();
+    this.world.setPhysicsMatrix(rows);
+  }
+
+  setVelocity(id, vx, vy) {
+    this.guard();
+    this.world.setVelocity(id, vx, vy);
+  }
+
+  bodyState(id) {
+    this.guard();
+    return this.world.bodyState(id);
+  }
+
   move2d(id, dx, dy) {
     this.guard();
     return this.world.move2d(id, dx, dy);
@@ -966,6 +1300,16 @@ class GraphicsStage {
   overlap2d(x, y, radius, mask) {
     this.guard();
     return this.world.overlap2d(x, y, radius, mask);
+  }
+
+  setVelocity3d(id, vx, vy, vz) {
+    this.guard();
+    this.world.setVelocity3d(id, vx, vy, vz);
+  }
+
+  bodyState3d(id) {
+    this.guard();
+    return this.world.bodyState3d(id);
   }
 
   move3d(id, dx, dy, dz) {
@@ -995,14 +1339,19 @@ class GraphicsStage {
 
   installBuiltScenes() {
     this.builtScenes = null;
+    this.quality = playerQuality(null);
+    this.msaaLog = "";
     const resources = this.api.resources;
     if (resources === null || typeof resources.listPaths !== "function" || typeof resources.readText !== "function") return;
     const project = resources.listPaths().find((path) => path.endsWith(".mfproj") && !path.includes("/"));
     if (project === undefined) return;
     try {
-      this.builtScenes = builtScenesFromProject(JSON.parse(resources.readText(project)));
+      const document = JSON.parse(resources.readText(project));
+      this.builtScenes = builtScenesFromProject(document);
+      this.quality = playerQuality(document);
     } catch (error) {
       this.builtScenes = null;
+      this.quality = playerQuality(null);
     }
   }
 
@@ -1117,6 +1466,13 @@ class GraphicsStage {
         node.rotationZ = visual.rotationZ;
         node.depthWrite = visual.depthWrite !== false;
         node.blend = visual.blend || "opaque";
+        node.cutoff = visual.cutoff || 0;
+        node.meshPath = visual.mesh || "";
+        node.meshVertices = visual.meshVertices || null;
+        node.meshUvs = visual.meshUvs || null;
+        node.skinned = visual.skinned === true;
+        node.material = visual.material || null;
+        node.albedo = visual.material?.albedo ? this.api.resolveImage(visual.material.albedo) : "";
       } else {
         node.rotation = visual.rotation;
         node.anchorX = visual.anchorX;
@@ -1192,6 +1548,7 @@ class GraphicsStage {
     const width = this.canvas.clientWidth;
     const height = this.canvas.clientHeight;
     if (width < 1 || height < 1) return;
+    this.world.setViewport(width, height);
     this.stepWorld(time);
     this.lastDrawn = time;
     this.syncWorld();
@@ -1217,7 +1574,14 @@ class GraphicsStage {
       this.canvas.width = bufferWidth;
       this.canvas.height = bufferHeight;
     }
-    const clear = this.background();
+    const passes = this.world.shadowPasses();
+    this.lastPasses = passes;
+    this.lastFog = this.world.fog;
+    this.lastSky = this.world.sky;
+    const background = this.background();
+    const skyColor = typeof this.world.sky === "string" ? parseHex(this.world.sky) : null;
+    const clear = skyColor === null ? background : skyColor;
+    const target = this.bindSceneTarget(gl, bufferWidth, bufferHeight);
     gl.viewport(0, 0, bufferWidth, bufferHeight);
     gl.clearColor(clear[0], clear[1], clear[2], 1);
     gl.enable(gl.DEPTH_TEST);
@@ -1242,37 +1606,106 @@ class GraphicsStage {
     const viewProjection = multiply(projection, view);
     const mesh = this.meshProgram;
     gl.useProgram(mesh);
-    gl.bindVertexArray(this.boxVao);
-    const mvpLocation = gl.getUniformLocation(mesh, "u_mvp");
-    const modelLocation = gl.getUniformLocation(mesh, "u_model");
-    const meshColor = gl.getUniformLocation(mesh, "u_color");
+    const vpLocation = gl.getUniformLocation(mesh, "u_vp");
+    const materialLocation = gl.getUniformLocation(mesh, "u_material");
+    const cutoffLocation = gl.getUniformLocation(mesh, "u_cutoff");
+    const unlitLocation = gl.getUniformLocation(mesh, "u_unlit");
+    const hasAlbedoLocation = gl.getUniformLocation(mesh, "u_hasAlbedo");
+    const albedoLocation = gl.getUniformLocation(mesh, "u_albedo");
+    gl.uniformMatrix4fv(vpLocation, false, viewProjection);
+    const groups = [];
     for (const id of this.order) {
       const node = this.nodes.get(id);
       if (node === undefined || node.kind !== "mesh") continue;
-      const model = multiply(
-        translation(node.x, node.y, node.z),
-        multiply(
-          rotationZ(node.rotationZ),
-          multiply(rotationY(node.rotationY), multiply(rotationX(node.rotationX), scale(node.width, node.height, node.depth))),
-        ),
-      );
-      gl.uniformMatrix4fv(modelLocation, false, model);
-      gl.uniformMatrix4fv(mvpLocation, false, multiply(viewProjection, model));
-      gl.uniform4fv(meshColor, node.color);
-      const alpha = node.blend === "alpha" || node.depthWrite === false;
+      const transparent = node.blend === "alpha" && !(node.cutoff > 0);
+      const shared = !transparent && node.skinned !== true;
+      const materialKey = node.material
+        ? [node.material.shader || "", node.material.albedo || "", node.material.blend || "", node.material.color || ""].join("\u0000")
+        : "";
+      const meshKey = node.meshPath || node.shape || "";
+      const key = shared ? `${meshKey}\u0000${materialKey}` : "";
+      const last = groups[groups.length - 1];
+      if (shared && last !== undefined && last.key === key) last.nodes.push(node);
+      else groups.push({ key, transparent, materialKey, nodes: [node] });
+    }
+    for (const group of groups) {
+      const first = group.nodes[0];
+      let geometry;
+      if (first.meshPath !== "" && first.meshVertices) geometry = this.meshGeometry(first.meshPath, first.meshVertices, first.meshUvs, first.skinned === true);
+      else geometry = { vao: this.boxVao, count: 36 };
+      const data = new Float32Array(group.nodes.length * 20);
+      const fog = this.world.fog;
+      const fogColor = fog !== null && fog !== undefined ? (parseHex(fog.color || "#101418") || [16 / 255, 20 / 255, 24 / 255, 1]) : null;
+      group.nodes.forEach((node, index) => {
+        const model = multiply(
+          translation(node.x, node.y, node.z),
+          multiply(
+            rotationZ(node.rotationZ),
+            multiply(rotationY(node.rotationY), multiply(rotationX(node.rotationX), scale(node.width, node.height, node.depth))),
+          ),
+        );
+        let color = node.color;
+        if (fogColor !== null) {
+          const distance = Math.hypot(node.x - this.cameraState.x, node.y - this.cameraState.y, node.z - this.cameraState.z);
+          const amount = this.world.fogFactor(distance);
+          color = [
+            node.color[0] + (fogColor[0] - node.color[0]) * amount,
+            node.color[1] + (fogColor[1] - node.color[1]) * amount,
+            node.color[2] + (fogColor[2] - node.color[2]) * amount,
+            node.color[3],
+          ];
+        }
+        data.set(model, index * 20);
+        data.set(color, index * 20 + 16);
+      });
+      gl.bindVertexArray(geometry.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+      for (let attribute = 3; attribute <= 7; attribute += 1) {
+        gl.enableVertexAttribArray(attribute);
+        gl.vertexAttribPointer(attribute, 4, gl.FLOAT, false, 80, (attribute - 3) * 16);
+        gl.vertexAttribDivisor(attribute, 1);
+      }
+      const material = first.material;
+      const materialColor = material ? (parseHex(material.color || "#ffffff") || [1, 1, 1, 1]) : [1, 1, 1, 1];
+      gl.uniform4fv(materialLocation, materialColor);
+      gl.uniform1f(cutoffLocation, first.cutoff || 0);
+      gl.uniform1f(unlitLocation, material && material.shader === "unlit" ? 1 : 0);
+      const albedo = material && first.albedo ? this.textureFor(gl, first.albedo) : this.whiteTexture;
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, albedo);
+      gl.uniform1i(albedoLocation, 0);
+      gl.uniform1f(hasAlbedoLocation, material && first.albedo ? 1 : 0);
+      const alpha = first.depthWrite === false;
       if (alpha) {
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         gl.depthMask(false);
       }
-      gl.drawArrays(gl.TRIANGLES, 0, 36);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, geometry.count, group.nodes.length);
+      for (let attribute = 3; attribute <= 7; attribute += 1) gl.vertexAttribDivisor(attribute, 0);
       if (alpha) {
         gl.depthMask(true);
         gl.disable(gl.BLEND);
       }
     }
-    gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.CULL_FACE);
+    const ribbons = this.world.drawList().filter((item) => item.kind === "ribbon");
+    if (ribbons.length > 0 && this.ribbonProgram) {
+      gl.useProgram(this.ribbonProgram);
+      gl.bindVertexArray(this.ribbonVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.ribbon);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.ribbonProgram, "u_vp"), false, viewProjection);
+      const colorLocation = gl.getUniformLocation(this.ribbonProgram, "u_color");
+      for (const ribbon of ribbons) {
+        const vertices = ribbonVertices(ribbon, this.cameraState);
+        if (vertices.length === 0) continue;
+        gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.DYNAMIC_DRAW);
+        gl.uniform4fv(colorLocation, parseHex(ribbon.color || "#ffffff") || [1, 1, 1, 1]);
+        gl.drawArrays(gl.TRIANGLES, 0, vertices.length / 3);
+      }
+    }
+    gl.disable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     const sprite = this.spriteProgram;
@@ -1314,15 +1747,17 @@ class GraphicsStage {
     }
     gl.disable(gl.BLEND);
     gl.bindVertexArray(null);
+    this.presentTarget(gl, target, bufferWidth, bufferHeight);
   }
 }
 
 export class GraphicsApi {
-  constructor(resources) {
+  constructor(resources, sharedMixer) {
     this.stages = new Map();
     this.looping = false;
     this.reported = false;
     this.resources = resources || null;
+    this.sharedMixer = sharedMixer || null;
     this.bitmaps = new Map();
   }
 
@@ -1335,6 +1770,8 @@ export class GraphicsApi {
       for (const placement of loaded.placements) stage.world.place(placement);
       stage.world.drain((call) => stage.invokeCall(call));
       if (loaded.camera !== null) stage.world.setCamera(loaded.camera);
+      if (loaded.fog !== undefined) stage.world.fog = loaded.fog;
+      if (loaded.sky !== undefined) stage.world.sky = loaded.sky;
       stage.syncWorld();
     } catch (error) {
       stage.discardFresh(before);

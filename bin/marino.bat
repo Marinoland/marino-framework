@@ -154,14 +154,7 @@ goto build_succeeded
 set "WEB_DIR=%PROJECT_DIR%\build\web"
 if exist "%WEB_DIR%" rmdir /s /q "%WEB_DIR%"
 mkdir "%WEB_DIR%" || goto build_failed
-for %%F in ("%ROOT_DIR%platform\web\*") do (
-    if /I not "%%~nxF"=="server.js" (
-        copy /y "%%F" "%WEB_DIR%\" >nul || goto build_failed
-    )
-)
-copy /y "%ROOT_DIR%graphics-components.json" "%WEB_DIR%\graphics-components.json" >nul || goto build_failed
-python -c "import pathlib,sys; p=pathlib.Path(sys.argv[1]); p.write_text(p.read_text(encoding='utf-8').replace('../../graphics-components.json', './graphics-components.json'), encoding='utf-8')" "%WEB_DIR%\world-model.js"
-if errorlevel 1 goto build_failed
+rem capabilities.py copies the index.html import closure, not tests or fixtures.
 python tools\capabilities.py --project-dir "%PROJECT_DIR%" --web-dir "%WEB_DIR%"
 if errorlevel 1 goto build_failed
 python tools\embed_resources.py --platform json --project-dir "%PROJECT_DIR%" --output "%WEB_DIR%\payload.json"
@@ -471,7 +464,7 @@ if errorlevel 1 goto run_failed
 for /f "delims=" %%I in ('python tools\make_icon.py --print-application-id --project-dir "%PROJECT_DIR%"') do set "APP_ID=%%I"
 if not defined APP_ID goto run_failed
 "%ADB%" shell am force-stop %APP_ID%
-"%ADB%" shell am start -n %APP_ID%/org.marino.starter.MainActivity
+"%ADB%" shell am start -n %APP_ID%/com.marinoland.framework.MainActivity
 echo Running %PROJECT% for android.
 goto run_finished
 

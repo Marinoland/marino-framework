@@ -14,17 +14,14 @@ import {
   layoutText,
   litSpriteColor,
   lodMesh,
-  move3d,
   msaaSamples,
-  raycast3d,
-  rejectDynamicMesh,
   requireListedScene,
   skinPalette,
   skinVertex,
   solveIk2,
-  stepBodies3d,
   translationMat,
 } from "./world-late.js";
+import { move3d, raycast3d, rejectDynamicMesh, stepBodies3d } from "./graphics-physics3d.js";
 
 function near(actual, expected, epsilon) {
   assert.ok(Math.abs(actual - expected) <= epsilon, `${actual} is not within ${epsilon} of ${expected}`);

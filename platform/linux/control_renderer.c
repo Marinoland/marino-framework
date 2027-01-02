@@ -2,15 +2,14 @@
 #include "button_icons.h"
 #include "javascript_highlight.h"
 
-#include "marino_capabilities.h"
 #include "ui_config.h"
-#if MARINO_CAP_GRAPHICS
-#include "graphics_view.h"
-#endif
+#include "graphics_ui_host.h"
 
 #include <math.h>
 #include <string.h>
 #include <gdk/gdkkeysyms.h>
+
+GraphicsUiFactory graphics_ui_factory = NULL;
 
 typedef struct {
     GtkWidget *status;
@@ -4218,21 +4217,15 @@ control_renderer_render(const char *control_id,
         append_control(parent, picture, spec, control_id, runtime);
         return TRUE;
     }
-#if MARINO_CAP_GRAPHICS
     if (g_str_equal(type, "graphics")) {
-        const char *background = NULL;
         double aspect_ratio = 0;
         GtkWidget *area;
-        if (json_object_has_member(spec, "backgroundColor")) {
-            ui_read_string(spec, "backgroundColor", &background);
+        if (graphics_ui_factory == NULL) {
+            return FALSE;
         }
-        area = graphics_view_new(control_id, background);
-        if (json_object_has_member(spec, "scene")) {
-            const char *scene = NULL;
-            GraphicsView *graphics = graphics_view_lookup(control_id);
-            if (ui_read_string(spec, "scene", &scene) && graphics != NULL) {
-                graphics_view_set_scene(graphics, scene);
-            }
+        area = graphics_ui_factory(control_id, spec);
+        if (area == NULL) {
+            return FALSE;
         }
         if (json_object_has_member(spec, "aspectRatio") &&
             read_aspect_ratio(spec, &aspect_ratio)) {
@@ -4241,6 +4234,5 @@ control_renderer_render(const char *control_id,
         append_control(parent, area, spec, control_id, runtime);
         return TRUE;
     }
-#endif
     return FALSE;
 }

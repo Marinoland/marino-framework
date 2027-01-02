@@ -80,6 +80,7 @@ sealed class GfxComponent
     internal string Shape = "box";
     internal string MeshPath = "";
     internal string MaterialPath = "";
+    internal List<string> Bones = new();
     internal double TargetX;
     internal double TargetY;
     internal double TargetZ;
@@ -200,6 +201,7 @@ sealed class GfxComponent
     internal int RibbonLength = 16;
     internal double RibbonWidth, RibbonTime = 0.5;
     internal List<RibbonPoint> RibbonPoints = new(), RibbonSamples = new();
+    internal Dictionary<string, object?>? Stored;
 
     internal GfxComponent Clone()
     {
@@ -214,6 +216,7 @@ sealed class GfxComponent
         copy.RibbonPoints = new List<RibbonPoint>(RibbonPoints);
         copy.RibbonSamples = new List<RibbonPoint>(RibbonSamples);
         copy.TileData = new List<double>(TileData);
+        copy.Stored = CopyStored(Stored);
         return copy;
     }
 
@@ -226,6 +229,43 @@ sealed class GfxComponent
             copy[pair.Key] = pair.Value is List<object> list ? new List<object>(list) : pair.Value;
         }
         return copy;
+    }
+
+    internal static Dictionary<string, object?> CopyFieldsRecord(Dictionary<string, object> fields)
+    {
+        var copy = new Dictionary<string, object?>();
+        foreach (KeyValuePair<string, object> pair in fields)
+        {
+            copy[pair.Key] = pair.Value is List<object> list
+                ? list.Select(item => (object?)item).ToList()
+                : pair.Value;
+        }
+        return copy;
+    }
+
+    internal static Dictionary<string, object?>? CopyStored(Dictionary<string, object?>? stored)
+    {
+        if (stored == null) return null;
+        var copy = new Dictionary<string, object?>();
+        foreach (KeyValuePair<string, object?> pair in stored) copy[pair.Key] = CopyStoredValue(pair.Value);
+        return copy;
+    }
+
+    static object? CopyStoredValue(object? value)
+    {
+        if (value is Dictionary<string, object?> map)
+        {
+            var copy = new Dictionary<string, object?>();
+            foreach (KeyValuePair<string, object?> pair in map) copy[pair.Key] = CopyStoredValue(pair.Value);
+            return copy;
+        }
+        if (value is List<object?> list)
+        {
+            var copy = new List<object?>();
+            foreach (object? item in list) copy.Add(CopyStoredValue(item));
+            return copy;
+        }
+        return value;
     }
 
     internal string? Lifecycle(string name) => name switch
@@ -352,11 +392,28 @@ sealed class CameraState
     internal CameraState Clone() => (CameraState)MemberwiseClone();
 }
 
+sealed class SceneFog
+{
+    internal string Color = "#101418";
+    internal string Mode = "linear";
+    internal double Start;
+    internal double End;
+    internal double Density;
+}
+
+sealed class SceneSky
+{
+    internal string? Color;
+    internal List<string>? Faces;
+}
+
 sealed class LoadedScene
 {
     internal Dictionary<string, double>? Camera;
     internal string? CameraProjection;
     internal List<Realized> Placements = new();
+    internal SceneFog? Fog;
+    internal SceneSky? Sky;
 }
 
 sealed class WorldNode
@@ -388,6 +445,15 @@ sealed class NodeSnapshot
     internal int Layer;
     internal string Scene = "";
     internal List<GfxComponent> Components = new();
+}
+
+sealed class GraphicsMaterial
+{
+    internal string Shader = "lit";
+    internal string Color = "#ffffff";
+    internal string Albedo = "";
+    internal string Blend = "opaque";
+    internal double Cutoff;
 }
 
 sealed class VisualSnapshot
@@ -428,13 +494,80 @@ sealed class VisualSnapshot
     internal string MeshPath = "";
     internal float[]? MeshVertices;
     internal float[]? MeshUvs;
+    internal bool Skinned;
     internal string MaterialPath = "";
     internal GraphicsMaterial? Material;
     internal string Space = "screen";
 }
 
+
+sealed class Particle2d
+{
+    internal double X;
+    internal double Y;
+    internal double Z;
+    internal double Vx;
+    internal double Vy;
+    internal double Age;
+    internal double Life;
+    internal double Size;
+
+    internal Particle2d Clone() => (Particle2d)MemberwiseClone();
+}
+
+readonly record struct RibbonPoint(double X, double Y, double Z, double Age = 0);
+
 sealed partial class GraphicsWorld
 {
+
+    readonly record struct TileBox(string Id, WorldNode Node, double X, double Y, double Width, double Height);
+    internal readonly record struct TilePoint(int Column, int Row);
+    internal readonly record struct NavPoint(double X, double Y, double Z);
+
+#if !MARINO_CAP_GRAPHICS_TILEMAP
+    IEnumerable<TileBox> CollectTileBoxes()
+    {
+        yield break;
+    }
+
+    internal double Tile(string id, double column, double row)
+    {
+        throw Fail("Tilemaps are not in this build.");
+    }
+
+    internal void SetTile(string id, double column, double row, double tile)
+    {
+        throw Fail("Tilemaps are not in this build.");
+    }
+
+    internal List<TilePoint>? Path(string id, double fromColumn, double fromRow, double toColumn, double toRow)
+    {
+        throw Fail("Tilemaps are not in this build.");
+    }
+
+    internal List<NavPoint>? NavPath(string path, NavPoint from, NavPoint to)
+    {
+        throw Fail("Tilemaps are not in this build.");
+    }
+
+    internal void NavBlock(string path, double x, double z, double radius)
+    {
+        throw Fail("Tilemaps are not in this build.");
+    }
+
+    internal void NavClear(string path)
+    {
+        throw Fail("Tilemaps are not in this build.");
+    }
+#endif
+
+#if !MARINO_CAP_GRAPHICS_FX
+    internal void Emit(string id, double count)
+    {
+        throw Fail("Effects are not in this build.");
+    }
+#endif
+
     internal const double MaxFrameDt = 0.1;
     const int CallLimit = 10000;
 
@@ -454,11 +587,13 @@ sealed partial class GraphicsWorld
     {
         "width", "height", "anchorX", "anchorY", "circle", "color", "image",
         "sortingLayer", "order", "enabled", "frame", "space", "flipX", "flipY", "tile", "slice",
+        "camera", "lit",
     };
     static readonly string[] MeshKeys = { "shape", "width", "height", "depth", "color", "mesh", "material", "enabled" };
     static readonly string[] CameraKeys = { "x", "y", "z", "targetX", "targetY", "targetZ", "fov", "size", "near", "far", "mask" };
     static readonly string[] CameraComponentKeys = {
         "targetX", "targetY", "targetZ", "fov", "enabled", "projection", "size", "near", "far", "mask",
+        "rect", "clear", "depth",
     };
     static readonly string[] LifecycleNames = {
         "awake", "start", "update", "fixedUpdate", "lateUpdate", "onEnable", "onDisable", "onDestroy",
@@ -480,6 +615,11 @@ sealed partial class GraphicsWorld
 
     internal string ViewId { get; }
     internal bool Paused { get; private set; }
+    internal bool Shadows { get; private set; } = true;
+    internal SceneFog? Fog;
+    internal SceneSky? Sky;
+    bool lightNote;
+    internal readonly List<string> Logs = new();
     internal double Time { get; private set; }
     internal double FrameDt { get; private set; }
     internal double TimeScale { get; private set; } = 1;
@@ -664,6 +804,7 @@ sealed partial class GraphicsWorld
         GfxComponent component = node.Components[index];
         bool was = component.Enabled;
         component.Enabled = enabled;
+        if (component.Stored != null) component.Stored["enabled"] = enabled;
         if (was == enabled || component.Type != "script" || !Active(node)) return;
         if (was && component.OnDisable != null)
         {
@@ -723,14 +864,7 @@ sealed partial class GraphicsWorld
     internal List<(GfxComponent Component, int Index)> ComponentsOf(string id, string type)
     {
         WorldNode node = NodeOrThrow(id, "components");
-        if (type is not ("sprite" or "mesh" or "camera" or "script" or "stick" or "touchButton" or "animator"
-            or "follow" or "ik2" or "parallax" or "timeline" or "particles" or "tilemap" or "audio" or "listener" or "canvas" or "rect"
-            or "button" or "slider" or "toggle" or "text" or "line" or "trail"
-            or "body2d" or "box2d" or "circle2d" or "character2d" or "material2d" or "distance2d" or "hinge2d"
-            or "body3d" or "box3d" or "sphere3d" or "capsule3d" or "character3d" or "material3d"))
-        {
-            throw Fail($"Unknown component type '{type}'.");
-        }
+        if (!SchemaKnown(type)) throw Fail($"Unknown component type '{type}'.");
         var found = new List<(GfxComponent Component, int Index)>();
         for (int index = 0; index < node.Components.Count; index++)
         {
@@ -965,16 +1099,242 @@ sealed partial class GraphicsWorld
     internal VisualSnapshot Visual(string id)
     {
         WorldNode node = NodeOrThrow(id, "get");
-        GfxComponent? component = node.Components.FirstOrDefault(item => item.Type is "sprite" or "mesh");
+        GfxComponent? component = node.Components.FirstOrDefault(item => item.Type is "sprite" or "mesh" or "skin");
         if (component == null) throw Fail($"Graphics object '{id}' has no sprite or mesh.");
         VisualSnapshot visual = MakeVisual(component, WorldPose(node));
-        if (component.Type == "mesh") AttachMeshAssets(visual, component);
+        if (component.Type is "mesh" or "skin") AttachMeshAssets(visual, component);
+        if (component.Type == "skin")
+        {
+            visual.Skinned = true;
+            DeformSkin(visual, component);
+        }
         visual.Id = id;
         return visual;
     }
 
+    sealed class Pp13Light
+    {
+        internal int Kind;
+        internal double R = 1, G = 1, B = 1;
+        internal double Intensity = 1, Range = 10, Angle = 30;
+        internal double X, Y, Z, Dx, Dy, Dz;
+        internal bool Shadow;
+    }
+
+    static bool StoredBool(GfxComponent component, string name, bool fallback)
+    {
+        return component.Stored != null && component.Stored.TryGetValue(name, out object? value) && value is bool flag
+            ? flag : fallback;
+    }
+
+    static double StoredNumber(GfxComponent component, string name, double fallback)
+    {
+        return component.Stored != null && component.Stored.TryGetValue(name, out object? value) && value is double number
+            ? number : fallback;
+    }
+
+    static string StoredText(GfxComponent component, string name, string fallback)
+    {
+        return component.Stored != null && component.Stored.TryGetValue(name, out object? value) && value is string text
+            ? text : fallback;
+    }
+
+    static float[] Pp13Rgb(string hex)
+    {
+        if (string.IsNullOrEmpty(hex) || hex.Length < 7 || hex[0] != '#') return new[] { 1f, 1f, 1f };
+        try { return ToColor(hex); }
+        catch { return new[] { 1f, 1f, 1f }; }
+    }
+
+    List<Pp13Light> Pp13Lights()
+    {
+        var found = new List<Pp13Light>();
+        foreach (string id in order)
+        {
+            WorldNode node = nodes[id];
+            if (node.Removing || !Active(node)) continue;
+            foreach (GfxComponent component in node.Components)
+            {
+                if (component.Type != "light" || !component.Enabled) continue;
+                string kind = StoredText(component, "kind", "directional");
+                float[] rgb = Pp13Rgb(StoredText(component, "color", "#ffffff"));
+                Pose pose = WorldPose(node);
+                double rx = pose.RotationX * Math.PI / 180.0;
+                double ry = pose.RotationY * Math.PI / 180.0;
+                double rz = pose.RotationZ * Math.PI / 180.0;
+                double x = 0, y = 0, z = 1;
+                double c = Math.Cos(rx), s = Math.Sin(rx);
+                double ny = y * c - z * s, nz = y * s + z * c;
+                y = ny; z = nz;
+                c = Math.Cos(ry); s = Math.Sin(ry);
+                double nx = x * c + z * s;
+                nz = -x * s + z * c;
+                x = nx; z = nz;
+                c = Math.Cos(rz); s = Math.Sin(rz);
+                nx = x * c - y * s;
+                ny = x * s + y * c;
+                found.Add(new Pp13Light
+                {
+                    Kind = kind == "point" ? 1 : kind == "spot" ? 2 : 0,
+                    R = rgb[0], G = rgb[1], B = rgb[2],
+                    Intensity = StoredNumber(component, "intensity", 1),
+                    Range = StoredNumber(component, "range", 10),
+                    Angle = StoredNumber(component, "angle", 30),
+                    X = pose.X, Y = pose.Y, Z = pose.Z,
+                    Dx = -nx, Dy = -ny, Dz = -z,
+                    Shadow = StoredBool(component, "shadow", false),
+                });
+            }
+        }
+        return found;
+    }
+
+    void Pp13NoteLights()
+    {
+        if (lightNote) return;
+        if (Pp13Lights().Count > 4)
+        {
+            lightNote = true;
+            Logs.Add("Light limit is 4.");
+        }
+    }
+
+    string Pp13Tint(string hex, double x, double y, double z)
+    {
+        float[] baseRgb = Pp13Rgb(hex);
+        double[] sum = { 0, 0, 0 };
+        int points = 0;
+        foreach (Pp13Light light in Pp13Lights())
+        {
+            if (light.Kind == 0)
+            {
+                sum[0] += light.R * light.Intensity;
+                sum[1] += light.G * light.Intensity;
+                sum[2] += light.B * light.Intensity;
+                continue;
+            }
+            if (points >= 4) continue;
+            points += 1;
+            double dx = x - light.X, dy = y - light.Y, dz = z - light.Z;
+            double distance = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+            double span = light.Range > 0 ? light.Range : 10;
+            double gain = 1.0 / (1.0 + (distance * distance) / (span * span));
+            if (light.Kind == 2)
+            {
+                double ldy = light.Dy != 0 ? light.Dy : -1;
+                double reach = Math.Sqrt(light.Dx * light.Dx + ldy * ldy + light.Dz * light.Dz);
+                if (reach == 0) reach = 1;
+                double dot = distance == 0 ? 1 : -(dx * light.Dx + dy * ldy + dz * light.Dz) / (distance * reach);
+                double limit = Math.Cos(light.Angle * Math.PI / 180.0);
+                if (dot <= limit) gain = 0;
+            }
+            sum[0] += light.R * light.Intensity * gain;
+            sum[1] += light.G * light.Intensity * gain;
+            sum[2] += light.B * light.Intensity * gain;
+        }
+        string Channel(double value, double weight)
+        {
+            double c = Math.Clamp(value * weight, 0, 1);
+            int byteValue = (int)Math.Floor(c * 255.0 + 0.5);
+            return byteValue.ToString("x2", CultureInfo.InvariantCulture);
+        }
+        string color = "#" + Channel(baseRgb[0], sum[0]) + Channel(baseRgb[1], sum[1]) + Channel(baseRgb[2], sum[2]);
+        if (hex.Length == 9) color += hex.Substring(7).ToLowerInvariant();
+        return color;
+    }
+
+    internal void SetQuality(bool shadows)
+    {
+        Shadows = shadows;
+    }
+
+    internal string ShadowPassesJson()
+    {
+        bool depth = false;
+        if (Shadows)
+        {
+            List<Pp13Light> lights = Pp13Lights();
+            for (int index = 0; index < lights.Count && index < 4; index++)
+            {
+                if (lights[index].Kind == 0 && lights[index].Shadow)
+                {
+                    depth = true;
+                    break;
+                }
+            }
+        }
+        return depth
+            ? "[{\"pass\":\"depth\",\"size\":1024,\"bias\":0.005,\"clamp\":50},{\"pass\":\"color\",\"samples\":true}]"
+            : "[{\"pass\":\"color\"}]";
+    }
+
+    internal double FogFactor(double distance)
+    {
+        if (Fog == null) return 0;
+        if (Fog.Mode == "exp") return 1.0 - Math.Exp(-Fog.Density * distance);
+        if (Fog.End == Fog.Start) return distance >= Fog.End ? 1 : 0;
+        double t = (distance - Fog.Start) / (Fog.End - Fog.Start);
+        return t < 0 ? 0 : t > 1 ? 1 : t;
+    }
+
+    static string Pp13Number(double value)
+    {
+        if (value == 0) return "0";
+        if (double.IsFinite(value) && value == Math.Floor(value) && Math.Abs(value) < 1e15)
+            return ((long)value).ToString(CultureInfo.InvariantCulture);
+        return value.ToString("R", CultureInfo.InvariantCulture);
+    }
+
+    static string Pp13Text(string value)
+    {
+        return "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+    }
+
+    internal string RenderInfoJson()
+    {
+        var text = new System.Text.StringBuilder();
+        text.Append("{\"fog\":");
+        if (Fog == null) text.Append("null");
+        else
+        {
+            text.Append("{\"color\":").Append(Pp13Text(Fog.Color));
+            text.Append(",\"mode\":").Append(Pp13Text(Fog.Mode));
+            text.Append(",\"start\":").Append(Pp13Number(Fog.Start));
+            text.Append(",\"end\":").Append(Pp13Number(Fog.End));
+            text.Append(",\"density\":").Append(Pp13Number(Fog.Density));
+            text.Append('}');
+        }
+        text.Append(",\"sky\":");
+        if (Sky == null) text.Append("null");
+        else if (Sky.Faces != null)
+        {
+            text.Append("{\"faces\":[");
+            for (int index = 0; index < Sky.Faces.Count; index++)
+            {
+                if (index > 0) text.Append(',');
+                text.Append(Pp13Text(Sky.Faces[index]));
+            }
+            text.Append("]}");
+        }
+        else text.Append(Pp13Text(Sky.Color ?? ""));
+        text.Append(",\"quality\":{\"shadows\":").Append(Shadows ? "true" : "false").Append("}}");
+        return text.ToString();
+    }
+
+    internal string LogsJson()
+    {
+        var text = new System.Text.StringBuilder("[");
+        for (int index = 0; index < Logs.Count; index++)
+        {
+            if (index > 0) text.Append(',');
+            text.Append(Pp13Text(Logs[index]));
+        }
+        return text.Append(']').ToString();
+    }
+
     internal List<VisualSnapshot> Visuals()
     {
+        Pp13NoteLights();
         var meshes = new List<VisualSnapshot>();
         var sprites = new List<(VisualSnapshot Visual, int Layer, double Order, int Scene)>();
         var controls = new List<VisualSnapshot>();
@@ -994,14 +1354,19 @@ sealed partial class GraphicsWorld
             Pose uiPose = worldCanvas ? new Pose() : pose;
             CanvasRect? uiRect = canvasLayout == null ? null : worldCanvas
                 ? ScreenRect(canvasLayout.Value.Rect) : canvasLayout.Value.Rect;
-            var pictures = node.Components.Where(item => item.Type is "sprite" or "mesh").ToList();
+            var pictures = node.Components.Where(item => item.Type is "sprite" or "mesh" or "skin").ToList();
             for (int index = 0; index < pictures.Count; index++)
             {
                 if (!pictures[index].Enabled) continue;
-                if (!layerVisible && (pictures[index].Type == "mesh" ||
+                if (!layerVisible && (pictures[index].Type is "mesh" or "skin" ||
                     worldCanvas || pictures[index].Space == "world")) continue;
                 VisualSnapshot visual = MakeVisual(pictures[index], worldCanvas && pictures[index].Type == "sprite" ? uiPose : pose);
-                if (pictures[index].Type == "mesh") AttachMeshAssets(visual, pictures[index]);
+                if (pictures[index].Type is "mesh" or "skin") AttachMeshAssets(visual, pictures[index]);
+                if (pictures[index].Type == "skin")
+                {
+                    visual.Skinned = true;
+                    DeformSkin(visual, pictures[index]);
+                }
                 if (pictures[index].Type == "sprite" && uiRect is CanvasRect rect)
                 {
                     visual.X = rect.X; visual.Y = rect.Y;
@@ -1014,6 +1379,11 @@ sealed partial class GraphicsWorld
                     }
                 }
                 visual.Id = pictures.Count == 1 ? id : $"{id}#{index}";
+                if (pictures[index].Type == "sprite" && StoredBool(pictures[index], "lit", false) &&
+                    pictures[index].Space != "screen")
+                {
+                    visual.Color = Pp13Tint(visual.Color, visual.X, visual.Y, visual.Z);
+                }
                 if (pictures[index].Type == "sprite")
                 {
                     sprites.Add((visual, pictures[index].SortingLayer, pictures[index].Order, scene));
@@ -1044,6 +1414,45 @@ sealed partial class GraphicsWorld
                     sprites.Add((glyph, text.SortingLayer, text.Order, scene++));
                 }
             }
+            GfxComponent? lod = node.Components.FirstOrDefault(item => item.Type == "lod" && item.Enabled);
+            if (lod != null && lod.Stored != null && lod.Stored.TryGetValue("levels", out object? levelsValue) &&
+                levelsValue is List<object?> levels && levels.Count > 0)
+            {
+                double distance = Math.Sqrt(
+                    (pose.X - activeCamera.X) * (pose.X - activeCamera.X) +
+                    (pose.Y - activeCamera.Y) * (pose.Y - activeCamera.Y) +
+                    (pose.Z - activeCamera.Z) * (pose.Z - activeCamera.Z));
+                var sorted = levels.OfType<Dictionary<string, object?>>()
+                    .OrderBy(level => level.TryGetValue("distance", out object? value) && value is double number ? number : 0)
+                    .ToList();
+                string chosen = sorted.Count == 0 ? "" : GetStoredString(sorted[^1], "mesh");
+                foreach (Dictionary<string, object?> level in sorted)
+                {
+                    double levelDistance = level.TryGetValue("distance", out object? number) && number is double d ? d : 0;
+                    if (levelDistance > distance)
+                    {
+                        chosen = GetStoredString(level, "mesh");
+                        break;
+                    }
+                }
+                if (chosen.Length > 0)
+                {
+                    VisualSnapshot lodVisual = new()
+                    {
+                        Mesh = true, Shape = "box", Id = $"{id}#lod",
+                        X = pose.X, Y = pose.Y, Z = pose.Z,
+                        Width = pose.ScaleX, Height = pose.ScaleY, Depth = pose.ScaleZ,
+                        RotationX = pose.RotationX, RotationY = pose.RotationY, RotationZ = pose.RotationZ,
+                        Color = "#ffffff",
+                    };
+                    var asset = MeshAsset(chosen);
+                    lodVisual.MeshPath = chosen;
+                    lodVisual.MeshVertices = asset.Vertices;
+                    lodVisual.MeshUvs = asset.Uvs;
+                    meshes.Add(lodVisual);
+                }
+            }
+#if MARINO_CAP_GRAPHICS_TILEMAP
             GfxComponent? tilemap = node.Components.FirstOrDefault(item => item.Type == "tilemap" && item.Enabled);
             if (tilemap != null && layerVisible)
             {
@@ -1064,6 +1473,8 @@ sealed partial class GraphicsWorld
                     }, tilemap.SortingLayer, tilemap.Order, scene++));
                 }
             }
+#endif
+#if MARINO_CAP_GRAPHICS_FX
             GfxComponent? emitter = node.Components.FirstOrDefault(item => item.Type == "particles" && item.Enabled);
             if (emitter != null && (layerVisible || emitter.Space != "world"))
             {
@@ -1094,6 +1505,7 @@ sealed partial class GraphicsWorld
                         sprites.Add((visual, 0, 0, scene++));
                 }
             }
+#endif
             for (int index = 0; index < node.Components.Count; index++)
             {
                 GfxComponent component = node.Components[index];
@@ -1125,6 +1537,202 @@ sealed partial class GraphicsWorld
         foreach (var sprite in sprites) list.Add(sprite.Visual);
         list.AddRange(controls);
         return list;
+    }
+
+    sealed class MeshSkinData
+    {
+        internal List<float[]> InverseBinds = new();
+        internal List<int[]> Joints = new();
+        internal List<float[]> Weights = new();
+    }
+
+    readonly Dictionary<string, MeshSkinData?> meshSkins = new();
+
+    MeshSkinData? MeshSkin(string meshPath)
+    {
+        if (meshSkins.TryGetValue(meshPath, out MeshSkinData? cached)) return cached;
+        MeshSkinData? skin = null;
+        string sidecar = meshPath.EndsWith(".mesh", StringComparison.Ordinal)
+            ? meshPath[..^5] + ".json" : meshPath + ".json";
+        string json;
+        try { json = ReadText(sidecar); }
+        catch (Exception) { meshSkins[meshPath] = null; return null; }
+        using JsonDocument document = JsonDocument.Parse(json);
+        if (document.RootElement.ValueKind == JsonValueKind.Object &&
+            document.RootElement.TryGetProperty("skin", out JsonElement skinElement) &&
+            skinElement.ValueKind == JsonValueKind.Object)
+        {
+            skin = new MeshSkinData();
+            if (skinElement.TryGetProperty("bones", out JsonElement bones) && bones.ValueKind == JsonValueKind.Array)
+            {
+                if (bones.GetArrayLength() > 64) throw Fail($"Skin '{meshPath}' exceeds 64 bones.");
+                foreach (JsonElement bone in bones.EnumerateArray())
+                {
+                    float[] inverse = new float[16];
+                    for (int i = 0; i < 16; i++) inverse[i] = i % 5 == 0 ? 1 : 0;
+                    if (bone.ValueKind == JsonValueKind.Object &&
+                        bone.TryGetProperty("inverseBind", out JsonElement values) &&
+                        values.ValueKind == JsonValueKind.Array)
+                    {
+                        int i = 0;
+                        foreach (JsonElement value in values.EnumerateArray())
+                        {
+                            if (i < 16) inverse[i++] = value.GetSingle();
+                        }
+                    }
+                    skin.InverseBinds.Add(inverse);
+                }
+            }
+            if (skinElement.TryGetProperty("joints", out JsonElement joints) && joints.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement row in joints.EnumerateArray())
+                {
+                    int[] four = new int[4];
+                    if (row.ValueKind == JsonValueKind.Array)
+                    {
+                        int i = 0;
+                        foreach (JsonElement value in row.EnumerateArray())
+                            if (i < 4) four[i++] = value.GetInt32();
+                    }
+                    skin.Joints.Add(four);
+                }
+            }
+            if (skinElement.TryGetProperty("weights", out JsonElement weights) && weights.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement row in weights.EnumerateArray())
+                {
+                    float[] four = { 1, 0, 0, 0 };
+                    if (row.ValueKind == JsonValueKind.Array)
+                    {
+                        int i = 0;
+                        foreach (JsonElement value in row.EnumerateArray())
+                            if (i < 4) four[i++] = value.GetSingle();
+                    }
+                    skin.Weights.Add(four);
+                }
+            }
+        }
+        meshSkins[meshPath] = skin;
+        return skin;
+    }
+
+    static double[] SkinPoseMatrix(Pose pose)
+    {
+        const double rad = Math.PI / 180.0;
+        double cx = Math.Cos(pose.RotationX * rad), sx = Math.Sin(pose.RotationX * rad);
+        double cy = Math.Cos(pose.RotationY * rad), sy = Math.Sin(pose.RotationY * rad);
+        double cz = Math.Cos(pose.RotationZ * rad), sz = Math.Sin(pose.RotationZ * rad);
+        double r00 = cz * cy, r01 = cz * sy * sx - sz * cx, r02 = cz * sy * cx + sz * sx;
+        double r10 = sz * cy, r11 = sz * sy * sx + cz * cx, r12 = sz * sy * cx - cz * sx;
+        double r20 = -sy, r21 = cy * sx, r22 = cy * cx;
+        return new[] {
+            r00 * pose.ScaleX, r01 * pose.ScaleY, r02 * pose.ScaleZ, pose.X,
+            r10 * pose.ScaleX, r11 * pose.ScaleY, r12 * pose.ScaleZ, pose.Y,
+            r20 * pose.ScaleX, r21 * pose.ScaleY, r22 * pose.ScaleZ, pose.Z,
+            0.0, 0.0, 0.0, 1.0,
+        };
+    }
+
+    static double[] SkinMultiply(double[] left, float[] right)
+    {
+        double[] output = new double[16];
+        for (int row = 0; row < 4; row++)
+            for (int col = 0; col < 4; col++)
+            {
+                double sum = 0;
+                for (int k = 0; k < 4; k++) sum += left[row * 4 + k] * right[k * 4 + col];
+                output[row * 4 + col] = sum;
+            }
+        return output;
+    }
+
+    void DeformSkin(VisualSnapshot visual, GfxComponent component)
+    {
+        if (component.MeshPath.Length == 0 || visual.MeshVertices == null) return;
+        MeshSkinData? skin = MeshSkin(component.MeshPath);
+        if (skin == null) return;
+        var asset = MeshAsset(component.MeshPath);
+        double[][] palette = new double[skin.InverseBinds.Count][];
+        bool[] valid = new bool[skin.InverseBinds.Count];
+        for (int bone = 0; bone < skin.InverseBinds.Count && bone < 64; bone++)
+        {
+            if (bone >= component.Bones.Count) continue;
+            string id = component.Bones[bone];
+            if (id.Length == 0 || !nodes.TryGetValue(id, out WorldNode? boneNode) || boneNode.Removing) continue;
+            palette[bone] = SkinMultiply(SkinPoseMatrix(WorldPose(boneNode)), skin.InverseBinds[bone]);
+            valid[bone] = true;
+        }
+        float[] vertices = (float[])visual.MeshVertices.Clone();
+        int count = vertices.Length / 6;
+        for (int item = 0; item < count; item++)
+        {
+            int source = asset.Indices.Length > item ? asset.Indices[item] : item;
+            double px = vertices[item * 6], py = vertices[item * 6 + 1], pz = vertices[item * 6 + 2];
+            double rx = 0, ry = 0, rz = 0;
+            for (int channel = 0; channel < 4; channel++)
+            {
+                int joint = source < skin.Joints.Count ? skin.Joints[source][channel] : 0;
+                double weight = source < skin.Weights.Count ? skin.Weights[source][channel] : (channel == 0 ? 1 : 0);
+                if (joint < 0 || joint >= 64 || !valid[joint]) continue;
+                double[] matrix = palette[joint];
+                rx += weight * (matrix[0] * px + matrix[1] * py + matrix[2] * pz + matrix[3]);
+                ry += weight * (matrix[4] * px + matrix[5] * py + matrix[6] * pz + matrix[7]);
+                rz += weight * (matrix[8] * px + matrix[9] * py + matrix[10] * pz + matrix[11]);
+            }
+            vertices[item * 6] = (float)rx;
+            vertices[item * 6 + 1] = (float)ry;
+            vertices[item * 6 + 2] = (float)rz;
+        }
+        visual.MeshVertices = vertices;
+    }
+
+    static string GetStoredString(Dictionary<string, object?> level, string name)
+    {
+        return level.TryGetValue(name, out object? value) && value is string text ? text : "";
+    }
+
+    internal string MeshCallsJson()
+    {
+        var calls = new List<Dictionary<string, object?>>();
+        foreach (VisualSnapshot visual in Visuals())
+        {
+            if (!visual.Mesh) continue;
+            string blend = visual.Material?.Blend ?? "opaque";
+            bool transparent = blend == "alpha" && !(visual.Material != null && visual.Material.Cutoff > 0);
+            bool shared = !transparent && !visual.Skinned;
+            string materialKey = visual.Material == null ? "" :
+                string.Join("\0", visual.Material.Shader, visual.Material.Albedo, visual.Material.Blend, visual.Material.Color);
+            string meshKey = visual.MeshPath.Length > 0 ? visual.MeshPath : visual.Shape;
+            string key = shared ? meshKey + "\0" + materialKey : "";
+            var instance = new Dictionary<string, object?>
+            {
+                ["x"] = visual.X, ["y"] = visual.Y, ["z"] = visual.Z,
+                ["rotationX"] = visual.RotationX, ["rotationY"] = visual.RotationY, ["rotationZ"] = visual.RotationZ,
+                ["width"] = visual.Width, ["height"] = visual.Height, ["depth"] = visual.Depth,
+                ["color"] = visual.Color,
+            };
+            if (shared && calls.Count > 0 && (string?)calls[^1]["key"] == key && key.Length > 0)
+            {
+                ((List<Dictionary<string, object?>>)calls[^1]["instances"]!).Add(instance);
+            }
+            else
+            {
+                calls.Add(new Dictionary<string, object?>
+                {
+                    ["key"] = key,
+                    ["mesh"] = meshKey,
+                    ["material"] = materialKey,
+                    ["blend"] = transparent ? "alpha" : "opaque",
+                    ["instances"] = new List<Dictionary<string, object?>> { instance },
+                });
+            }
+        }
+        return System.Text.Json.JsonSerializer.Serialize(calls);
+    }
+
+    internal VisualSnapshot? VisualById(string id)
+    {
+        return Visuals().FirstOrDefault(item => item.Id == id);
     }
 
     (WorldNode Node, GfxComponent Component)? FirstCamera()
@@ -1194,10 +1802,16 @@ sealed partial class GraphicsWorld
             Time = basis + count * slice;
             QueuePhase("fixedUpdate");
             Drain(invoke);
+#if MARINO_CAP_GRAPHICS_PHYSICS2D
             StepPhysics2d(slice);
+#endif
+#if MARINO_CAP_GRAPHICS_PHYSICS3D
             StepCharacters3d(slice);
             StepPhysics3d(slice);
+#endif
+#if MARINO_CAP_GRAPHICS_FX
             StepParticles(slice);
+#endif
             Drain(invoke);
         }
         Time = savedTime;
@@ -1527,6 +2141,8 @@ sealed partial class GraphicsWorld
             {
                 CommitCamera(PeekCamera(loaded.Camera, true, loaded.CameraProjection));
             }
+            if (baseScene || Fog == null) Fog = loaded.Fog;
+            if (baseScene || Sky == null) Sky = loaded.Sky;
         }
         catch
         {
@@ -1719,6 +2335,55 @@ sealed partial class GraphicsWorld
                 camera.TryGetValue("far", out double far) ? far : 100);
             if (camera.TryGetValue("mask", out double mask)) ValidateCameraMask(mask);
         }
+        SceneFog? fog = null;
+        if (document.Has("fog"))
+        {
+            if (document.Get("fog") is not RawObject fogObject) throw Fail("fog must be an object.");
+            fog = new SceneFog();
+            if (fogObject.Has("mode"))
+            {
+                if (fogObject.Get("mode") is not RawString modeText ||
+                    (modeText.Value != "linear" && modeText.Value != "exp"))
+                {
+                    throw Fail("fog mode must be \"linear\" or \"exp\".");
+                }
+                fog.Mode = modeText.Value;
+            }
+            if (fogObject.Has("color")) fog.Color = HexColor(fogObject.Get("color"));
+            if (fogObject.Has("start")) fog.Start = Finite(fogObject.Get("start"), "start");
+            if (fogObject.Has("end")) fog.End = Finite(fogObject.Get("end"), "end");
+            if (fogObject.Has("density")) fog.Density = Finite(fogObject.Get("density"), "density");
+        }
+        SceneSky? sky = null;
+        if (document.Has("sky"))
+        {
+            RawValue skyValue = document.Get("sky");
+            if (skyValue is RawString skyText)
+            {
+                sky = new SceneSky { Color = HexColor(skyText) };
+            }
+            else if (skyValue is RawObject skyObject)
+            {
+                if (!skyObject.Has("faces") || skyObject.Get("faces") is not RawArray faces || faces.Items.Count != 6)
+                {
+                    throw Fail("sky faces need six paths.");
+                }
+                var stored = new List<string>();
+                foreach (RawValue face in faces.Items)
+                {
+                    if (face is not RawString faceText || faceText.Value.Length == 0)
+                    {
+                        throw Fail("sky faces need six paths.");
+                    }
+                    stored.Add(faceText.Value);
+                }
+                sky = new SceneSky { Faces = stored };
+            }
+            else
+            {
+                throw Fail("sky must be a color or an object.");
+            }
+        }
         var objects = new List<Placement>();
         if (document.Has("objects"))
         {
@@ -1739,7 +2404,11 @@ sealed partial class GraphicsWorld
         {
             placements.Add(Realize(placement, scenePath, stack, seen, scenePath));
         }
-        return new LoadedScene { Camera = camera, CameraProjection = cameraProjection, Placements = placements };
+        return new LoadedScene
+        {
+            Camera = camera, CameraProjection = cameraProjection, Placements = placements,
+            Fog = fog, Sky = sky,
+        };
     }
 
     static Realized Realize(Placement placement, string basePath, List<string> stack, HashSet<string> seen, string scenePath)
@@ -1849,38 +2518,95 @@ sealed partial class GraphicsWorld
         };
     }
 
+    static GfxComponent StorePhysicsComponent(RawObject source, string type)
+    {
+        bool enabled = true;
+        if (source.Has("enabled")) enabled = ReadBool(source.Get("enabled"), "enabled");
+        return new GfxComponent { Type = type, Enabled = enabled };
+    }
+
+    static void FillPhysicsShapes(WorldNode node)
+    {
+        if (node.Components.Any(component => component.Type == "body2d") &&
+            node.Components.Any(component => component.Type == "body3d"))
+            throw Fail($"Node '{node.Id}' has both body2d and body3d.");
+        GfxComponent? body3 = node.Components.FirstOrDefault(component => component.Type == "body3d");
+        GfxComponent? mesh3 = node.Components.FirstOrDefault(component => component.Type == "mesh3d");
+        if (mesh3 != null && (body3 == null || body3.PhysicsMotion != "static"))
+            throw Fail("mesh3d requires a static body.");
+        if (!node.Components.Any(component => component.Type == "body2d")) return;
+        GfxComponent? box = node.Components.FirstOrDefault(component => component.Type == "box2d");
+        GfxComponent? circle = node.Components.FirstOrDefault(component => component.Type == "circle2d");
+        if (box == null && circle == null) throw Fail($"body2d '{node.Id}' requires a box2d or circle2d.");
+        GfxComponent? sprite = node.Components.FirstOrDefault(component => component.Type == "sprite");
+        if (box != null)
+        {
+            if (double.IsNaN(box.PhysicsWidth)) box.PhysicsWidth = sprite?.Width ?? 1;
+            if (double.IsNaN(box.PhysicsHeight)) box.PhysicsHeight = sprite?.Height ?? 1;
+        }
+        if (circle != null && double.IsNaN(circle.PhysicsRadius))
+        {
+            circle.PhysicsRadius = sprite == null ? 0.5 : Math.Max(sprite.Width, sprite.Height) / 2;
+        }
+    }
+
     static GfxComponent Normalize(RawObject source)
     {
-        if (!source.TryGet("type", out RawValue? typeValue) || typeValue is not RawString typeText ||
-            typeText.Value.Trim().Length == 0)
-        {
-            throw Fail("component.type must be a non-empty string.");
-        }
-        string type = typeText.Value;
-        return type switch
+        Dictionary<string, object?> record = SchemaStore(source);
+        string type = record["type"] as string ?? "";
+        GfxComponent component = type switch
         {
             "sprite" => NormalizeSprite(source),
             "mesh" => NormalizeMesh(source),
+            "skin" => NormalizeSkin(source),
             "camera" => NormalizeCamera(source),
             "script" => NormalizeScript(source),
             "stick" => NormalizeStick(source, false),
             "touchButton" => NormalizeStick(source, true),
+#if MARINO_CAP_GRAPHICS_MOTION
             "animator" => NormalizeAnimator(source),
             "follow" => NormalizeFollow(source),
-            "ik2" => NormalizeIk2(source),
             "parallax" => NormalizeParallax(source),
             "timeline" => NormalizeTimeline(source),
+#else
+            "animator" or "follow" or "parallax" or "timeline" => StorePhysicsComponent(source, type),
+#endif
+            "ik2" => NormalizeIk2(source),
             "audio" or "listener" => NormalizeAudio(source, type),
             "canvas" or "rect" => NormalizeCanvas(source, type),
             "button" or "slider" or "toggle" => NormalizeWidget(source, type),
             "text" => NormalizeText(source),
+#if MARINO_CAP_GRAPHICS_TILEMAP
             "tilemap" => NormalizeTilemap(source),
+#else
+            "tilemap" => StorePhysicsComponent(source, type),
+#endif
+#if MARINO_CAP_GRAPHICS_PHYSICS2D
             "body2d" or "box2d" or "circle2d" or "character2d" or "material2d" or "distance2d" or "hinge2d" => NormalizePhysics2d(source, type),
+#else
+            "body2d" or "box2d" or "circle2d" or "character2d" or "material2d" or "distance2d" or "hinge2d" => StorePhysicsComponent(source, type),
+#endif
+#if MARINO_CAP_GRAPHICS_PHYSICS3D
             "body3d" or "box3d" or "sphere3d" or "capsule3d" or "material3d" or "character3d" => NormalizePhysics3d(source, type),
+            "mesh3d" or "terrain" => NormalizeMesh3d(source, type),
+#else
+            "body3d" or "box3d" or "sphere3d" or "capsule3d" or "material3d" or "character3d" or "mesh3d" or "terrain" => StorePhysicsComponent(source, type),
+#endif
+#if MARINO_CAP_GRAPHICS_FX
             "particles" => NormalizeParticles(source),
             "line" or "trail" => NormalizeRibbon(source, type),
+#else
+            "particles" or "line" or "trail" => StorePhysicsComponent(source, type),
+#endif
+            "light" or "skin" or "lod" => new GfxComponent
+            {
+                Type = type,
+                Enabled = record.TryGetValue("enabled", out object? enabled) && enabled is bool flag ? flag : true,
+            },
             _ => throw Fail($"Unknown component type '{type}'."),
         };
+        component.Stored = record;
+        return component;
     }
 
     static GfxComponent NormalizeSprite(RawObject source)
@@ -1930,6 +2656,36 @@ sealed partial class GraphicsWorld
         if (source.Has("color")) stored.Color = HexColor(source.Get("color"));
         if (source.Has("mesh")) stored.MeshPath = ReadTextValue(source.Get("mesh"), "mesh");
         if (source.Has("material")) stored.MaterialPath = ReadTextValue(source.Get("material"), "material");
+        if (source.Has("enabled")) stored.Enabled = ReadBool(source.Get("enabled"), "enabled");
+        return stored;
+    }
+
+    static GfxComponent NormalizeSkin(RawObject source)
+    {
+        var stored = new GfxComponent
+        {
+            Type = "skin",
+            Shape = "box",
+            Width = 1,
+            Height = 1,
+            Depth = 1,
+            Color = "#ffffff",
+            Enabled = true,
+        };
+        if (source.Has("mesh")) stored.MeshPath = ReadTextValue(source.Get("mesh"), "mesh");
+        if (source.Has("material")) stored.MaterialPath = ReadTextValue(source.Get("material"), "material");
+        if (source.Has("bones") && source.Get("bones") is RawArray bones)
+        {
+            foreach (RawValue bone in bones.Items)
+            {
+                if (bone is RawString text) stored.Bones.Add(text.Value);
+                else throw Fail("bones must be a list of node ids.");
+            }
+        }
+        else if (source.Has("bones") && source.Get("bones") is not RawNull)
+        {
+            throw Fail("bones must be a list of node ids.");
+        }
         if (source.Has("enabled")) stored.Enabled = ReadBool(source.Get("enabled"), "enabled");
         return stored;
     }
@@ -2090,6 +2846,7 @@ sealed partial class GraphicsWorld
             throw Fail($"script has no field '{name}'.");
         }
         script.Fields[name] = ReadFieldValue(value, name);
+        if (script.Stored != null && script.Fields != null) script.Stored["fields"] = GfxComponent.CopyFieldsRecord(script.Fields);
     }
 
     internal void SetFieldJs(string id, int index, string name, JsValue value)
@@ -2499,6 +3256,21 @@ sealed partial class GraphicsWorld
             string? source = script.Action(type);
             if (source == null) continue;
             calls.Add(MakeCall(source, type, node.Id, false, script.Fields));
+        }
+    }
+
+    void QueueContact2d(string id, string other, string type, double dt)
+    {
+        if (!nodes.TryGetValue(id, out WorldNode? node)) return;
+        foreach (GfxComponent script in node.Components)
+        {
+            if (script.Type != "script" || !script.Enabled) continue;
+            string? source = script.Action(type);
+            if (source == null) continue;
+            ScriptCall call = MakeCall(source, type, id, false, script.Fields);
+            call.Value = other;
+            call.Dt = dt;
+            calls.Add(call);
         }
     }
 
@@ -3116,4 +3888,71 @@ sealed partial class GraphicsWorld
     }
 
     static JavaScriptException Fail(string message) => new(new JsString(message));
+
+    sealed class PoolState
+    {
+        internal Realized Template = new();
+        internal List<string> Members = new();
+        internal int Limit;
+    }
+
+    readonly Dictionary<string, PoolState> pools = new();
+    readonly Dictionary<string, Realized> poolTemplates = new();
+    int poolSerial;
+
+#if !MARINO_CAP_GRAPHICS_ASSETS
+    (string Path, float[] Vertices, float[] Uvs, int[] Indices) MeshAsset(string path)
+    {
+        throw Fail("Mesh assets are not in this build.");
+    }
+
+    GraphicsMaterial MaterialAsset(string path)
+    {
+        throw Fail("Mesh assets are not in this build.");
+    }
+
+    void AttachMeshAssets(VisualSnapshot visual, GfxComponent component)
+    {
+    }
+
+    void ValidateMaterialChange(WorldNode node, Dictionary<string, object> look)
+    {
+    }
+
+    void ValidateMaterials(Realized placement)
+    {
+    }
+#endif
+
+#if !MARINO_CAP_GRAPHICS_SNAPSHOT
+    internal string Pool(string path, int count)
+    {
+        throw Fail("Pools are not in this build.");
+    }
+
+    internal string Acquire(string poolId, double x, double y, double z)
+    {
+        throw Fail("Pools are not in this build.");
+    }
+
+    internal void Release(string id)
+    {
+        throw Fail("Pools are not in this build.");
+    }
+
+    internal string Capture()
+    {
+        throw Fail("Snapshots are not in this build.");
+    }
+
+    internal void ApplyCaptureJs(JsValue value)
+    {
+        throw Fail("Snapshots are not in this build.");
+    }
+
+    internal void ApplyCaptureJson(string json)
+    {
+        throw Fail("Snapshots are not in this build.");
+    }
+#endif
 }

@@ -11,8 +11,24 @@
 typedef char *(*GraphicsSceneRead)(const char *path, gpointer user_data, char **error);
 
 typedef struct {
+    gboolean present;
+    char *color;
+    char *mode;
+    double start, end, density;
+} GraphicsSceneFog;
+
+typedef struct {
+    gboolean present;
+    gboolean faces;
+    char *color;
+    char *face[6];
+} GraphicsSceneSky;
+
+typedef struct {
     GraphicsSceneCamera camera;
     GPtrArray *placements;
+    GraphicsSceneFog fog;
+    GraphicsSceneSky sky;
 } GraphicsLoadedScene;
 
 char *graphics_scene_load(JsonObject *document, const char *scene_path,
@@ -25,6 +41,7 @@ char *graphics_scene_load_path(const char *scene_path,
                                GraphicsSceneRead read_text, gpointer user_data,
                                GraphicsLoadedScene *loaded);
 void graphics_loaded_scene_clear(GraphicsLoadedScene *loaded);
+void graphics_loaded_apply_environment(GraphicsLoadedScene *loaded, GraphicsWorld *world, gboolean base);
 char *graphics_scene_changes(JsonObject *fields, GraphicsChanges *changes);
 void graphics_scene_changes_clear(GraphicsChanges *changes);
 /* NULL object returns "A component must be an object." On success *out is owned. */

@@ -10,45 +10,35 @@
 import { normalizeResourcePath, resolveResourcePath } from "./resource-codec.js";
 import {
   collectLights,
-  decodeMesh,
-  emitParticles,
   fogFactor,
-  followAxes,
-  gridPath,
   groupMeshCalls,
   insetCanvas,
   layerVisible,
   layoutRect,
   lightDirection,
-  loadMaterial,
   logLine,
-  moveCharacter,
-  navQuery,
-  overlap2d,
-  parallaxShift,
   planShadowPasses,
-  pushTrail,
-  raycast2d,
   shapeMessage,
   sortMeshDraws,
   spriteBatches,
-  stepBodies,
-  stepEmitter,
-  tileBoxes,
-  tileCoord,
-  tileSprites,
-  timelineCrossings,
-  bakeNav,
 } from "./world-sim.js";
+import { physics2d, physics3d } from "./physics-hooks.js";
+import "./graphics-physics2d.js";
+import "./graphics-physics3d.js";
+import { tilemapSim, fxSim, motionSim, assetSim, snapshotSim } from "./sim-hooks.js";
+import "./graphics-tilemap.js";
+import "./graphics-fx.js";
+import "./graphics-motion.js";
+import "./graphics-assets.js";
+import "./graphics-snapshot.js";
 import {
   createReplication,
   layoutText,
   litSpriteColor,
   lodMesh,
-  move3d,
-  raycast3d,
   solveIk2,
-  stepBodies3d,
+  skinVertex,
+  multiplyMat4,
 } from "./world-late.js";
 import { advanceMixer, createMixer, playVoice, setMix } from "./sound-mixer.js";
 /* The web build copies graphics-components.json beside this file and rewrites
@@ -1169,7 +1159,7 @@ export function sampleClip(clip, time) {
   return writes;
 }
 
-export function createWorld(viewId) {
+export function createWorld(viewId, sharedMixer) {
   const world = {
     viewId: typeof viewId === "string" ? viewId : "",
     nodes: new Map(),
@@ -1193,7 +1183,7 @@ export function createWorld(viewId) {
     clips: new Map(),
     pointers: new Map(),
     clipReader: null,
-    mixer: createMixer(44100),
+    mixer: sharedMixer || createMixer(44100),
     gravity: null,
     physicsMatrix: null,
     contacts: new Set(),
@@ -1205,6 +1195,7 @@ export function createWorld(viewId) {
     sky: null,
     viewSize: { width: 0, height: 0 },
     meshes: new Map(),
+    meshSkins: new Map(),
     materials: new Map(),
     audioClips: new Map(),
     lightNote: false,
@@ -1219,6 +1210,19 @@ export function createWorld(viewId) {
     lastFixedSteps: 0,
     fixedSteps: 0,
   };
+  tilemapSim.bind({
+    nodeOrThrow, finite, requireObject, active, worldPose,
+  });
+  fxSim.bind({
+    nodeOrThrow, active, worldPose,
+  });
+  motionSim.bind({
+    nodeOrThrow, finite, requireObject, pushCall, active, worldPose, cameraPoint,
+    poseKeys, readPoseValue, readFieldValue, CALL_LIMIT, loadClip, sampleClip,
+  });
+  snapshotSim.bind({
+    finite, requireObject, normalizeComponent, readFields, componentCopy,
+  });
 
   function texturePixels(image) {
     const raw = typeof image === "string" ? image : "";
@@ -2089,7 +2093,7 @@ export function createWorld(viewId) {
       const node = world.nodes.get(id);
       if (node.removing || !active(node)) continue;
       const pose = worldPose(node);
-      const pictures = node.components.filter((item) => item.type === "sprite" || item.type === "mesh");
+      const pictures = node.components.filter((item) => item.type === "sprite" || item.type === "mesh" || item.type === "skin");
       pictures.forEach((component, index) => {
         if (component.enabled === false) return;
         const visualId = pictures.length === 1 ? id : `${id}#${index}`;
@@ -2117,7 +2121,7 @@ export function createWorld(viewId) {
         };
         const visual = component.type === "sprite"
           ? spriteVisual(drawPose, drawSprite)
-          : meshVisual(pose, component);
+          : component.type === "skin" ? skinVisual(pose, component) : meshVisual(pose, component);
         visual.id = visualId;
         if (component.type === "sprite" && component.lit === true && component.space !== "screen") {
           visual.color = formatRgb(litSpriteColor(parseRgb(visual.color), litLights(), drawPose, "world"), visual.color);
@@ -2192,7 +2196,7 @@ export function createWorld(viewId) {
       }
       const tilemap = node.components.find((item) => item.type === "tilemap" && item.enabled !== false);
       if (tilemap !== undefined) {
-        for (const cell of tileSprites(tilemap)) {
+        for (const cell of tilemapSim.tileSprites(tilemap)) {
           sprites.push({
             visual: {
               kind: "sprite",
@@ -2457,7 +2461,7 @@ export function createWorld(viewId) {
       stepPhysics(slice);
       stepCharacters3d(slice);
       stepPhysics3d(slice);
-      stepParticles(slice);
+      fxSim.step(world, slice);
       if (world.replication.peers.length > 0) world.replication.publish();
       if (typeof invoke === "function") world.drain(invoke);
     }
@@ -2640,260 +2644,24 @@ export function createWorld(viewId) {
 
   world.liveIds = () => live("");
 
-  world.defineClip = (path, document) => {
-    if (typeof path !== "string" || path === "") throw new Error("Clip '' was not found.");
-    const clip = loadClip(document);
-    world.clips.set(path, clip);
-    return clip;
-  };
+  world.defineClip = (path, document) => motionSim.defineClip(world, path, document);
 
-  function ensureClip(path) {
-    if (world.clips.has(path)) return world.clips.get(path);
-    if (typeof world.clipReader !== "function") throw new Error(`Clip '${path}' was not found.`);
-    let text;
-    try {
-      text = world.clipReader(path);
-    } catch (error) {
-      throw new Error(`Clip '${path}' was not found.`);
-    }
-    let document = text;
-    if (typeof text === "string") {
-      try {
-        document = JSON.parse(text);
-      } catch (error) {
-        throw new Error(`Clip '${path}' is not valid JSON.`);
-      }
-    }
-    return world.defineClip(path, document);
-  }
+  world.applyWrites = (id, writes) => motionSim.applyWrites(world, id, writes);
 
-  function applyWrite(node, path, value) {
-    if (path.startsWith("bone:")) {
-      const rest = path.slice("bone:".length);
-      const dot = rest.lastIndexOf(".");
-      if (dot <= 0) throw new Error(`clip path '${path}' is not a pose or component field.`);
-      const name = rest.slice(0, dot);
-      const field = rest.slice(dot + 1);
-      const bone = world.nodes.get(name);
-      if (bone === undefined || !poseKeys.includes(field)) {
-        throw new Error(`clip path '${path}' is not a pose or component field.`);
-      }
-      bone.pose[field] = readPoseValue(field, value);
-      return;
-    }
-    if (poseKeys.includes(path)) {
-      node.pose[path] = readPoseValue(path, value);
-      return;
-    }
-    const dot = path.indexOf(".");
-    if (dot <= 0) throw new Error(`clip path '${path}' is not a pose or component field.`);
-    const head = path.slice(0, dot);
-    const index = Number(head);
-    if (!Number.isInteger(index) || String(index) !== head) {
-      throw new Error(`clip path '${path}' is not a pose or component field.`);
-    }
-    const component = node.components[index];
-    if (component === undefined) throw new Error(`clip path '${path}' is not a component.`);
-    const rest = path.slice(dot + 1);
-    if (rest.startsWith("fields.")) {
-      const name = rest.slice("fields.".length);
-      if (name === "" || component.type !== "script" || component.fields === undefined ||
-          !Object.prototype.hasOwnProperty.call(component.fields, name)) {
-        throw new Error(`script has no field '${name}'.`);
-      }
-      component.fields[name] = readFieldValue(value, name);
-      return;
-    }
-    component[rest] = value;
-  }
+  world.setParameter = (id, index, name, value) => motionSim.setParameter(world, id, index, name, value);
 
-  world.applyWrites = (id, writes) => {
-    const node = nodeOrThrow(id, "sample");
-    for (const write of writes) applyWrite(node, write.path, write.value);
-  };
+  world.setTrigger = (id, index, name) => motionSim.setTrigger(world, id, index, name);
 
-  function pushClip(node, source, time) {
-    if (world.calls.length >= CALL_LIMIT) throw new Error("Too many script calls.");
-    pushCall({ fields: {} }, source, "clip", node.id, false);
-    world.calls[world.calls.length - 1].event.value = time;
-  }
-
-  function animatorAt(node, index, label) {
-    if (typeof index !== "number" || !Number.isInteger(index)) {
-      throw new Error(`${label} requires a component index.`);
-    }
-    if (index < 0 || index >= node.components.length) {
-      throw new Error(`Component index ${index} is out of range.`);
-    }
-    const component = node.components[index];
-    if (component.type !== "animator") throw new Error("component is not an animator.");
-    return component;
-  }
-
-  function parameterOf(animator, name) {
-    if (typeof name !== "string" || name === "") throw new Error("Unknown parameter ''.");
-    const parameter = animator.parameters[name];
-    if (parameter === undefined) throw new Error(`Unknown parameter '${name}'.`);
-    return parameter;
-  }
-
-  world.setParameter = (id, index, name, value) => {
-    const animator = animatorAt(nodeOrThrow(id, "setParameter"), index, "setParameter");
-    const parameter = parameterOf(animator, name);
-    if (parameter.kind === "trigger") throw new Error(`trigger '${name}' is set with setTrigger.`);
-    if (parameter.kind === "boolean") {
-      if (typeof value !== "boolean") throw new Error(`${name} must be a boolean.`);
-      parameter.value = value;
-      return;
-    }
-    parameter.value = finite(value, name);
-  };
-
-  world.setTrigger = (id, index, name) => {
-    const animator = animatorAt(nodeOrThrow(id, "setTrigger"), index, "setTrigger");
-    const parameter = parameterOf(animator, name);
-    if (parameter.kind !== "trigger") throw new Error(`parameter '${name}' is not a trigger.`);
-    parameter.value = true;
-  };
-
-  world.animator = (id) => {
-    const node = nodeOrThrow(id, "animator");
-    const animator = node.components.find((item) => item.type === "animator");
-    if (animator === undefined) throw new Error(`Graphics object '${id}' has no animator.`);
-    return { state: animator.state || "", time: animator.time || 0 };
-  };
-
-  function transitionMatches(animator, transition) {
-    if (transition.from !== animator.state) return false;
-    const parameter = animator.parameters[transition.parameter];
-    if (parameter === undefined) return false;
-    if (transition.op === "true") return parameter.value === true;
-    if (transition.op === "false") return parameter.value === false;
-    if (transition.op === "greater") return typeof parameter.value === "number" && parameter.value > transition.value;
-    if (transition.op === "less") return typeof parameter.value === "number" && parameter.value < transition.value;
-    return false;
-  }
-
-  function enterState(animator, name) {
-    if (!animator.states.some((state) => state.name === name)) {
-      throw new Error(`Unknown animator state '${name}'.`);
-    }
-    animator.state = name;
-    animator.time = 0;
-    animator.playing = true;
-  }
-
-  function clipEvents(clip, from, to, forward) {
-    const found = [];
-    for (const event of clip.events) {
-      if (forward) {
-        if (event.time > from && event.time <= to) found.push(event);
-      } else if (event.time >= to && event.time < from) {
-        found.push(event);
-      }
-    }
-    found.sort((left, right) => forward ? left.time - right.time : right.time - left.time);
-    return found;
-  }
-
-  function playClip(node, animator, state, dt) {
-    const clipName = timingClip(animator, state);
-    const path = animator.clips[clipName];
-    if (typeof path !== "string" || path === "") throw new Error(`Unknown clip '${clipName}'.`);
-    const clip = ensureClip(path);
-    const speed = state.speed;
-    const loop = state.loop !== false;
-    let time = animator.time || 0;
-    let left = dt * speed;
-    const forward = left >= 0;
-    left = Math.abs(left);
-    let guard = 0;
-    while (left > 1e-12 && guard < 8) {
-      guard += 1;
-      if (forward) {
-        const end = time + left;
-        if (!loop || end < clip.length) {
-          for (const event of clipEvents(clip, time, Math.min(end, clip.length), true)) {
-            pushClip(node, event.function, event.time);
-          }
-          time = loop ? end : Math.min(end, clip.length);
-          if (loop && time >= clip.length) {
-            time -= clip.length;
-            for (const event of clip.events) {
-              if (event.time === 0) pushClip(node, event.function, 0);
-            }
-          }
-          left = 0;
-        } else {
-          for (const event of clipEvents(clip, time, clip.length, true)) {
-            pushClip(node, event.function, event.time);
-          }
-          left -= clip.length - time;
-          time = 0;
-          for (const event of clip.events) {
-            if (event.time === 0) pushClip(node, event.function, 0);
-          }
-        }
-      } else {
-        const end = time - left;
-        if (!loop || end > 0) {
-          const stop = Math.max(end, 0);
-          for (const event of clipEvents(clip, time, stop, false)) {
-            pushClip(node, event.function, event.time);
-          }
-          time = loop ? end : stop;
-          if (loop && time <= 0) {
-            time += clip.length;
-            for (const event of clip.events) {
-              if (event.time === 0) pushClip(node, event.function, 0);
-            }
-          }
-          left = 0;
-        } else {
-          for (const event of clipEvents(clip, time, 0, false)) {
-            pushClip(node, event.function, event.time);
-          }
-          left -= time;
-          time = clip.length;
-        }
-      }
-    }
-    if (loop) {
-      if (time < 0) time = 0;
-      if (time >= clip.length) time -= clip.length;
-    }
-    animator.time = time;
-    if (state.blend) applyBlend(node, animator, state, time);
-    else for (const write of sampleClip(clip, time)) applyWrite(node, write.path, write.value);
-  }
+  world.animator = (id) => motionSim.animator(world, id);
 
   world.sampleAnimation = () => {
     if (world.paused) return;
-    for (const id of world.order) {
-      const node = world.nodes.get(id);
-      if (node.removing || !active(node)) continue;
-      for (const animator of node.components) {
-        if (animator.type !== "animator" || animator.enabled === false) continue;
-        if (animator.playing !== true) {
-          const start = animator.default || (animator.states[0] ? animator.states[0].name : "");
-          if (start === "") continue;
-          enterState(animator, start);
-        }
-        const transition = (animator.transitions || []).find((item) => transitionMatches(animator, item));
-        if (transition !== undefined) {
-          const parameter = animator.parameters[transition.parameter];
-          enterState(animator, transition.to);
-          if (parameter && parameter.kind === "trigger") parameter.value = false;
-        }
-        const state = animator.states.find((item) => item.name === animator.state);
-        if (state === undefined) continue;
-        playClip(node, animator, state, world.frameDt);
-      }
-    }
+    motionSim.sampleAnimators(world);
     solveWorldIk();
-    applyParallax();
-    stepTimelines();
+    motionSim.applyParallax(world);
+    motionSim.stepTimelines(world);
   };
+
 
   function hitControl(x, y) {
     let found = null;
@@ -3222,17 +2990,6 @@ export function createWorld(viewId) {
     }
   }
 
-  function solidTiles(component) {
-    const tileset = world.tilesets.get(component.tileset);
-    const ids = [];
-    if (tileset !== undefined) {
-      for (const tile of tileset.tiles) {
-        if (tile.solid) ids.push(tile.id);
-      }
-    }
-    return ids;
-  }
-
   function collectJoints() {
     const joints = [];
     for (const id of world.order) {
@@ -3261,37 +3018,16 @@ export function createWorld(viewId) {
     return joints;
   }
 
-  function stepParticles(dt) {
-    for (const id of world.order) {
-      const node = world.nodes.get(id);
-      if (node.removing || !active(node)) continue;
-      const emitter = node.components.find((item) => item.type === "particles" && item.enabled !== false);
-      if (emitter === undefined) continue;
-      const pose = worldPose(node);
-      stepEmitter(emitter, { x: pose.x, y: pose.y, z: pose.z }, dt);
-    }
+  function collectTileBoxes() {
+    return tilemapSim.collectBoxes(world);
   }
 
-  function collectTileBoxes() {
-    const boxes = [];
-    for (const id of world.order) {
-      const node = world.nodes.get(id);
-      if (node.removing || !active(node)) continue;
-      const tilemap = node.components.find((item) => item.type === "tilemap" && item.enabled !== false && item.collision === true);
-      if (tilemap === undefined) continue;
-      const pose = worldPose(node);
-      for (const box of tileBoxes(tilemap, solidTiles(tilemap))) {
-        boxes.push({ ...box, x: box.x + pose.x, y: box.y + pose.y });
-      }
-    }
-    return boxes;
-  }
 
   function stepPhysics(dt) {
     const bodies = collectBodies().concat(collectTileBoxes());
     if (bodies.length === 0) return;
     const gravity = world.gravity || { x: 0, y: 980 };
-    const contacts = stepBodies(bodies, dt, gravity, world.physicsMatrix, collectJoints());
+    const contacts = physics2d.stepBodies(bodies, dt, gravity, world.physicsMatrix, collectJoints());
     writeBodies(bodies);
     const next = new Set();
     for (const contact of contacts) {
@@ -3350,13 +3086,36 @@ export function createWorld(viewId) {
     };
   };
 
+  world.setVelocity3d = (id, vx, vy, vz) => {
+    const node = nodeOrThrow(id, "velocity3d");
+    const body = node.components.find((item) => item.type === "body3d");
+    if (body === undefined) throw new Error(`Graphics object '${id}' has no body3d.`);
+    body.vx = finite(vx, "vx");
+    body.vy = finite(vy, "vy");
+    body.vz = finite(vz, "vz");
+  };
+
+  world.bodyState3d = (id) => {
+    const node = nodeOrThrow(id, "body3d");
+    const body = node.components.find((item) => item.type === "body3d");
+    if (body === undefined) throw new Error(`Graphics object '${id}' has no body3d.`);
+    return {
+      x: node.pose.x,
+      y: node.pose.y,
+      z: node.pose.z,
+      vx: body.vx || 0,
+      vy: body.vy || 0,
+      vz: body.vz || 0,
+    };
+  };
+
   world.raycast2d = (x, y, dx, dy, mask) => {
-    return raycast2d(collectBodies(), finite(x, "x"), finite(y, "y"), finite(dx, "dx"), finite(dy, "dy"),
+    return physics2d.raycast2d(collectBodies(), finite(x, "x"), finite(y, "y"), finite(dx, "dx"), finite(dy, "dy"),
       mask === undefined ? 0xffffffff : mask);
   };
 
   world.overlap2d = (x, y, radius, mask) => {
-    return overlap2d(collectBodies(), finite(x, "x"), finite(y, "y"), finite(radius, "radius"),
+    return physics2d.overlap2d(collectBodies(), finite(x, "x"), finite(y, "y"), finite(radius, "radius"),
       mask === undefined ? 0xffffffff : mask);
   };
 
@@ -3366,7 +3125,7 @@ export function createWorld(viewId) {
     if (character === undefined) throw new Error(`Graphics object '${id}' has no character2d.`);
     const pose = worldPose(node);
     const solids = collectBodies().concat(collectTileBoxes()).filter((body) => body.id !== id && body.motion !== "dynamic" && body.trigger !== true);
-    const result = moveCharacter({
+    const result = physics2d.moveCharacter({
       x: pose.x,
       y: pose.y,
       radius: character.radius,
@@ -3433,7 +3192,7 @@ export function createWorld(viewId) {
   function stepPhysics3d(dt) {
     const bodies = collectBodies3d();
     if (bodies.length === 0) return;
-    const contacts = stepBodies3d(bodies, dt, { x: 0, y: -9.81, z: 0 });
+    const contacts = physics3d.stepBodies3d(bodies, dt, { x: 0, y: -9.81, z: 0 });
     for (const body of bodies) {
       const node = world.nodes.get(body.id);
       if (node === undefined || node.parentId !== "") continue;
@@ -3477,7 +3236,7 @@ export function createWorld(viewId) {
       if (character === undefined || character.gravity !== true) continue;
       character.fall = (character.fall || 0) - 9.81 * dt;
       const pose = worldPose(node);
-      const moved = move3d({
+      const moved = physics3d.move3d({
         x: pose.x,
         y: pose.y,
         z: pose.z,
@@ -3497,7 +3256,7 @@ export function createWorld(viewId) {
     if (character === undefined) throw new Error(`Graphics object '${id}' has no character3d.`);
     const pose = worldPose(node);
     const solids = collectBodies3d().filter((body) => body.id !== id && body.motion !== "dynamic" && body.trigger !== true);
-    const result = move3d({
+    const result = physics3d.move3d({
       x: pose.x,
       y: pose.y,
       z: pose.z,
@@ -3517,7 +3276,7 @@ export function createWorld(viewId) {
   world.raycast3d = (origin, direction, mask) => {
     requireObject(origin, "origin must be an object.");
     requireObject(direction, "direction must be an object.");
-    return raycast3d(collectBodies3d(), {
+    return physics3d.raycast3d(collectBodies3d(), {
       x: finite(origin.x, "origin.x"),
       y: finite(origin.y, "origin.y"),
       z: finite(origin.z, "origin.z"),
@@ -3588,54 +3347,6 @@ export function createWorld(viewId) {
     }
   }
 
-  function timingClip(animator, state) {
-    if (state.blend && Array.isArray(state.blend.clips) && state.blend.clips.length > 0) {
-      const parameter = animator.parameters[state.blend.parameter];
-      const value = parameter && typeof parameter.value === "number" ? parameter.value : 0;
-      let chosen = state.blend.clips[0];
-      for (const clip of state.blend.clips) {
-        if (clip.at <= value) chosen = clip;
-      }
-      return chosen.clip;
-    }
-    return state.clip;
-  }
-
-  function applyBlend(node, animator, state, time) {
-    const parameter = animator.parameters[state.blend.parameter];
-    const value = parameter && typeof parameter.value === "number" ? parameter.value : 0;
-    const clips = state.blend.clips;
-    let left = clips[0];
-    let right = clips[clips.length - 1];
-    if (value <= clips[0].at) {
-      left = clips[0];
-      right = clips[0];
-    } else if (value >= clips[clips.length - 1].at) {
-      left = clips[clips.length - 1];
-      right = clips[clips.length - 1];
-    } else {
-      for (let index = 0; index < clips.length - 1; index += 1) {
-        if (value >= clips[index].at && value <= clips[index + 1].at) {
-          left = clips[index];
-          right = clips[index + 1];
-          break;
-        }
-      }
-    }
-    const span = right.at - left.at;
-    const weight = span === 0 ? 0 : (value - left.at) / span;
-    const leftWrites = sampleClip(ensureClip(animator.clips[left.clip]), time);
-    const rightWrites = sampleClip(ensureClip(animator.clips[right.clip]), time);
-    const rightByPath = new Map(rightWrites.map((item) => [item.path, item.value]));
-    for (const write of leftWrites) {
-      const other = rightByPath.get(write.path);
-      const next = typeof write.value === "number" && typeof other === "number"
-        ? write.value + (other - write.value) * weight
-        : write.value;
-      applyWrite(node, write.path, next);
-    }
-  }
-
   function cameraPoint() {
     const found = firstCameraNode();
     if (found !== null) {
@@ -3656,25 +3367,6 @@ export function createWorld(viewId) {
       if (camera !== undefined) return { node, camera };
     }
     return null;
-  }
-
-  function applyParallax() {
-    const current = cameraPoint();
-    for (const id of world.order) {
-      const node = world.nodes.get(id);
-      if (node.removing || !active(node)) continue;
-      const component = node.components.find((item) => item.type === "parallax" && item.enabled !== false);
-      if (component === undefined) continue;
-      const shift = parallaxShift(component.previous, current, {
-        x: component.factorX,
-        y: component.factorY,
-        z: component.factorZ,
-      });
-      node.pose.x += shift.x;
-      node.pose.y += shift.y;
-      node.pose.z += shift.z;
-      component.previous = { x: current.x, y: current.y, z: current.z };
-    }
   }
 
   function canvasOwner(node) {
@@ -3723,6 +3415,69 @@ export function createWorld(viewId) {
     return result;
   }
 
+  function skinPoseMatrix(pose) {
+    const radians = Math.PI / 180;
+    const cx = Math.cos(pose.rotationX * radians), sx = Math.sin(pose.rotationX * radians);
+    const cy = Math.cos(pose.rotationY * radians), sy = Math.sin(pose.rotationY * radians);
+    const cz = Math.cos(pose.rotationZ * radians), sz = Math.sin(pose.rotationZ * radians);
+    const r00 = cz * cy, r01 = cz * sy * sx - sz * cx, r02 = cz * sy * cx + sz * sx;
+    const r10 = sz * cy, r11 = sz * sy * sx + cz * cx, r12 = sz * sy * cx - cz * sx;
+    const r20 = -sy, r21 = cy * sx, r22 = cy * cx;
+    return [
+      r00 * pose.scaleX, r01 * pose.scaleY, r02 * pose.scaleZ, pose.x,
+      r10 * pose.scaleX, r11 * pose.scaleY, r12 * pose.scaleZ, pose.y,
+      r20 * pose.scaleX, r21 * pose.scaleY, r22 * pose.scaleZ, pose.z,
+      0, 0, 0, 1,
+    ];
+  }
+
+  function skinVisual(pose, component) {
+    const visual = meshVisual(pose, {
+      shape: "box",
+      width: 1,
+      height: 1,
+      depth: 1,
+      color: "#ffffff",
+      ...component,
+      type: "mesh",
+    });
+    visual.skinned = true;
+    if (visual.mesh === undefined) return visual;
+    const cooked = world.meshes.get(component.mesh);
+    const meta = world.meshSkins.get(component.mesh);
+    const skin = meta && meta.skin;
+    if (cooked === undefined || !skin || !Array.isArray(skin.bones) ||
+        !Array.isArray(skin.joints) || !Array.isArray(skin.weights)) return visual;
+    const boneIds = Array.isArray(component.bones) ? component.bones : [];
+    const palette = skin.bones.map((bone, index) => {
+      const id = boneIds[index];
+      if (typeof id !== "string" || id === "") return null;
+      const node = world.nodes.get(id);
+      if (node === undefined || node.removing) return null;
+      const inverse = bone && Array.isArray(bone.inverseBind) && bone.inverseBind.length === 16
+        ? bone.inverseBind
+        : null;
+      if (inverse === null) return null;
+      return multiplyMat4(skinPoseMatrix(worldPose(node)), inverse);
+    });
+    const vertices = cooked.meshVertices.slice();
+    const indices = cooked.indices || [];
+    const count = vertices.length / 6;
+    for (let item = 0; item < count; item += 1) {
+      const source = item < indices.length ? indices[item] : item;
+      const joints = skin.joints[source] || [0, 0, 0, 0];
+      const weights = skin.weights[source] || [1, 0, 0, 0];
+      const point = skinVertex({
+        x: vertices[item * 6], y: vertices[item * 6 + 1], z: vertices[item * 6 + 2],
+      }, joints, weights, palette);
+      vertices[item * 6] = point.x;
+      vertices[item * 6 + 1] = point.y;
+      vertices[item * 6 + 2] = point.z;
+    }
+    visual.meshVertices = vertices;
+    return visual;
+  }
+
   function meshVisual(pose, component) {
     const visual = {
       kind: "mesh",
@@ -3745,8 +3500,11 @@ export function createWorld(viewId) {
         visual.mesh = component.mesh;
         visual.indices = cooked.indices;
         visual.indexCount = cooked.indices.length;
+        visual.meshVertices = cooked.meshVertices;
+        visual.meshUvs = cooked.meshUvs;
       }
     }
+    visual.materialPath = typeof component.material === "string" ? component.material : "";
     const material = typeof component.material === "string" && component.material !== ""
       ? world.materials.get(component.material)
       : undefined;
@@ -3861,21 +3619,31 @@ export function createWorld(viewId) {
 
   world.fogFactor = (distance) => fogFactor(distance, world.fog);
 
+  world.renderInfo = () => ({
+    fog: world.fog,
+    sky: world.sky,
+    quality: { shadows: world.quality.shadows !== false },
+  });
+
   world.spriteBatches = () => spriteBatches(world.visuals().filter((item) => item.kind === "sprite"));
 
-  world.defineMesh = (path, bytes) => {
-    const decoded = decodeMesh(bytes, path);
-    world.meshes.set(path, decoded);
-    return decoded;
+  world.defineMesh = (path, bytes) => assetSim.defineMesh(world, path, bytes);
+
+  world.defineMeshMeta = (path, document) => assetSim.defineMeshMeta(world, path, document);
+
+  world.defineMaterial = (path, document) => assetSim.defineMaterial(world, path, document);
+
+  world.layoutOf = (id) => {
+    const node = world.nodes.get(id);
+    return node === undefined ? null : layoutNode(node);
   };
 
-  world.defineMaterial = (path, document) => {
-    const material = loadMaterial(document);
-    world.materials.set(path, material);
-    return material;
+  world.setViewport = (width, height) => {
+    world.viewSize = {
+      width: typeof width === "number" && Number.isFinite(width) && width > 0 ? width : 0,
+      height: typeof height === "number" && Number.isFinite(height) && height > 0 ? height : 0,
+    };
   };
-
-  world.layoutOf = (id) => layoutNode(nodeOrThrow(id, "layout"));
 
   world.safeArea = () => ({
     left: world.safeInsets.left,
@@ -3944,260 +3712,38 @@ export function createWorld(viewId) {
     if (widget.type === "slider") writeSlider(hit.node, widget, hit.rect, x);
   }
 
-  function tilemapOf(id, label) {
-    const node = nodeOrThrow(id, label);
-    const tilemap = node.components.find((item) => item.type === "tilemap");
-    if (tilemap === undefined) throw new Error(`Graphics object '${id}' has no tilemap.`);
-    return tilemap;
-  }
+  world.defineTileset = (path, document) => tilemapSim.defineTileset(world, path, document);
 
-  world.defineTileset = (path, document) => {
-    requireObject(document, "a tileset must be an object.");
-    const tiles = Array.isArray(document.tiles) ? document.tiles : [];
-    const stored = {
-      atlas: typeof document.atlas === "string" ? document.atlas : "",
-      tiles: tiles.map((tile) => {
-        requireObject(tile, "a tile must be an object.");
-        return {
-          id: finite(tile.id, "id"),
-          frame: typeof tile.frame === "string" ? tile.frame : "",
-          solid: tile.solid === true,
-        };
-      }),
-    };
-    world.tilesets.set(path, stored);
-    return stored;
-  };
+  world.defineTimeline = (path, document) => motionSim.defineTimeline(world, path, document);
 
-  world.defineTimeline = (path, document) => {
-    requireObject(document, "a timeline must be an object.");
-    const tracks = Array.isArray(document.tracks) ? document.tracks : [];
-    const stored = {
-      length: document.length === undefined ? 0 : finite(document.length, "length"),
-      tracks: tracks.map((track) => {
-        requireObject(track, "a timeline track must be an object.");
-        return {
-          kind: track.kind,
-          id: typeof track.id === "string" ? track.id : "",
-          state: typeof track.state === "string" ? track.state : "",
-          path: typeof track.path === "string" ? track.path : "",
-          scene: typeof track.scene === "string" ? track.scene : "",
-          time: finite(track.time, "time"),
-        };
-      }),
-    };
-    world.timelines.set(path, stored);
-    return stored;
-  };
+  world.tile = (id, column, row) => tilemapSim.tile(world, id, column, row);
 
-  world.tile = (id, column, row) => {
-    const tilemap = tilemapOf(id, "tile");
-    const index = tileCoord(tilemap.columns, tilemap.rows, column, row);
-    return tilemap.data[index] || 0;
-  };
+  world.setTile = (id, column, row, tile) => tilemapSim.setTile(world, id, column, row, tile);
 
-  world.setTile = (id, column, row, tile) => {
-    const tilemap = tilemapOf(id, "setTile");
-    const index = tileCoord(tilemap.columns, tilemap.rows, column, row);
-    const value = finite(tile, "tile");
-    if (!Number.isInteger(value)) throw new Error("tile must be an integer.");
-    while (tilemap.data.length <= index) tilemap.data.push(0);
-    tilemap.data[index] = value;
-  };
+  world.emit = (id, count) => fxSim.emit(world, id, count);
 
-  world.emit = (id, count) => {
-    const node = nodeOrThrow(id, "emit");
-    const emitter = node.components.find((item) => item.type === "particles");
-    if (emitter === undefined) throw new Error(`Graphics object '${id}' has no particles.`);
-    const pose = worldPose(node);
-    emitParticles(emitter, { x: pose.x, y: pose.y, z: pose.z }, count);
-  };
+  world.timeline = (id, action) => motionSim.timeline(world, id, action);
 
-  function stepTimelines() {
-    for (const id of world.order) {
-      const node = world.nodes.get(id);
-      if (node.removing || !active(node)) continue;
-      const timeline = node.components.find((item) => item.type === "timeline" && item.enabled !== false);
-      if (timeline === undefined) continue;
-      if (timeline.timelinePlaying === undefined) timeline.timelinePlaying = timeline.playOnAwake !== false;
-      if (timeline.timelinePlaying !== true) continue;
-      const document = world.timelines.get(timeline.source);
-      if (document === undefined) {
-        world.logs.push("Timeline track 'animator' is unavailable.");
-        continue;
-      }
-      const previous = timeline.clock || 0;
-      const next = previous + world.frameDt;
-      timeline.clock = next;
-      for (const track of timelineCrossings(previous, next, document.tracks)) {
-        if (track.kind === "animator") {
-          const actor = world.nodes.get(track.id);
-          const animator = actor === undefined ? undefined : actor.components.find((item) => item.type === "animator");
-          if (animator === undefined || !animator.states.some((state) => state.name === track.state)) {
-            world.logs.push("Timeline track 'animator' is unavailable.");
-            continue;
-          }
-          enterState(animator, track.state);
-        } else if (track.kind === "audio") {
-          if (typeof world.playSound === "function") world.playSound(track.path);
-          else world.logs.push("Timeline track 'audio' is unavailable.");
-        } else if (track.kind === "load") {
-          if (typeof world.loadTimelineScene === "function") world.loadTimelineScene(track.scene);
-          else world.logs.push("Timeline track 'load' is unavailable.");
-        } else {
-          world.logs.push(`Timeline track '${track.kind}' is unavailable.`);
-        }
-      }
-    }
-  }
+  world.path = (id, fromColumn, fromRow, toColumn, toRow) => (
+    tilemapSim.path(world, id, fromColumn, fromRow, toColumn, toRow)
+  );
 
-  world.timeline = (id, action) => {
-    const node = nodeOrThrow(id, "timeline");
-    const timeline = node.components.find((item) => item.type === "timeline");
-    if (timeline === undefined) throw new Error(`Graphics object '${id}' has no timeline.`);
-    if (action === "play") timeline.timelinePlaying = true;
-    else if (action === "pause") timeline.timelinePlaying = false;
-    else if (action === "stop") {
-      timeline.timelinePlaying = false;
-      timeline.clock = 0;
-    } else throw new Error(`Unknown timeline action '${action}'.`);
-  };
+  world.defineNavDoc = (path, document) => tilemapSim.defineNavDoc(world, path, document);
 
-  world.path = (id, fromColumn, fromRow, toColumn, toRow) => {
-    const tilemap = tilemapOf(id, "path");
-    const solids = new Set(solidTiles(tilemap));
-    const blocked = new Set();
-    for (let row = 0; row < tilemap.rows; row += 1) {
-      for (let column = 0; column < tilemap.columns; column += 1) {
-        const tile = tilemap.data[row * tilemap.columns + column] || 0;
-        if (solids.has(tile)) blocked.add(`${column},${row}`);
-      }
-    }
-    return gridPath(
-      tilemap.columns,
-      tilemap.rows,
-      blocked,
-      fromColumn,
-      fromRow,
-      toColumn,
-      toRow,
-    );
-  };
+  world.defineNav = (path, triangles, settings) => tilemapSim.defineNav(world, path, triangles, settings);
 
-  world.defineNav = (path, triangles, settings) => {
-    const nav = bakeNav(triangles, settings || {});
-    world.navs.set(path, nav);
-    return nav;
-  };
+  world.navPath = (path, from, to) => tilemapSim.navPath(world, path, from, to);
 
-  world.navPath = (path, from, to) => {
-    const nav = world.navs.get(path);
-    if (nav === undefined) return null;
-    return navQuery(nav, from, to);
-  };
+  world.navBlock = (path, x, z, radius) => tilemapSim.navBlock(world, path, x, z, radius);
 
-  world.navBlock = (path, x, z, radius) => {
-    const nav = world.navs.get(path);
-    if (nav === undefined) return;
-    for (const polygon of nav.polygons) {
-      if (Math.hypot(polygon.center.x - x, polygon.center.z - z) <= radius) polygon.blocked = true;
-    }
-  };
+  world.navClear = (path) => tilemapSim.navClear(world, path);
 
-  world.navClear = (path) => {
-    const nav = world.navs.get(path);
-    if (nav === undefined) return;
-    for (const polygon of nav.polygons) polygon.blocked = false;
-  };
 
-  function capturedFields(component) {
-    const copy = componentCopy(component);
-    delete copy.type;
-    delete copy.index;
-    return copy;
-  }
+  world.capture = () => snapshotSim.capture(world);
 
-  world.capture = () => {
-    const nodes = [];
-    for (const id of world.order) {
-      const node = world.nodes.get(id);
-      if (node.removing) continue;
-      nodes.push({
-        id: node.id,
-        scene: node.scene || "",
-        x: node.pose.x,
-        y: node.pose.y,
-        z: node.pose.z,
-        rotation: node.pose.rotation,
-        rotationX: node.pose.rotationX,
-        rotationY: node.pose.rotationY,
-        rotationZ: node.pose.rotationZ,
-        components: node.components.map((component, index) => ({
-          index,
-          fields: capturedFields(component),
-        })),
-      });
-    }
-    return JSON.stringify({ nodes });
-  };
+  world.apply = (json) => snapshotSim.apply(world, json);
 
-  world.apply = (json) => {
-    let document = json;
-    if (typeof json === "string") document = JSON.parse(json);
-    requireObject(document, "capture must be an object.");
-    if (!Array.isArray(document.nodes)) throw new Error("capture must be an object.");
-    const planned = [];
-    for (const item of document.nodes) {
-      const node = world.nodes.get(item.id);
-      if (node === undefined || node.removing) continue;
-      const pose = {
-        x: finite(item.x, "x"),
-        y: finite(item.y, "y"),
-        z: finite(item.z, "z"),
-        rotation: finite(item.rotation, "rotation"),
-        rotationX: finite(item.rotationX, "rotationX"),
-        rotationY: finite(item.rotationY, "rotationY"),
-        rotationZ: finite(item.rotationZ, "rotationZ"),
-      };
-      const components = [];
-      for (const entry of item.components || []) {
-        const component = node.components[entry.index];
-        if (component === undefined) continue;
-        const fields = entry.fields || {};
-        if (component.type === "script" && fields.fields !== undefined) readFields(fields.fields);
-        components.push({
-          index: entry.index,
-          fields: normalizeComponent({ ...fields, type: component.type }),
-        });
-      }
-      planned.push({ node, pose, components });
-    }
-    for (const change of planned) {
-      for (const name of Object.keys(change.pose)) change.node.pose[name] = change.pose[name];
-      for (const entry of change.components) {
-        const component = change.node.components[entry.index];
-        for (const key of Object.keys(component)) {
-          if (key !== "type") delete component[key];
-        }
-        Object.assign(component, entry.fields);
-      }
-    }
-  };
-
-  world.stats = () => {
-    const visuals = world.visuals();
-    const meshes = visuals.filter((item) => item.kind === "mesh");
-    const sprites = visuals.filter((item) => item.kind === "sprite");
-    const spriteCalls = spriteBatches(sprites);
-    return {
-      frameMs: world.lastFrameMs || 0,
-      scriptMs: world.lastScriptMs || 0,
-      fixedSteps: world.lastFixedSteps || 0,
-      nodes: world.order.filter((id) => !world.nodes.get(id).removing).length,
-      drawCalls: groupMeshCalls(meshes).length + spriteCalls.length,
-      batches: spriteCalls.length,
-    };
-  };
+  world.stats = () => snapshotSim.stats(world);
 
   world.log = (message) => {
     world.logs.push(logLine(message));
@@ -4208,87 +3754,17 @@ export function createWorld(viewId) {
     world.templates.set(path, document);
   };
 
-  function spawnPooled(template) {
-    function copyPlacement(source, root) {
-      return {
-        id: world.uniqueId(),
-        enabled: root ? false : source.enabled !== false,
-        tag: source.tag,
-        layer: source.layer,
-        pose: source.pose || {},
-        components: (source.components || []).map((item) => ({ ...item })),
-        children: (source.children || []).map((child) => copyPlacement(child, false)),
-      };
-    }
-    const placement = copyPlacement(template, true);
-    world.place(placement);
-    return placement.id;
-  }
+  world.pool = (path, count) => snapshotSim.pool(world, path, count);
 
-  world.pool = (path, count) => {
-    if (!Number.isInteger(count) || count < 1 || count > 200) {
-      throw new Error("count must be from 1 through 200.");
-    }
-    const template = world.templates.get(path);
-    if (template === undefined) throw new Error(`Embedded resource '${path}' was not found.`);
-    world.poolSerial += 1;
-    const id = `pool-${world.poolSerial}`;
-    const members = [];
-    for (let index = 0; index < count; index += 1) members.push(spawnPooled(template));
-    world.pools.set(id, { path, count, members, limit: count * 2 });
-    return id;
-  };
+  world.acquire = (poolId, x, y, z) => snapshotSim.acquire(world, poolId, x, y, z);
 
-  world.acquire = (poolId, x, y, z) => {
-    const pool = world.pools.get(poolId);
-    if (pool === undefined) throw new Error(`Pool '${poolId}' is exhausted.`);
-    const pose = { x: finite(x, "x"), y: finite(y, "y"), z: finite(z, "z") };
-    let id = pool.members.find((member) => {
-      const node = world.nodes.get(member);
-      return node !== undefined && node.enabled === false && !node.removing;
-    });
-    if (id === undefined) {
-      if (pool.members.length >= pool.limit) throw new Error(`Pool '${poolId}' is exhausted.`);
-      const template = world.templates.get(pool.path);
-      id = spawnPooled(template);
-      pool.members.push(id);
-    }
-    world.set(id, { x: pose.x, y: pose.y, z: pose.z, enabled: true });
-    if (world.replication.replicated.has(pool.path)) {
-      world.replication.spawn(id, pool.path, pose, "host");
-    }
-    return id;
-  };
-
-  world.release = (nodeId) => {
-    if (!world.nodes.has(nodeId)) return;
-    world.set(nodeId, { enabled: false });
-    if (world.replication.nodes.has(nodeId)) world.replication.remove(nodeId);
-  };
+  world.release = (nodeId) => snapshotSim.release(world, nodeId);
 
   world.finishFrame = () => {
-    for (const id of world.order) {
-      const node = world.nodes.get(id);
-      if (node.removing || !active(node)) continue;
-      const pose = worldPose(node);
-      const trail = node.components.find((item) => item.type === "trail" && item.enabled !== false);
-      if (trail !== undefined) {
-        trail.samples = pushTrail(trail.samples, pose, trail.length, trail.time, world.frameDt);
-      }
-      const follow = node.components.find((item) => item.type === "follow" && item.enabled !== false);
-      if (follow === undefined) continue;
-      const target = world.nodes.get(follow.target);
-      if (target === undefined || target.removing) continue;
-      const goal = worldPose(target);
-      const step = followAxes(pose, goal, follow, follow.followVelocity || { x: 0, y: 0, z: 0 }, world.frameDt);
-      if (node.parentId === "") {
-        node.pose.x = step.x;
-        node.pose.y = step.y;
-        node.pose.z = step.z;
-      }
-      follow.followVelocity = step.velocity;
-    }
+    fxSim.stepTrails(world);
+    motionSim.followFrame(world);
   };
+
 
   world.meshCalls = () => groupMeshCalls(world.visuals().filter((item) => item.kind === "mesh"));
 

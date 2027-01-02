@@ -1,0 +1,301 @@
+{
+  "files": {
+    "assets/hero.json": {
+      "skin": {
+        "bones": [
+          {
+            "name": "root",
+            "inverseBind": [
+              1,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              1
+            ]
+          },
+          {
+            "name": "child",
+            "inverseBind": [
+              1,
+              0,
+              0,
+              -1,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        ],
+        "joints": [
+          [
+            1,
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            0,
+            0
+          ]
+        ],
+        "weights": [
+          [
+            1,
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            0,
+            0
+          ]
+        ]
+      }
+    },
+    "assets/missing.json": {
+      "skin": {
+        "bones": [
+          {
+            "name": "root",
+            "inverseBind": [
+              1,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              1
+            ]
+          },
+          {
+            "name": "child",
+            "inverseBind": [
+              1,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              1
+            ]
+          }
+        ],
+        "joints": [
+          [
+            1,
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            0,
+            0
+          ]
+        ],
+        "weights": [
+          [
+            1,
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            0,
+            0
+          ]
+        ]
+      }
+    },
+    "test.scene": {
+      "objects": [
+        {
+          "id": "root",
+          "components": []
+        },
+        {
+          "id": "child",
+          "x": 1,
+          "y": 2,
+          "components": []
+        },
+        {
+          "id": "hero",
+          "components": [
+            {
+              "type": "skin",
+              "mesh": "assets/hero.mesh",
+              "bones": [
+                "root",
+                "child"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "missing",
+          "components": [
+            {
+              "type": "skin",
+              "mesh": "assets/hero.mesh",
+              "bones": [
+                "root"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "binaryFiles": {
+    "assets/hero.mesh": "TU1TSAEAAAADAAAAAwAAAAEAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAIA/AAABAAIA"
+  },
+  "scene": "test.scene",
+  "steps": [
+    {
+      "op": "meshDraw",
+      "id": "hero"
+    },
+    {
+      "op": "meshDraw",
+      "id": "missing"
+    },
+    {
+      "op": "meshCalls"
+    },
+    {
+      "op": "sample",
+      "id": "hero",
+      "time": 0.5,
+      "clip": {
+        "length": 1,
+        "tracks": [
+          {
+            "path": "bone:child.x",
+            "keys": [
+              {
+                "time": 0,
+                "value": 1
+              },
+              {
+                "time": 1,
+                "value": 3
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "op": "meshDraw",
+      "id": "hero"
+    }
+  ],
+  "expect": {
+    "calls": [
+      "meshDraw:{\"mesh\":\"assets/hero.mesh\",\"shape\":\"box\",\"vertices\":[1,2,0,0,0,1,0,3,0,0,0,1,0,2,1,0,0,1],\"uvs\":[0,0,1,0,0,1],\"materialPath\":\"\",\"material\":null}",
+      "meshDraw:{\"mesh\":\"assets/hero.mesh\",\"shape\":\"box\",\"vertices\":[0,0,0,0,0,1,0,0,0,0,0,1,0,0,0,0,0,1],\"uvs\":[0,0,1,0,0,1],\"materialPath\":\"\",\"material\":null}",
+      "meshCalls:[{\"key\":\"\",\"mesh\":\"assets/hero.mesh\",\"material\":\"\",\"blend\":\"opaque\",\"instances\":[{\"x\":0,\"y\":0,\"z\":0,\"rotationX\":0,\"rotationY\":0,\"rotationZ\":0,\"width\":1,\"height\":1,\"depth\":1,\"color\":\"#ffffff\"}]},{\"key\":\"\",\"mesh\":\"assets/hero.mesh\",\"material\":\"\",\"blend\":\"opaque\",\"instances\":[{\"x\":0,\"y\":0,\"z\":0,\"rotationX\":0,\"rotationY\":0,\"rotationZ\":0,\"width\":1,\"height\":1,\"depth\":1,\"color\":\"#ffffff\"}]}]",
+      "meshDraw:{\"mesh\":\"assets/hero.mesh\",\"shape\":\"box\",\"vertices\":[2,2,0,0,0,1,1,3,0,0,0,1,1,2,1,0,0,1],\"uvs\":[0,0,1,0,0,1],\"materialPath\":\"\",\"material\":null}"
+    ],
+    "nodes": [
+      {
+        "id": "root",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "child",
+        "x": 2,
+        "y": 2,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "hero",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "missing",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      }
+    ]
+  }
+}

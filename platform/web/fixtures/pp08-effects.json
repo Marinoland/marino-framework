@@ -1,0 +1,266 @@
+{
+  "files": {
+    "test.scene": {
+      "objects": [
+        {
+          "id": "trail",
+          "components": [
+            {
+              "type": "trail",
+              "length": 3,
+              "width": 1,
+              "time": 1
+            }
+          ]
+        },
+        {
+          "id": "line",
+          "x": 10,
+          "y": 20,
+          "rotationZ": 90,
+          "scaleX": 2,
+          "scaleY": 3,
+          "components": [
+            {
+              "type": "line",
+              "width": 2,
+              "points": [
+                {
+                  "x": 1,
+                  "y": 2
+                },
+                {
+                  "x": 2,
+                  "y": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sparks",
+          "x": 4,
+          "y": 7,
+          "components": [
+            {
+              "type": "particles",
+              "speed": 0,
+              "rate": 0,
+              "life": 1,
+              "size": 8,
+              "sizeEnd": 2,
+              "color": "#ff0000",
+              "colorEnd": "#0000ff"
+            }
+          ]
+        },
+        {
+          "id": "target",
+          "components": [
+            {
+              "type": "sprite"
+            }
+          ]
+        },
+        {
+          "id": "cam",
+          "components": [
+            {
+              "type": "camera"
+            },
+            {
+              "type": "follow",
+              "target": "target",
+              "smooth": 0.15
+            }
+          ]
+        },
+        {
+          "id": "hill",
+          "components": [
+            {
+              "type": "parallax",
+              "factorX": 0.5,
+              "factorY": 0.5,
+              "factorZ": 0.5
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "test.scene",
+  "steps": [
+    {
+      "op": "emit",
+      "id": "sparks",
+      "count": 1
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "set",
+      "id": "target",
+      "fields": {
+        "x": 10
+      }
+    },
+    {
+      "op": "frame",
+      "dt": 0.05
+    },
+    {
+      "op": "frame",
+      "dt": 0.05
+    },
+    {
+      "op": "frame",
+      "dt": 0.05
+    }
+  ],
+  "expect": {
+    "calls": [],
+    "nodes": [
+      {
+        "id": "trail",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "line",
+        "x": 10,
+        "y": 20,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "sparks",
+        "x": 4,
+        "y": 7,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "target",
+        "x": 10,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "cam",
+        "x": 5.951772550096405,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "hill",
+        "x": 1.9306772618508705,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      }
+    ]
+  }
+}

@@ -1,0 +1,173 @@
+{
+  "files": {
+    "test.scene": {
+      "objects": [
+        {
+          "id": "ball",
+          "y": 4,
+          "components": [
+            {
+              "type": "body3d",
+              "motion": "dynamic",
+              "mass": 1,
+              "gravityScale": 0
+            },
+            {
+              "type": "sphere3d",
+              "radius": 0.5
+            },
+            {
+              "type": "material3d",
+              "bounce": 0,
+              "friction": 0.2
+            }
+          ]
+        },
+        {
+          "id": "floor",
+          "y": -0.5,
+          "components": [
+            {
+              "type": "body3d",
+              "motion": "static"
+            },
+            {
+              "type": "box3d",
+              "width": 10,
+              "height": 1,
+              "depth": 10
+            }
+          ]
+        },
+        {
+          "id": "wall",
+          "x": 2,
+          "y": 1,
+          "components": [
+            {
+              "type": "body3d",
+              "motion": "static"
+            },
+            {
+              "type": "box3d",
+              "width": 1,
+              "height": 2,
+              "depth": 4
+            }
+          ]
+        },
+        {
+          "id": "tri",
+          "components": [
+            {
+              "type": "body3d",
+              "motion": "static"
+            },
+            {
+              "type": "mesh3d",
+              "mesh": "tri.mesh"
+            }
+          ]
+        },
+        {
+          "id": "roof",
+          "components": [
+            {
+              "type": "body3d",
+              "motion": "static"
+            },
+            {
+              "type": "terrain",
+              "mesh": "roof.mesh"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "binaryFiles": {
+    "tri.mesh": "TU1TSAEAAAADAAAAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAABAAIA",
+    "roof.mesh": "TU1TSAEAAAADAAAAAwAAAAAAAAAAAAAAAABAQAAAQEAAAAAAAAAAAAAAAAAAAIBAAABAQAAAAAAAAAAAAAAAAAAAQEAAAEBAAACAPwAAAAAAAAAAAAABAAIA"
+  },
+  "scene": "test.scene",
+  "steps": [
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "raycast3d",
+      "origin": {
+        "x": 0,
+        "y": 4,
+        "z": 0
+      },
+      "direction": {
+        "x": 0,
+        "y": -1,
+        "z": 0
+      }
+    },
+    {
+      "op": "raycast3d",
+      "origin": {
+        "x": 3.8,
+        "y": 5,
+        "z": 0.1
+      },
+      "direction": {
+        "x": 0,
+        "y": -1,
+        "z": 0
+      }
+    },
+    {
+      "op": "bodyState3d",
+      "id": "ball"
+    }
+  ],
+  "expect": {
+    "calls": [
+      "raycast3d:{\"id\":\"ball\",\"x\":0,\"y\":3.5,\"z\":0,\"nx\":0,\"ny\":-1,\"nz\":0,\"distance\":0.5}",
+      "raycast3d:{\"id\":\"roof\",\"x\":3.8,\"y\":3,\"z\":0.1,\"nx\":0,\"ny\":-1,\"nz\":0,\"distance\":2}",
+      "bodyState3d:ball:{\"x\":0,\"y\":4,\"z\":0,\"vx\":0,\"vy\":0,\"vz\":0}"
+    ],
+    "nodes": [
+      {
+        "id": "ball",
+        "x": 0,
+        "y": 4,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "floor",
+        "x": 0,
+        "y": -0.5,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "wall",
+        "x": 2,
+        "y": 1,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "tri",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "roof",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      }
+    ]
+  }
+}

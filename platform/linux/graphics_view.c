@@ -5,6 +5,7 @@
 #include "graphics_world.h"
 #include "embedded_resources.h"
 #include "input_snapshot.h"
+#include "marino_capabilities.h"
 
 #include <stdlib.h>
 
@@ -12,6 +13,17 @@
 #include <json-glib/json-glib.h>
 #include <math.h>
 #include <string.h>
+
+static GraphicsWorld *new_live_world(const char *id)
+{
+    GraphicsWorld *world = graphics_world_new(id);
+#if MARINO_CAP_SOUND
+    graphics_world_use_shared_mixer(world);
+#endif
+    return world;
+}
+
+static void color_from_text(const char *text, float color[4]);
 
 static gboolean shape_known(const char *shape)
 {
@@ -37,8 +49,24 @@ typedef struct {
     int layer;
     float color[4];
     char *image;
+    char *space;
+    gboolean tile;
     float u0, v0, u1, v1;
+    const GraphicsMesh3d *mesh3d;
+    const GraphicsMaterial *material;
+    char *mesh_path;
+    char *albedo_image;
+    gboolean skinned;
+    float *skin_vertices;
+    int skin_vertex_count;
 } GraphicsNode;
+
+typedef struct {
+    GLuint vao;
+    GLuint buffer;
+    GLuint uv_buffer;
+    int count;
+} MeshGeometry;
 
 typedef struct {
     int width;
@@ -59,6 +87,8 @@ struct _GraphicsView {
     double camera_x, camera_y, camera_z;
     double target_x, target_y, target_z;
     double fov;
+    int projection;
+    double camera_size;
     float clear_color[4];
     gboolean failed;
     gboolean reported;
@@ -77,6 +107,8 @@ struct _GraphicsView {
     GLuint quad_vao;
     GLuint box_buffer;
     GLuint box_vao;
+    GLuint mesh_instance_buffer;
+    GHashTable *mesh_geometries;
     GLint sprite_resolution;
     GLint sprite_rect;
     GLint sprite_anchor;
@@ -91,7 +123,126 @@ struct _GraphicsView {
     GLint mesh_mvp;
     GLint mesh_model;
     GLint mesh_color;
+    GLint mesh_vp;
+    GLint mesh_material;
+    GLint mesh_cutoff;
+    GLint mesh_unlit;
+    GLint mesh_has_albedo;
+    GLint mesh_albedo;
+    GLuint ribbon_program;
+    GLuint ribbon_buffer;
+    GLuint ribbon_vao;
+    GLint ribbon_vp;
+    GLint ribbon_color;
+    gboolean es;
+    int quality_msaa;
+    gboolean quality_grade;
+    float grade_contrast_value;
+    float grade_brightness_value;
+    float grade_saturate_value;
+    GLint max_samples;
+    gboolean msaa_message_logged;
+    GLuint grade_program;
+    GLint grade_scene;
+    GLint grade_contrast;
+    GLint grade_brightness;
+    GLint grade_saturate;
+    int target_width;
+    int target_height;
+    int target_requested;
+    int target_samples;
+    gboolean target_grade;
+    GLuint target_fbo;
+    GLuint target_color;
+    GLuint target_depth;
+    GLuint resolve_fbo;
+    GLuint resolve_texture;
+    GraphicsWorld *world;
+    GraphicsWorldInvoke script_invoke;
+    gpointer script_data;
+    gint64 last_step_usec;
+    gboolean have_step;
 };
+
+static const char *RIBBON_VS_GL =
+    "#version 330 core\n"
+    "layout(location = 0) in vec3 a_position;\n"
+    "uniform mat4 u_vp;\n"
+    "void main() { gl_Position = u_vp * vec4(a_position, 1.0); }\n";
+
+static const char *RIBBON_FS_GL =
+    "#version 330 core\n"
+    "uniform vec4 u_color;\n"
+    "out vec4 fragColor;\n"
+    "void main() { fragColor = u_color; }\n";
+
+static const char *RIBBON_VS_ES =
+    "#version 300 es\n"
+    "layout(location = 0) in vec3 a_position;\n"
+    "uniform mat4 u_vp;\n"
+    "void main() { gl_Position = u_vp * vec4(a_position, 1.0); }\n";
+
+static const char *RIBBON_FS_ES =
+    "#version 300 es\n"
+    "precision mediump float;\n"
+    "uniform vec4 u_color;\n"
+    "out vec4 fragColor;\n"
+    "void main() { fragColor = u_color; }\n";
+
+static const char *GRADE_VS_GL =
+    "#version 330 core\n"
+    "layout(location = 0) in vec2 a_corner;\n"
+    "out vec2 v_uv;\n"
+    "void main() { v_uv = a_corner; gl_Position = vec4(a_corner * 2.0 - 1.0, 0.0, 1.0); }\n";
+
+static const char *GRADE_FS_GL =
+    "#version 330 core\n"
+    "uniform sampler2D u_scene;\n"
+    "uniform float u_contrast;\n"
+    "uniform float u_brightness;\n"
+    "uniform float u_saturate;\n"
+    "in vec2 v_uv;\n"
+    "out vec4 fragColor;\n"
+    "void main() {\n"
+    "  vec4 color = texture(u_scene, v_uv);\n"
+    "  vec3 graded = (color.rgb - 0.5) * u_contrast + 0.5 + u_brightness;\n"
+    "  graded = 0.5 + (graded - 0.5) * u_saturate;\n"
+    "  fragColor = vec4(clamp(graded, 0.0, 1.0), color.a);\n"
+    "}\n";
+
+static const char *GRADE_VS_ES =
+    "#version 300 es\n"
+    "layout(location = 0) in vec2 a_corner;\n"
+    "out vec2 v_uv;\n"
+    "void main() { v_uv = a_corner; gl_Position = vec4(a_corner * 2.0 - 1.0, 0.0, 1.0); }\n";
+
+static const char *GRADE_FS_ES =
+    "#version 300 es\n"
+    "precision mediump float;\n"
+    "uniform sampler2D u_scene;\n"
+    "uniform float u_contrast;\n"
+    "uniform float u_brightness;\n"
+    "uniform float u_saturate;\n"
+    "in vec2 v_uv;\n"
+    "out vec4 fragColor;\n"
+    "void main() {\n"
+    "  vec4 color = texture(u_scene, v_uv);\n"
+    "  vec3 graded = (color.rgb - 0.5) * u_contrast + 0.5 + u_brightness;\n"
+    "  graded = 0.5 + (graded - 0.5) * u_saturate;\n"
+    "  fragColor = vec4(clamp(graded, 0.0, 1.0), color.a);\n"
+    "}\n";
+
+static void ribbon_color(const char *text, float out[4])
+{
+    unsigned long value = 0xffffff;
+    const char *raw = text != NULL ? text : "#ffffff";
+    if (raw[0] == '#') raw++;
+    if (strlen(raw) >= 6) value = strtoul(raw, NULL, 16);
+    out[0] = (float) ((value >> 16) & 255) / 255.0f;
+    out[1] = (float) ((value >> 8) & 255) / 255.0f;
+    out[2] = (float) (value & 255) / 255.0f;
+    out[3] = 1.0f;
+}
 
 static GHashTable *views = NULL;
 
@@ -139,27 +290,43 @@ static const char *MESH_VS_GL =
     "#version 330 core\n"
     "layout(location = 0) in vec3 a_position;\n"
     "layout(location = 1) in vec3 a_normal;\n"
-    "uniform mat4 u_mvp;\n"
-    "uniform mat4 u_model;\n"
+    "layout(location = 2) in vec2 a_uv;\n"
+    "layout(location = 3) in vec4 i_m0;\n"
+    "layout(location = 4) in vec4 i_m1;\n"
+    "layout(location = 5) in vec4 i_m2;\n"
+    "layout(location = 6) in vec4 i_m3;\n"
+    "layout(location = 7) in vec4 i_color;\n"
+    "uniform mat4 u_vp;\n"
     "out vec3 v_normal;\n"
+    "out vec2 v_uv;\n"
+    "out vec4 v_color;\n"
     "void main() {\n"
-    "  gl_Position = u_mvp * vec4(a_position, 1.0);\n"
-    "  v_normal = mat3(u_model) * a_normal;\n"
+    "  mat4 model = mat4(i_m0, i_m1, i_m2, i_m3);\n"
+    "  gl_Position = u_vp * model * vec4(a_position, 1.0);\n"
+    "  v_normal = mat3(model) * a_normal;\n"
+    "  v_uv = a_uv;\n"
+    "  v_color = i_color;\n"
     "}\n";
 
 static const char *MESH_FS_GL =
     "#version 330 core\n"
-    "uniform vec4 u_color;\n"
+    "uniform sampler2D u_albedo;\n"
+    "uniform vec4 u_material;\n"
+    "uniform float u_cutoff;\n"
+    "uniform float u_unlit;\n"
+    "uniform float u_hasAlbedo;\n"
     "in vec3 v_normal;\n"
+    "in vec2 v_uv;\n"
+    "in vec4 v_color;\n"
     "out vec4 fragColor;\n"
-    "float marinoPointAttenuation(float distance, float range) {\n"
-    "  return 1.0 / (1.0 + (distance * distance) / (range * range));\n"
-    "}\n"
     "void main() {\n"
+    "  vec4 tex = u_hasAlbedo > 0.5 ? texture(u_albedo, v_uv) : vec4(1.0);\n"
+    "  vec4 surface = v_color * u_material * tex;\n"
+    "  if (u_cutoff > 0.0 && surface.a < u_cutoff) discard;\n"
     "  vec3 normal = normalize(v_normal);\n"
     "  vec3 light = normalize(vec3(0.4, 0.8, 0.5));\n"
-    "  float shade = 0.25 + 0.75 * max(dot(normal, light), 0.0);\n"
-    "  fragColor = vec4(u_color.rgb * shade, u_color.a);\n"
+    "  float shade = u_unlit > 0.5 ? 1.0 : 0.25 + 0.75 * max(dot(normal, light), 0.0);\n"
+    "  fragColor = vec4(surface.rgb * shade, surface.a);\n"
     "}\n";
 
 static const char *SPRITE_VS_ES =
@@ -207,28 +374,44 @@ static const char *MESH_VS_ES =
     "#version 300 es\n"
     "layout(location = 0) in vec3 a_position;\n"
     "layout(location = 1) in vec3 a_normal;\n"
-    "uniform mat4 u_mvp;\n"
-    "uniform mat4 u_model;\n"
+    "layout(location = 2) in vec2 a_uv;\n"
+    "layout(location = 3) in vec4 i_m0;\n"
+    "layout(location = 4) in vec4 i_m1;\n"
+    "layout(location = 5) in vec4 i_m2;\n"
+    "layout(location = 6) in vec4 i_m3;\n"
+    "layout(location = 7) in vec4 i_color;\n"
+    "uniform mat4 u_vp;\n"
     "out vec3 v_normal;\n"
+    "out vec2 v_uv;\n"
+    "out vec4 v_color;\n"
     "void main() {\n"
-    "  gl_Position = u_mvp * vec4(a_position, 1.0);\n"
-    "  v_normal = mat3(u_model) * a_normal;\n"
+    "  mat4 model = mat4(i_m0, i_m1, i_m2, i_m3);\n"
+    "  gl_Position = u_vp * model * vec4(a_position, 1.0);\n"
+    "  v_normal = mat3(model) * a_normal;\n"
+    "  v_uv = a_uv;\n"
+    "  v_color = i_color;\n"
     "}\n";
 
 static const char *MESH_FS_ES =
     "#version 300 es\n"
     "precision mediump float;\n"
-    "uniform vec4 u_color;\n"
+    "uniform sampler2D u_albedo;\n"
+    "uniform vec4 u_material;\n"
+    "uniform float u_cutoff;\n"
+    "uniform float u_unlit;\n"
+    "uniform float u_hasAlbedo;\n"
     "in vec3 v_normal;\n"
+    "in vec2 v_uv;\n"
+    "in vec4 v_color;\n"
     "out vec4 fragColor;\n"
-    "float marinoPointAttenuation(float distance, float range) {\n"
-    "  return 1.0 / (1.0 + (distance * distance) / (range * range));\n"
-    "}\n"
     "void main() {\n"
+    "  vec4 tex = u_hasAlbedo > 0.5 ? texture(u_albedo, v_uv) : vec4(1.0);\n"
+    "  vec4 surface = v_color * u_material * tex;\n"
+    "  if (u_cutoff > 0.0 && surface.a < u_cutoff) discard;\n"
     "  vec3 normal = normalize(v_normal);\n"
     "  vec3 light = normalize(vec3(0.4, 0.8, 0.5));\n"
-    "  float shade = 0.25 + 0.75 * max(dot(normal, light), 0.0);\n"
-    "  fragColor = vec4(u_color.rgb * shade, u_color.a);\n"
+    "  float shade = u_unlit > 0.5 ? 1.0 : 0.25 + 0.75 * max(dot(normal, light), 0.0);\n"
+    "  fragColor = vec4(surface.rgb * shade, surface.a);\n"
     "}\n";
 
 static void identity(float m[16])
@@ -355,6 +538,18 @@ static void perspective(float m[16], double fov, double aspect, double near, dou
     m[10] = (float) ((far + near) / (near - far));
     m[11] = -1.0f;
     m[14] = (float) ((2.0 * far * near) / (near - far));
+}
+
+static void orthographic(float m[16], double size, double aspect, double near, double far)
+{
+    double half_height = size > 0.0 ? size : 5.0;
+    double half_width = half_height * aspect;
+    memset(m, 0, sizeof(float) * 16);
+    m[0] = (float) (1.0 / half_width);
+    m[5] = (float) (1.0 / half_height);
+    m[10] = (float) (-2.0 / (far - near));
+    m[14] = (float) (-(far + near) / (far - near));
+    m[15] = 1.0f;
 }
 
 static const char *camera_error(double ex, double ey, double ez,
@@ -738,7 +933,86 @@ static void free_node(gpointer data)
     g_free(node->id);
     g_free(node->tag);
     g_free(node->image);
+    g_free(node->space);
+    g_free(node->mesh_path);
+    g_free(node->albedo_image);
+    g_free(node->skin_vertices);
     g_free(node);
+}
+
+static void free_mesh_geometry(gpointer data)
+{
+    MeshGeometry *geometry = data;
+    if (geometry == NULL) return;
+    if (geometry->buffer != 0) glDeleteBuffers(1, &geometry->buffer);
+    if (geometry->uv_buffer != 0) glDeleteBuffers(1, &geometry->uv_buffer);
+    if (geometry->vao != 0) glDeleteVertexArrays(1, &geometry->vao);
+    g_free(geometry);
+}
+
+static MeshGeometry *mesh_geometry_for(GraphicsView *view, const GraphicsNode *node)
+{
+    MeshGeometry *geometry;
+    const GraphicsMesh3d *mesh = node->mesh3d;
+    float *vertices;
+    float *uvs;
+    int vertex_count;
+    if (mesh == NULL || node->mesh_path == NULL || node->mesh_path[0] == '\0' ||
+        mesh->render_vertices == NULL || mesh->render_vertex_count == 0) return NULL;
+    {
+        char *lookup_key = node->skinned ? g_strdup_printf("@skin:%s", node->id) : g_strdup(node->mesh_path);
+        geometry = g_hash_table_lookup(view->mesh_geometries, lookup_key);
+        if (geometry != NULL) {
+            if (node->skinned && node->skin_vertices != NULL) {
+                glBindBuffer(GL_ARRAY_BUFFER, geometry->buffer);
+                glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr) (sizeof(float) * (gsize) node->skin_vertex_count * 6u),
+                             node->skin_vertices, GL_DYNAMIC_DRAW);
+            }
+            g_free(lookup_key);
+            return geometry;
+        }
+        geometry = g_new0(MeshGeometry, 1);
+        geometry->count = (int) mesh->render_vertex_count;
+        glGenVertexArrays(1, &geometry->vao);
+        glBindVertexArray(geometry->vao);
+        glGenBuffers(1, &geometry->buffer);
+        glBindBuffer(GL_ARRAY_BUFFER, geometry->buffer);
+        vertex_count = geometry->count * 6;
+        vertices = g_new(float, vertex_count);
+        if (node->skinned && node->skin_vertices != NULL) {
+            memcpy(vertices, node->skin_vertices, sizeof(float) * (gsize) vertex_count);
+            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr) (sizeof(float) * (gsize) vertex_count), vertices, GL_DYNAMIC_DRAW);
+        } else {
+            memcpy(vertices, mesh->render_vertices, sizeof(float) * (gsize) vertex_count);
+            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr) (sizeof(float) * (gsize) vertex_count), vertices, GL_STATIC_DRAW);
+        }
+        g_free(vertices);
+        {
+            /* Keep the original key path for the cache insert below. */
+        }
+        if (node->skinned) {
+            g_hash_table_insert(view->mesh_geometries, lookup_key, geometry);
+            lookup_key = NULL;
+        } else {
+            g_free(lookup_key);
+        }
+    }
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 24, NULL);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 24, (const void *) (intptr_t) 12);
+    glGenBuffers(1, &geometry->uv_buffer);
+    glBindBuffer(GL_ARRAY_BUFFER, geometry->uv_buffer);
+    uvs = g_new(float, geometry->count * 2);
+    if (mesh->render_uvs != NULL) memcpy(uvs, mesh->render_uvs, sizeof(float) * (gsize) geometry->count * 2u);
+    else memset(uvs, 0, sizeof(float) * (gsize) geometry->count * 2u);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr) (sizeof(float) * (gsize) geometry->count * 2u), uvs, GL_STATIC_DRAW);
+    g_free(uvs);
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 8, NULL);
+    glBindVertexArray(0);
+    if (!node->skinned) g_hash_table_insert(view->mesh_geometries, g_strdup(node->mesh_path), geometry);
+    return geometry;
 }
 
 static void invalidate(GraphicsView *view)
@@ -809,6 +1083,7 @@ const char *graphics_view_sprite(GraphicsView *view, const GraphicsDesc *desc)
     node->enabled = (desc->fields & GRAPHICS_ENABLED) ? desc->enabled : TRUE;
     node->tag = g_strdup((desc->fields & GRAPHICS_TAG) && desc->tag != NULL ? desc->tag : "");
     node->layer = (desc->fields & GRAPHICS_LAYER) ? desc->layer : 0;
+    node->space = g_strdup("screen");
     node->u1 = 1.0f;
     node->v1 = 1.0f;
     memcpy(node->color, desc->color, sizeof node->color);
@@ -816,6 +1091,7 @@ const char *graphics_view_sprite(GraphicsView *view, const GraphicsDesc *desc)
     if (error != NULL) {
         g_free(node->id);
         g_free(node->tag);
+        g_free(node->space);
         g_free(node);
         return error;
     }
@@ -854,6 +1130,7 @@ const char *graphics_view_mesh(GraphicsView *view, const GraphicsDesc *desc)
     node->enabled = (desc->fields & GRAPHICS_ENABLED) ? desc->enabled : TRUE;
     node->tag = g_strdup((desc->fields & GRAPHICS_TAG) && desc->tag != NULL ? desc->tag : "");
     node->layer = (desc->fields & GRAPHICS_LAYER) ? desc->layer : 0;
+    node->space = g_strdup("world");
     node->u1 = 1.0f;
     node->v1 = 1.0f;
     memcpy(node->color, desc->color, sizeof node->color);
@@ -974,8 +1251,8 @@ const char *graphics_view_remove(GraphicsView *view, const char *id)
     if (node == NULL) {
         return "No graphics object with that id.";
     }
-    g_ptr_array_remove(view->order, node);
     g_hash_table_remove(view->nodes, id);
+    g_ptr_array_remove(view->order, node);
     invalidate(view);
     return NULL;
 }
@@ -1136,14 +1413,29 @@ static gboolean prepare_gl(GraphicsView *view)
     if (view->ready) return TRUE;
     version = (const char *) glGetString(GL_VERSION);
     es = version != NULL && g_str_has_prefix(version, "OpenGL ES");
+    view->es = es;
     view->sprite_program = link_program(
         es ? SPRITE_VS_ES : SPRITE_VS_GL, es ? SPRITE_FS_ES : SPRITE_FS_GL);
     view->mesh_program = link_program(
         es ? MESH_VS_ES : MESH_VS_GL, es ? MESH_FS_ES : MESH_FS_GL);
-    if (view->sprite_program == 0 || view->mesh_program == 0) {
+    view->ribbon_program = link_program(
+        es ? RIBBON_VS_ES : RIBBON_VS_GL, es ? RIBBON_FS_ES : RIBBON_FS_GL);
+    view->grade_program = link_program(
+        es ? GRADE_VS_ES : GRADE_VS_GL, es ? GRADE_FS_ES : GRADE_FS_GL);
+    if (view->sprite_program == 0 || view->mesh_program == 0 || view->ribbon_program == 0 ||
+        view->grade_program == 0) {
         mark_failed(view, "Graphics is unavailable.");
         return FALSE;
     }
+    graphics_world_player_quality(&view->quality_msaa, &view->quality_grade,
+                                  &view->grade_contrast_value, &view->grade_brightness_value,
+                                  &view->grade_saturate_value);
+    glGetIntegerv(GL_MAX_SAMPLES, &view->max_samples);
+    if (view->max_samples < 1) view->max_samples = 1;
+    view->grade_scene = glGetUniformLocation(view->grade_program, "u_scene");
+    view->grade_contrast = glGetUniformLocation(view->grade_program, "u_contrast");
+    view->grade_brightness = glGetUniformLocation(view->grade_program, "u_brightness");
+    view->grade_saturate = glGetUniformLocation(view->grade_program, "u_saturate");
     view->sprite_resolution = glGetUniformLocation(view->sprite_program, "u_resolution");
     view->sprite_rect = glGetUniformLocation(view->sprite_program, "u_rect");
     view->sprite_anchor = glGetUniformLocation(view->sprite_program, "u_anchor");
@@ -1160,22 +1452,87 @@ static gboolean prepare_gl(GraphicsView *view)
     view->mesh_mvp = glGetUniformLocation(view->mesh_program, "u_mvp");
     view->mesh_model = glGetUniformLocation(view->mesh_program, "u_model");
     view->mesh_color = glGetUniformLocation(view->mesh_program, "u_color");
+    view->mesh_vp = glGetUniformLocation(view->mesh_program, "u_vp");
+    view->mesh_material = glGetUniformLocation(view->mesh_program, "u_material");
+    view->mesh_cutoff = glGetUniformLocation(view->mesh_program, "u_cutoff");
+    view->mesh_unlit = glGetUniformLocation(view->mesh_program, "u_unlit");
+    view->mesh_has_albedo = glGetUniformLocation(view->mesh_program, "u_hasAlbedo");
+    view->mesh_albedo = glGetUniformLocation(view->mesh_program, "u_albedo");
+    glGenBuffers(1, &view->mesh_instance_buffer);
+    view->mesh_geometries = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, free_mesh_geometry);
+    view->ribbon_vp = glGetUniformLocation(view->ribbon_program, "u_vp");
+    view->ribbon_color = glGetUniformLocation(view->ribbon_program, "u_color");
+    glGenBuffers(1, &view->ribbon_buffer);
+    glGenVertexArrays(1, &view->ribbon_vao);
+    glBindVertexArray(view->ribbon_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, view->ribbon_buffer);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, NULL);
+    glBindVertexArray(0);
     upload_geometry(view);
     view->ready = TRUE;
     return TRUE;
 }
 
-static void draw_scene(GraphicsView *view, int width, int height, float scale)
+static gboolean sprite_pixels(const GraphicsView *view, const float view_matrix[16],
+                              const GraphicsNode *node, double css_width, double css_height,
+                              double *out_x, double *out_y, double *out_w, double *out_h)
+{
+    double px, py, pz, aspect, size, fov, ndc_x, ndc_y, ppu;
+    if (node->space == NULL || !g_str_equal(node->space, "world")) {
+        *out_x = node->x;
+        *out_y = node->y;
+        *out_w = node->width;
+        *out_h = node->height;
+        return TRUE;
+    }
+    px = view_matrix[0] * node->x + view_matrix[4] * node->y + view_matrix[8] * node->z + view_matrix[12];
+    py = view_matrix[1] * node->x + view_matrix[5] * node->y + view_matrix[9] * node->z + view_matrix[13];
+    pz = view_matrix[2] * node->x + view_matrix[6] * node->y + view_matrix[10] * node->z + view_matrix[14];
+    aspect = css_width / (css_height > 1.0 ? css_height : 1.0);
+    size = view->camera_size > 0.0 ? view->camera_size : 5.0;
+    fov = view->fov > 0.0 ? view->fov : 45.0;
+    if (view->projection == 1) {
+        ndc_x = px / (size * aspect);
+        ndc_y = py / size;
+        ppu = css_height / (2.0 * size);
+    } else {
+        double depth = -pz;
+        double focal;
+        if (!(depth > 0.05)) return FALSE;
+        focal = 1.0 / tan((fov * G_PI / 180.0) / 2.0);
+        ndc_x = (focal / aspect) * px / depth;
+        ndc_y = focal * py / depth;
+        ppu = (css_height / 2.0) * focal / depth;
+    }
+    *out_x = (ndc_x * 0.5 + 0.5) * css_width;
+    *out_y = (0.5 - ndc_y * 0.5) * css_height;
+    *out_w = node->width * ppu;
+    *out_h = node->height * ppu;
+    return TRUE;
+}
+
+static void draw_scene_content(GraphicsView *view, int width, int height, float scale)
 {
     float view_matrix[16];
     float projection[16];
     float view_projection[16];
     const char *error = NULL;
+    double aspect;
+    double css_width;
+    double css_height;
     guint index;
     if (width < 1 || height < 1) return;
-    glViewport(0, 0, width, height);
-    glClearColor(view->clear_color[0], view->clear_color[1],
-                 view->clear_color[2], 1.0f);
+    {
+        float sky[3];
+        glViewport(0, 0, width, height);
+        if (view->world != NULL && graphics_world_sky_rgb(view->world, sky)) {
+            glClearColor(sky[0], sky[1], sky[2], 1.0f);
+        } else {
+            glClearColor(view->clear_color[0], view->clear_color[1],
+                         view->clear_color[2], 1.0f);
+        }
+    }
     glEnable(GL_DEPTH_TEST);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glEnable(GL_CULL_FACE);
@@ -1185,29 +1542,214 @@ static void draw_scene(GraphicsView *view, int width, int height, float scale)
                  view->target_x, view->target_y, view->target_z, &error)) {
         return;
     }
-    perspective(projection, view->fov, (double) width / (double) height, 0.1, 100.0);
+    aspect = (double) width / (double) height;
+    css_width = (double) width / (scale > 0.0f ? (double) scale : 1.0);
+    css_height = (double) height / (scale > 0.0f ? (double) scale : 1.0);
+    if (view->projection == 1) {
+        orthographic(projection, view->camera_size, aspect, 0.1, 100.0);
+    } else {
+        perspective(projection, view->fov, aspect, 0.1, 100.0);
+    }
     multiply(view_projection, projection, view_matrix);
     glUseProgram(view->mesh_program);
-    glBindVertexArray(view->box_vao);
-    for (index = 0; index < view->order->len; index++) {
-        GraphicsNode *node = g_ptr_array_index(view->order, index);
-        float t[16], rz[16], ry[16], rx[16], s[16], model[16], mvp[16];
-        float a[16], b[16], c[16];
-        if (!node->mesh || !node->enabled) continue;
-        translation(t, node->x, node->y, node->z);
-        rotation_z(rz, node->rotation_z);
-        rotation_y(ry, node->rotation_y);
-        rotation_x(rx, node->rotation_x);
-        scaling(s, node->width, node->height, node->depth);
-        multiply(a, rx, s);
-        multiply(b, ry, a);
-        multiply(c, rz, b);
-        multiply(model, t, c);
-        multiply(mvp, view_projection, model);
-        glUniformMatrix4fv(view->mesh_model, 1, GL_FALSE, model);
-        glUniformMatrix4fv(view->mesh_mvp, 1, GL_FALSE, mvp);
-        glUniform4fv(view->mesh_color, 1, node->color);
-        glDrawArrays(GL_TRIANGLES, 0, 36);
+    glUniformMatrix4fv(view->mesh_vp, 1, GL_FALSE, view_projection);
+    {
+        GPtrArray *meshes = g_ptr_array_new();
+        GPtrArray *alpha_meshes = g_ptr_array_new();
+        guint start = 0;
+        for (index = 0; index < view->order->len; index++) {
+            GraphicsNode *node = g_ptr_array_index(view->order, index);
+            gboolean alpha;
+            if (!node->mesh || !node->enabled) continue;
+            alpha = node->material != NULL && g_str_equal(node->material->blend, "alpha") &&
+                !(node->material->cutoff > 0.0);
+            g_ptr_array_add(alpha ? alpha_meshes : meshes, node);
+        }
+        for (index = 1; index < alpha_meshes->len; index++) {
+            GraphicsNode *node = g_ptr_array_index(alpha_meshes, index);
+            double distance = (node->x - view->camera_x) * (node->x - view->camera_x) +
+                (node->y - view->camera_y) * (node->y - view->camera_y) +
+                (node->z - view->camera_z) * (node->z - view->camera_z);
+            guint at = index;
+            while (at > 0) {
+                GraphicsNode *prev = g_ptr_array_index(alpha_meshes, at - 1);
+                double prev_distance = (prev->x - view->camera_x) * (prev->x - view->camera_x) +
+                    (prev->y - view->camera_y) * (prev->y - view->camera_y) +
+                    (prev->z - view->camera_z) * (prev->z - view->camera_z);
+                if (prev_distance >= distance) break;
+                alpha_meshes->pdata[at] = prev;
+                at--;
+            }
+            alpha_meshes->pdata[at] = node;
+        }
+        for (index = 0; index < alpha_meshes->len; index++) {
+            g_ptr_array_add(meshes, g_ptr_array_index(alpha_meshes, index));
+        }
+        g_ptr_array_free(alpha_meshes, TRUE);
+        while (start < meshes->len) {
+            GraphicsNode *first = g_ptr_array_index(meshes, start);
+            gboolean transparent = first->material != NULL && g_str_equal(first->material->blend, "alpha") &&
+                !(first->material->cutoff > 0.0);
+            gboolean shared = !transparent && !first->skinned;
+            guint end = start + 1;
+            MeshGeometry *geometry;
+            GArray *data = g_array_new(FALSE, FALSE, sizeof(float));
+            int count;
+            guint i;
+            if (shared) {
+                while (end < meshes->len) {
+                    GraphicsNode *next = g_ptr_array_index(meshes, end);
+                    gboolean nextTransparent = next->material != NULL && g_str_equal(next->material->blend, "alpha") &&
+                        !(next->material->cutoff > 0.0);
+                    const char *keyA = first->mesh3d != NULL ? first->mesh_path : "box";
+                    const char *keyB = next->mesh3d != NULL ? next->mesh_path : "box";
+                    gboolean same;
+                    if (nextTransparent || next->skinned) break;
+                    same = g_str_equal(keyA, keyB);
+                    if (same) {
+                        if (first->material == NULL && next->material == NULL) same = TRUE;
+                        else if (first->material == NULL || next->material == NULL) same = FALSE;
+                        else same = g_str_equal(first->material->shader, next->material->shader) &&
+                            g_str_equal(first->material->albedo, next->material->albedo) &&
+                            g_str_equal(first->material->blend, next->material->blend) &&
+                            g_str_equal(first->material->color, next->material->color);
+                    }
+                    if (!same) break;
+                    end++;
+                }
+            }
+            for (i = start; i < end; i++) {
+                GraphicsNode *node = g_ptr_array_index(meshes, i);
+                float t[16], rz[16], ry[16], rx[16], s[16], model[16];
+                float a[16], b[16], c[16];
+                float color[4] = { node->color[0], node->color[1], node->color[2], node->color[3] };
+                float fog[3];
+                translation(t, node->x, node->y, node->z);
+                rotation_z(rz, node->rotation_z);
+                rotation_y(ry, node->rotation_y);
+                rotation_x(rx, node->rotation_x);
+                scaling(s, node->width, node->height, node->depth);
+                multiply(a, rx, s);
+                multiply(b, ry, a);
+                multiply(c, rz, b);
+                multiply(model, t, c);
+                if (view->world != NULL && graphics_world_fog_rgb(view->world, fog)) {
+                    double dx = node->x - view->camera_x, dy = node->y - view->camera_y, dz = node->z - view->camera_z;
+                    double amount = graphics_world_fog_factor(view->world, sqrt(dx * dx + dy * dy + dz * dz));
+                    color[0] = (float) (color[0] + (fog[0] - color[0]) * amount);
+                    color[1] = (float) (color[1] + (fog[1] - color[1]) * amount);
+                    color[2] = (float) (color[2] + (fog[2] - color[2]) * amount);
+                }
+                g_array_append_vals(data, model, 16);
+                g_array_append_vals(data, color, 4);
+            }
+            geometry = mesh_geometry_for(view, first);
+            count = geometry != NULL ? geometry->count : 36;
+            glBindVertexArray(geometry != NULL ? geometry->vao : view->box_vao);
+            glBindBuffer(GL_ARRAY_BUFFER, view->mesh_instance_buffer);
+            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr) (data->len * sizeof(float)), data->data, GL_DYNAMIC_DRAW);
+            g_array_free(data, TRUE);
+            for (int attribute = 3; attribute <= 7; attribute++) {
+                glEnableVertexAttribArray((GLuint) attribute);
+                glVertexAttribPointer((GLuint) attribute, 4, GL_FLOAT, GL_FALSE, 80,
+                                      (const void *) (intptr_t) ((attribute - 3) * 16));
+                glVertexAttribDivisor((GLuint) attribute, 1);
+            }
+            {
+                float materialColor[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+                if (first->material != NULL) color_from_text(first->material->color, materialColor);
+                glUniform4fv(view->mesh_material, 1, materialColor);
+                glUniform1f(view->mesh_cutoff, first->material != NULL ? (float) first->material->cutoff : 0.0f);
+                glUniform1f(view->mesh_unlit, first->material != NULL && g_str_equal(first->material->shader, "unlit") ? 1.0f : 0.0f);
+                {
+                    GLuint texture = view->white_texture;
+                    SpriteImage *image = NULL;
+                    if (first->albedo_image != NULL && first->albedo_image[0] != '\0') {
+                        image = g_hash_table_lookup(view->images, first->albedo_image);
+                        if (image != NULL) texture = image->texture;
+                    }
+                    glActiveTexture(GL_TEXTURE0);
+                    glBindTexture(GL_TEXTURE_2D, texture);
+                    if (image != NULL) texture_params(image->nearest, image->repeat);
+                    else texture_params(FALSE, FALSE);
+                    glUniform1i(view->mesh_albedo, 0);
+                    glUniform1f(view->mesh_has_albedo, image != NULL ? 1.0f : 0.0f);
+                }
+            }
+            if (transparent) {
+                glEnable(GL_BLEND);
+                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                glDepthMask(GL_FALSE);
+            }
+            glDrawArraysInstanced(GL_TRIANGLES, 0, count, (GLsizei) (end - start));
+            for (int attribute = 3; attribute <= 7; attribute++) glVertexAttribDivisor((GLuint) attribute, 0);
+            if (transparent) {
+                glDepthMask(GL_TRUE);
+                glDisable(GL_BLEND);
+            }
+            start = end;
+        }
+        g_ptr_array_free(meshes, TRUE);
+    }
+    glDisable(GL_CULL_FACE);
+    if (view->world != NULL) {
+        GPtrArray *ribbon_ids = graphics_world_ribbon_ids(view->world);
+        if (ribbon_ids != NULL && ribbon_ids->len > 0) {
+            glUseProgram(view->ribbon_program);
+            glBindVertexArray(view->ribbon_vao);
+            glBindBuffer(GL_ARRAY_BUFFER, view->ribbon_buffer);
+            glUniformMatrix4fv(view->ribbon_vp, 1, GL_FALSE, view_projection);
+            for (index = 0; index < ribbon_ids->len; index++) {
+                const char *id = g_ptr_array_index(ribbon_ids, index);
+                char *json = NULL;
+                if (graphics_world_ribbon(view->world, id, &json) != NULL || json == NULL) continue;
+                {
+                    JsonParser *parser = json_parser_new();
+                    if (json_parser_load_from_data(parser, json, -1, NULL)) {
+                        JsonNode *root = json_parser_get_root(parser);
+                        if (root != NULL && JSON_NODE_HOLDS_ARRAY(root)) {
+                            JsonArray *segments = json_node_get_array(root);
+                            guint si;
+                            for (si = 0; si < json_array_get_length(segments); si++) {
+                                JsonNode *seg_node = json_array_get_element(segments, si);
+                                JsonObject *seg;
+                                float pts[18];
+                                float color[4];
+                                if (seg_node == NULL || !JSON_NODE_HOLDS_OBJECT(seg_node)) continue;
+                                seg = json_node_get_object(seg_node);
+                                {
+                                    double x = json_object_get_double_member(seg, "x");
+                                    double y = json_object_get_double_member(seg, "y");
+                                    double z = json_object_get_double_member(seg, "z");
+                                    JsonArray *right = json_object_get_array_member(seg, "right");
+                                    JsonArray *down = json_object_get_array_member(seg, "down");
+                                    JsonArray *end_down = json_object_get_array_member(seg, "endDown");
+                                    double rx = json_array_get_double_element(right, 0), ry = json_array_get_double_element(right, 1), rz = json_array_get_double_element(right, 2);
+                                    double dx = json_array_get_double_element(down, 0), dy = json_array_get_double_element(down, 1), dz = json_array_get_double_element(down, 2);
+                                    double ex = json_array_get_double_element(end_down, 0), ey = json_array_get_double_element(end_down, 1), ez = json_array_get_double_element(end_down, 2);
+                                    float v[6][3] = {
+                                        { (float) x, (float) y, (float) z },
+                                        { (float) (x + rx), (float) (y + ry), (float) (z + rz) },
+                                        { (float) (x + dx), (float) (y + dy), (float) (z + dz) },
+                                        { (float) (x + rx), (float) (y + ry), (float) (z + rz) },
+                                        { (float) (x + dx), (float) (y + dy), (float) (z + dz) },
+                                        { (float) (x + rx + ex), (float) (y + ry + ey), (float) (z + rz + ez) },
+                                    };
+                                    memcpy(pts, v, sizeof pts);
+                                }
+                                ribbon_color(json_object_get_string_member(seg, "color"), color);
+                                glBufferData(GL_ARRAY_BUFFER, sizeof pts, pts, GL_DYNAMIC_DRAW);
+                                glUniform4fv(view->ribbon_color, 1, color);
+                                glDrawArrays(GL_TRIANGLES, 0, 6);
+                            }
+                        }
+                    }
+                    g_object_unref(parser);
+                }
+                g_free(json);
+            }
+        }
+        if (ribbon_ids != NULL) g_ptr_array_free(ribbon_ids, TRUE);
     }
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
@@ -1221,29 +1763,190 @@ static void draw_scene(GraphicsView *view, int width, int height, float scale)
     glActiveTexture(GL_TEXTURE0);
     for (index = 0; index < view->order->len; index++) {
         GraphicsNode *node = g_ptr_array_index(view->order, index);
+        double sx, sy, sw, sh;
+        SpriteImage *image = NULL;
         if (node->mesh || !node->enabled) continue;
-        glUniform4f(view->sprite_rect, (float) node->x, (float) node->y,
-                    (float) node->width, (float) node->height);
+        if (!sprite_pixels(view, view_matrix, node, css_width, css_height,
+                           &sx, &sy, &sw, &sh)) {
+            continue;
+        }
+        glUniform4f(view->sprite_rect, (float) sx, (float) sy,
+                    (float) sw, (float) sh);
         glUniform2f(view->sprite_anchor, (float) node->anchor_x, (float) node->anchor_y);
         glUniform1f(view->sprite_rotation, (float) (node->rotation * G_PI / 180.0));
         glUniform1f(view->sprite_circle, node->circle ? 1.0f : 0.0f);
         glUniform4fv(view->sprite_color, 1, node->color);
-        {
-            float u0 = node->u0;
-            float v0 = node->v0;
-            float u1 = node->u1;
-            float v1 = node->v1;
-            if (u0 == 0.0f && v0 == 0.0f && u1 == 0.0f && v1 == 0.0f) {
-                u1 = 1.0f;
-                v1 = 1.0f;
-            }
-            glUniform4f(view->sprite_uv, u0, v0, u1, v1);
+        glUniform4f(view->sprite_uv, node->u0, node->v0, node->u1, node->v1);
+        if (node->image != NULL && node->image[0] != '\0') {
+            image = g_hash_table_lookup(view->images, node->image);
         }
         glBindTexture(GL_TEXTURE_2D, sprite_texture(view, node->image));
+        if (image != NULL) {
+            texture_params(image->nearest, node->tile ? TRUE : image->repeat);
+        } else {
+            texture_params(FALSE, FALSE);
+        }
         glDrawArrays(GL_TRIANGLES, 0, 6);
     }
     glDisable(GL_BLEND);
     glBindVertexArray(0);
+}
+
+static void delete_scene_target(GraphicsView *view)
+{
+    if (view->target_fbo != 0) glDeleteFramebuffers(1, &view->target_fbo);
+    if (view->resolve_fbo != 0) glDeleteFramebuffers(1, &view->resolve_fbo);
+    if (view->target_color != 0) glDeleteRenderbuffers(1, &view->target_color);
+    if (view->target_depth != 0) glDeleteRenderbuffers(1, &view->target_depth);
+    if (view->resolve_texture != 0) glDeleteTextures(1, &view->resolve_texture);
+    view->target_fbo = 0;
+    view->resolve_fbo = 0;
+    view->target_color = 0;
+    view->target_depth = 0;
+    view->resolve_texture = 0;
+}
+
+static void msaa_unavailable(GraphicsView *view, int requested)
+{
+    if (view->msaa_message_logged) return;
+    view->msaa_message_logged = TRUE;
+    g_warning("MSAA %d is unavailable.", requested);
+}
+
+static GLuint scene_texture(int width, int height)
+{
+    GLuint texture = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return texture;
+}
+
+static void ensure_scene_target(GraphicsView *view, int width, int height)
+{
+    int requested = view->quality_msaa;
+    gboolean grade = view->quality_grade;
+    int samples;
+    if (view->target_width == width && view->target_height == height &&
+        view->target_requested == requested && view->target_grade == grade) return;
+    delete_scene_target(view);
+    view->target_width = width;
+    view->target_height = height;
+    view->target_requested = requested;
+    view->target_grade = grade;
+    view->target_samples = 1;
+    if (requested <= 1 && !grade) return;
+    samples = requested;
+    if (samples > 1 && (view->max_samples < samples)) {
+        samples = 1;
+        msaa_unavailable(view, requested);
+    }
+    if (samples > 1) {
+        GLuint fbo = 0, color = 0, depth = 0;
+        glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glGenRenderbuffers(1, &color);
+        glBindRenderbuffer(GL_RENDERBUFFER, color);
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA8, width, height);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+        glGenRenderbuffers(1, &depth);
+        glBindRenderbuffer(GL_RENDERBUFFER, depth);
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT24, width, height);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+            view->target_fbo = fbo;
+            view->target_color = color;
+            view->target_depth = depth;
+            view->target_samples = samples;
+            if (grade) {
+                view->resolve_texture = scene_texture(width, height);
+                glGenFramebuffers(1, &view->resolve_fbo);
+                glBindFramebuffer(GL_FRAMEBUFFER, view->resolve_fbo);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                                       view->resolve_texture, 0);
+            }
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            return;
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glDeleteFramebuffers(1, &fbo);
+        glDeleteRenderbuffers(1, &color);
+        glDeleteRenderbuffers(1, &depth);
+        msaa_unavailable(view, requested);
+    }
+    if (!grade) return;
+    {
+        GLuint fbo = 0, depth = 0;
+        view->resolve_texture = scene_texture(width, height);
+        glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                               view->resolve_texture, 0);
+        glGenRenderbuffers(1, &depth);
+        glBindRenderbuffer(GL_RENDERBUFFER, depth);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+        view->target_fbo = fbo;
+        view->target_depth = depth;
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+}
+
+/* GtkGLArea presents its own framebuffer. Framebuffer 0 is not that buffer. */
+static void bind_widget_framebuffer(GraphicsView *view)
+{
+    if (view != NULL && view->area != NULL) {
+        gtk_gl_area_attach_buffers(GTK_GL_AREA(view->area));
+    }
+}
+
+static void draw_grade(GraphicsView *view, GLuint texture, int width, int height)
+{
+    bind_widget_framebuffer(view);
+    glViewport(0, 0, width, height);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+    glUseProgram(view->grade_program);
+    glBindVertexArray(view->quad_vao);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glUniform1i(view->grade_scene, 0);
+    glUniform1f(view->grade_contrast, view->grade_contrast_value);
+    glUniform1f(view->grade_brightness, view->grade_brightness_value);
+    glUniform1f(view->grade_saturate, view->grade_saturate_value);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glBindVertexArray(0);
+}
+
+static void draw_scene(GraphicsView *view, int width, int height, float scale)
+{
+    ensure_scene_target(view, width, height);
+    if (view->target_fbo != 0) glBindFramebuffer(GL_FRAMEBUFFER, view->target_fbo);
+    else bind_widget_framebuffer(view);
+    draw_scene_content(view, width, height, scale);
+    if (view->target_fbo == 0) return;
+    if (view->target_samples > 1) {
+        if (view->quality_grade) {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, view->target_fbo);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, view->resolve_fbo);
+            glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
+                              GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            draw_grade(view, view->resolve_texture, width, height);
+        } else {
+            bind_widget_framebuffer(view);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, view->target_fbo);
+            glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
+                              GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            bind_widget_framebuffer(view);
+        }
+        return;
+    }
+    if (view->quality_grade) draw_grade(view, view->resolve_texture, width, height);
 }
 
 static void begin_input_frame(GtkWidget *widget, GdkFrameClock *clock)
@@ -1281,16 +1984,59 @@ static gboolean on_render(GtkGLArea *area, GdkGLContext *context, gpointer user_
     return TRUE;
 }
 
+static void step_world(GraphicsView *view, double dt)
+{
+    GraphicsWorld *world = view->world;
+    const char *error = NULL;
+    if (world == NULL) return;
+    error = graphics_world_begin_frame(world, dt);
+    if (error == NULL) error = graphics_world_drain(world, view->script_invoke, view->script_data);
+    if (error == NULL) error = graphics_world_step_fixed(world, view->script_invoke, view->script_data);
+    if (error == NULL) error = graphics_world_queue_phase(world, "update");
+    if (error == NULL) error = graphics_world_drain(world, view->script_invoke, view->script_data);
+    if (error == NULL) {
+        graphics_world_sample_animation(world);
+        error = graphics_world_drain(world, view->script_invoke, view->script_data);
+    }
+    if (error == NULL) error = graphics_world_queue_phase(world, "lateUpdate");
+    if (error == NULL) error = graphics_world_drain(world, view->script_invoke, view->script_data);
+    if (error == NULL) error = graphics_world_finish_frame(world);
+    if (error == NULL) error = graphics_world_step_timers(world, view->script_invoke, view->script_data);
+    if (error == NULL) error = graphics_view_sync(view);
+    if (error != NULL && view->report != NULL) view->report(view->handler_data, error);
+}
+
 static gboolean on_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer user_data)
 {
     GraphicsView *view = user_data;
     int width;
     int height;
+    gint64 now;
+    double dt;
+    gboolean paused;
     if (view->dead || view->failed) return G_SOURCE_REMOVE;
     begin_input_frame(widget, clock);
     width = gtk_widget_get_width(widget);
     height = gtk_widget_get_height(widget);
-    if (view->animating && view->frame != NULL && width > 0 && height > 0) {
+    if (view->world != NULL && width > 0 && height > 0) {
+        graphics_world_set_viewport(view->world, (double) width, (double) height);
+    }
+    now = g_get_monotonic_time();
+    dt = 0.0;
+    if (view->have_step) {
+        dt = (now - view->last_step_usec) / 1000000.0;
+        if (dt < 0.0) dt = 0.0;
+    }
+    view->last_step_usec = now;
+    view->have_step = TRUE;
+    paused = view->world != NULL && graphics_world_is_paused(view->world);
+    if (!paused && width > 0 && height > 0) step_world(view, dt);
+    if (view->dead || view->failed || view->area == NULL) return G_SOURCE_REMOVE;
+    paused = view->world != NULL && graphics_world_is_paused(view->world);
+    if (!paused && view->world != NULL && graphics_world_has_motion(view->world)) {
+        view->animating = TRUE;
+    }
+    if (!paused && view->animating && view->frame != NULL && width > 0 && height > 0) {
         if (view->start_usec == 0) view->start_usec = g_get_monotonic_time();
         view->frame(view->handler_data,
                     (g_get_monotonic_time() - view->start_usec) / 1000000.0,
@@ -1303,7 +2049,16 @@ static gboolean on_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer user_d
 
 static void emit_pointer(GraphicsView *view, const char *type, double x, double y)
 {
-    if (view->dead || view->failed || view->pointer == NULL) return;
+    gboolean consumed = FALSE;
+    const char *error = NULL;
+    if (view->dead || view->failed) return;
+    if (view->world != NULL) {
+        consumed = graphics_world_offer_pointer(view->world, type, x, y, 0);
+        error = graphics_world_drain(view->world, view->script_invoke, view->script_data);
+        if (error == NULL) error = graphics_view_sync(view);
+        if (error != NULL && view->report != NULL) view->report(view->handler_data, error);
+    }
+    if (consumed || view->pointer == NULL) return;
     view->pointer(view->handler_data, type, x, y);
 }
 
@@ -1373,8 +2128,10 @@ static void free_view(gpointer data)
         view->handler_destroy(view->handler_data);
     }
     if (view->nodes != NULL) g_hash_table_destroy(view->nodes);
-    if (view->images != NULL) g_hash_table_destroy(view->images);
     if (view->order != NULL) g_ptr_array_free(view->order, TRUE);
+    if (view->images != NULL) g_hash_table_destroy(view->images);
+    if (view->mesh_geometries != NULL) g_hash_table_destroy(view->mesh_geometries);
+    if (view->world != NULL) graphics_world_free(view->world);
     g_free(view->scene);
     g_free(view->id);
     g_free(view);
@@ -1441,14 +2198,291 @@ static void color_from_text(const char *text, float color[4])
     color[3] = (value & 255) / 255.0f;
 }
 
+static const char *node_from_visual(GraphicsView *view, const GraphicsVisual *visual, GraphicsNode **out)
+{
+    GraphicsNode *node = g_new0(GraphicsNode, 1);
+    const char *error = NULL;
+    float img_u0 = 0.0f;
+    float img_v0 = 0.0f;
+    float img_u1 = 1.0f;
+    float img_v1 = 1.0f;
+    node->id = g_strdup(visual->id != NULL ? visual->id : "");
+    node->mesh = visual->kind == GRAPHICS_PART_MESH;
+    node->x = visual->x;
+    node->y = visual->y;
+    node->z = visual->z;
+    node->width = visual->width;
+    node->height = visual->height;
+    node->depth = visual->depth;
+    node->rotation = visual->rotation;
+    node->rotation_x = visual->rotation_x;
+    node->rotation_y = visual->rotation_y;
+    node->rotation_z = visual->rotation_z;
+    node->anchor_x = visual->anchor_x;
+    node->anchor_y = visual->anchor_y;
+    node->circle = visual->circle;
+    node->enabled = TRUE;
+    node->tag = g_strdup(visual->tag != NULL ? visual->tag : "");
+    node->layer = visual->layer;
+    node->space = g_strdup(visual->space_name != NULL && visual->space_name[0] != '\0'
+                           ? visual->space_name
+                           : (node->mesh ? "world" : "screen"));
+    node->tile = visual->tile;
+    node->u1 = 1.0f;
+    node->v1 = 1.0f;
+    color_from_text(visual->color, node->color);
+    if (node->mesh) {
+        node->mesh3d = visual->mesh;
+        node->material = visual->material;
+        node->skinned = visual->skinned;
+        node->mesh_path = g_strdup(visual->mesh != NULL && visual->mesh_path != NULL ? visual->mesh_path : "");
+        if (visual->skinned && visual->skin_vertices != NULL && visual->mesh != NULL) {
+            node->skin_vertex_count = (int) visual->mesh->render_vertex_count;
+            node->skin_vertices = g_new(float, (gsize) node->skin_vertex_count * 6u);
+            memcpy(node->skin_vertices, visual->skin_vertices->data,
+                   sizeof(float) * (gsize) node->skin_vertex_count * 6u);
+        }
+        if (visual->material != NULL && visual->material->albedo != NULL && visual->material->albedo[0] != '\0') {
+            error = ensure_image(view, visual->material->albedo, &node->albedo_image, &img_u0, &img_v0, &img_u1, &img_v1);
+        }
+    } else {
+        node->mesh_path = g_strdup("");
+    }
+    if (!node->mesh && visual->image != NULL && visual->image[0] != '\0') {
+        char *font_image = NULL;
+        const char *image_path = visual->image;
+        if (strstr(node->id, "#glyph") != NULL) {
+            font_image = graphics_world_font_image(visual->image);
+            if (font_image != NULL) image_path = font_image;
+        }
+        error = ensure_image(view, image_path, &node->image, &img_u0, &img_v0, &img_u1, &img_v1);
+        g_free(font_image);
+    }
+    if (error != NULL) {
+        g_free(node->id);
+        g_free(node->tag);
+        g_free(node->image);
+        g_free(node->space);
+        g_free(node->mesh_path);
+        g_free(node->albedo_image);
+        g_free(node);
+        return error;
+    }
+    if (!node->mesh) {
+        if (visual->has_uv) {
+            node->u0 = (float) visual->u0;
+            node->v0 = (float) visual->v0;
+            node->u1 = (float) visual->u1;
+            node->v1 = (float) visual->v1;
+        } else {
+            node->u0 = img_u0;
+            node->v0 = img_v0;
+            node->u1 = img_u1;
+            node->v1 = img_v1;
+            if (visual->flip_x) {
+                float swap = node->u0;
+                node->u0 = node->u1;
+                node->u1 = swap;
+            }
+            if (visual->flip_y) {
+                float swap = node->v0;
+                node->v0 = node->v1;
+                node->v1 = swap;
+            }
+        }
+    }
+    *out = node;
+    return NULL;
+}
+
+typedef struct {
+    GraphicsView *view;
+    const char *error;
+} SpriteSync;
+
+static void define_imported_sprites(GraphicsWorld *world, const char *normalized,
+                                    const char *raw_file, JsonObject *document,
+                                    int tex_width, int tex_height)
+{
+    if (document == NULL) return;
+    if (json_object_has_member(document, "sprites")) {
+        JsonNode *node = json_object_get_member(document, "sprites");
+        if (node != NULL && JSON_NODE_HOLDS_ARRAY(node)) {
+            JsonArray *sprites = json_node_get_array(node);
+            guint index;
+            for (index = 0; index < json_array_get_length(sprites); index++) {
+                JsonNode *item = json_array_get_element(sprites, index);
+                JsonObject *sprite;
+                const char *sprite_name = NULL;
+                float a, b, c, d;
+                GraphicsSpriteRect rect;
+                char *key;
+                if (item == NULL || !JSON_NODE_HOLDS_OBJECT(item)) continue;
+                sprite = json_node_get_object(item);
+                if (!json_string_member(sprite, "name", &sprite_name)) continue;
+                if (!object_rect(sprite, &a, &b, &c, &d)) continue;
+                rect.u0 = a;
+                rect.v0 = b;
+                rect.u1 = c;
+                rect.v1 = d;
+                rect.tex_width = (double) tex_width;
+                rect.tex_height = (double) tex_height;
+                rect.has_size = tex_width > 0 && tex_height > 0;
+                key = g_strdup_printf("%s#%s", normalized, sprite_name);
+                graphics_world_define_sprite(world, key, &rect);
+                g_free(key);
+                if (raw_file != NULL && !g_str_equal(raw_file, normalized)) {
+                    key = g_strdup_printf("%s#%s", raw_file, sprite_name);
+                    graphics_world_define_sprite(world, key, &rect);
+                    g_free(key);
+                }
+            }
+        }
+    }
+    if (json_object_has_member(document, "table")) {
+        JsonNode *node = json_object_get_member(document, "table");
+        if (node != NULL && JSON_NODE_HOLDS_OBJECT(node)) {
+            JsonObject *table = json_node_get_object(node);
+            GList *members = json_object_get_members(table);
+            for (GList *entry = members; entry != NULL; entry = entry->next) {
+                const char *key = entry->data;
+                JsonNode *item = json_object_get_member(table, key);
+                float a, b, c, d;
+                GraphicsSpriteRect rect;
+                if (item == NULL || !JSON_NODE_HOLDS_OBJECT(item)) continue;
+                if (!object_rect(json_node_get_object(item), &a, &b, &c, &d)) continue;
+                rect.u0 = a;
+                rect.v0 = b;
+                rect.u1 = c;
+                rect.v1 = d;
+                rect.tex_width = (double) tex_width;
+                rect.tex_height = (double) tex_height;
+                rect.has_size = tex_width > 0 && tex_height > 0;
+                graphics_world_define_sprite(world, key, &rect);
+            }
+            g_list_free(members);
+        }
+    }
+}
+
+static void sync_sprite_image(const char *raw, gpointer user)
+{
+    SpriteSync *sync = user;
+    GraphicsView *view = sync->view;
+    char *normalized = NULL;
+    char *raw_file = NULL;
+    const char *hash;
+    float u0, v0, u1, v1;
+    SpriteImage *image;
+    JsonObject *document;
+    const char *error;
+    if (sync->error != NULL || raw == NULL || raw[0] == '\0') return;
+    error = ensure_image(view, raw, &normalized, &u0, &v0, &u1, &v1);
+    if (error != NULL) {
+        sync->error = error;
+        return;
+    }
+    hash = strchr(raw, '#');
+    raw_file = hash != NULL ? g_strndup(raw, (gsize) (hash - raw)) : g_strdup(raw);
+    image = normalized != NULL ? g_hash_table_lookup(view->images, normalized) : NULL;
+    document = normalized != NULL ? import_document(normalized) : NULL;
+    if (image != NULL) {
+        if (document != NULL) {
+            define_imported_sprites(view->world, normalized, raw_file, document,
+                                    image->width, image->height);
+        }
+        graphics_world_note_texture_size(view->world, normalized,
+                                         (double) image->width, (double) image->height);
+        if (!g_str_equal(raw_file, normalized)) {
+            graphics_world_note_texture_size(view->world, raw_file,
+                                             (double) image->width, (double) image->height);
+        }
+    }
+    if (document != NULL) json_object_unref(document);
+    g_free(raw_file);
+    g_free(normalized);
+}
+
+static void adopt_draw_list(GraphicsView *view, GHashTable *nodes, GPtrArray *order)
+{
+    if (view->nodes != NULL) g_hash_table_destroy(view->nodes);
+    if (view->order != NULL) g_ptr_array_free(view->order, TRUE);
+    view->nodes = nodes;
+    view->order = order;
+    invalidate(view);
+}
+
+static void copy_effective_camera(GraphicsView *view)
+{
+    GraphicsCamera camera;
+    if (view->world == NULL || !graphics_world_effective_camera(view->world, &camera)) return;
+    view->camera_x = camera.x;
+    view->camera_y = camera.y;
+    view->camera_z = camera.z;
+    view->target_x = camera.target_x;
+    view->target_y = camera.target_y;
+    view->target_z = camera.target_z;
+    view->fov = camera.fov;
+    view->projection = camera.projection;
+    view->camera_size = camera.size > 0.0 ? camera.size : 5.0;
+}
+
+const char *graphics_view_sync(GraphicsView *view)
+{
+    GPtrArray *visuals;
+    GHashTable *nodes;
+    GPtrArray *order;
+    SpriteSync sync;
+    guint index;
+    const char *error = NULL;
+    if (view == NULL || view->dead || view->failed || view->world == NULL) {
+        return "Graphics is unavailable.";
+    }
+    sync.view = view;
+    sync.error = NULL;
+    graphics_world_visit_sprite_images(view->world, sync_sprite_image, &sync);
+    if (sync.error != NULL) return sync.error;
+    visuals = graphics_world_visuals(view->world);
+    nodes = g_hash_table_new(g_str_hash, g_str_equal);
+    order = g_ptr_array_new_with_free_func(free_node);
+    for (index = 0; index < visuals->len; index++) {
+        GraphicsVisual *visual = g_ptr_array_index(visuals, index);
+        GraphicsNode *node = NULL;
+        error = node_from_visual(view, visual, &node);
+        if (error != NULL) break;
+        if (!g_hash_table_contains(nodes, node->id)) {
+            g_hash_table_insert(nodes, node->id, node);
+        }
+        g_ptr_array_add(order, node);
+    }
+    g_ptr_array_free(visuals, TRUE);
+    if (error != NULL) {
+        g_hash_table_destroy(nodes);
+        g_ptr_array_free(order, TRUE);
+        return error;
+    }
+    adopt_draw_list(view, nodes, order);
+    copy_effective_camera(view);
+    return NULL;
+}
+
+static char *restore_previous_world(GraphicsView *view, GraphicsWorld *previous, GraphicsWorld *attempt,
+                                    const char *message)
+{
+    view->world = previous;
+    graphics_world_free(attempt);
+    graphics_view_sync(view);
+    return g_strdup(message);
+}
+
 char *graphics_view_apply_scene(GraphicsView *view)
 {
     GraphicsLoadedScene loaded;
-    GraphicsWorld *world = NULL;
-    GPtrArray *visuals = NULL;
-    GPtrArray *added = NULL;
+    GraphicsWorld *attempt = NULL;
+    GraphicsWorld *previous;
     GraphicsCamera camera;
     char *error = NULL;
+    const char *world_error;
     guint index;
     if (view == NULL || view->dead || view->failed) return g_strdup("Graphics is unavailable.");
     if (view->scene == NULL || view->scene[0] == '\0') {
@@ -1458,20 +2492,20 @@ char *graphics_view_apply_scene(GraphicsView *view)
     memset(&loaded, 0, sizeof loaded);
     error = graphics_scene_load_path(view->scene, read_embedded_text, NULL, &loaded);
     if (error != NULL) return error;
-    world = graphics_world_new(view->id);
+    attempt = new_live_world(view->id);
     for (index = 0; loaded.placements != NULL && index < loaded.placements->len; index++) {
-        error = g_strdup(graphics_world_place(world, g_ptr_array_index(loaded.placements, index)));
-        if (error != NULL && error[0] == '\0') {
-            g_free(error);
-            error = NULL;
+        world_error = graphics_world_place(attempt, g_ptr_array_index(loaded.placements, index));
+        if (world_error != NULL) {
+            error = g_strdup(world_error);
+            break;
         }
-        if (error != NULL) break;
     }
     if (error == NULL && loaded.camera.present) {
         memset(&camera, 0, sizeof camera);
         camera.y = 1.2;
         camera.z = 3.4;
         camera.fov = 45.0;
+        camera.size = 5.0;
         if (loaded.camera.fields & GRAPHICS_CAMERA_X) camera.x = loaded.camera.camera.x;
         if (loaded.camera.fields & GRAPHICS_CAMERA_Y) camera.y = loaded.camera.camera.y;
         if (loaded.camera.fields & GRAPHICS_CAMERA_Z) camera.z = loaded.camera.camera.z;
@@ -1479,72 +2513,33 @@ char *graphics_view_apply_scene(GraphicsView *view)
         if (loaded.camera.fields & GRAPHICS_CAMERA_TARGET_Y) camera.target_y = loaded.camera.camera.target_y;
         if (loaded.camera.fields & GRAPHICS_CAMERA_TARGET_Z) camera.target_z = loaded.camera.camera.target_z;
         if (loaded.camera.fields & GRAPHICS_CAMERA_FOV) camera.fov = loaded.camera.camera.fov;
-        {
-            const char *camera_error = graphics_world_set_camera(world, &camera);
-            if (camera_error != NULL) error = g_strdup(camera_error);
-        }
-    }
-    if (error == NULL) {
-        const char *drain_error = graphics_world_drain(world, NULL, NULL);
-        if (drain_error != NULL) error = g_strdup(drain_error);
-    }
-    if (error == NULL && graphics_world_effective_camera(world, &camera)) {
-        view->camera_x = camera.x;
-        view->camera_y = camera.y;
-        view->camera_z = camera.z;
-        view->target_x = camera.target_x;
-        view->target_y = camera.target_y;
-        view->target_z = camera.target_z;
-        view->fov = camera.fov;
-    }
-    visuals = error == NULL ? graphics_world_visuals(world) : NULL;
-    added = g_ptr_array_new();
-    for (index = 0; error == NULL && visuals != NULL && index < visuals->len; index++) {
-        GraphicsVisual *visual = g_ptr_array_index(visuals, index);
-        GraphicsDesc desc;
-        const char *place_error;
-        memset(&desc, 0, sizeof desc);
-        desc.id = visual->id;
-        desc.shape = visual->shape;
-        desc.x = visual->x;
-        desc.y = visual->y;
-        desc.z = visual->z;
-        desc.width = visual->width;
-        desc.height = visual->height;
-        desc.depth = visual->depth;
-        desc.rotation = visual->rotation;
-        desc.rotation_x = visual->rotation_x;
-        desc.rotation_y = visual->rotation_y;
-        desc.rotation_z = visual->rotation_z;
-        desc.anchor_x = visual->anchor_x;
-        desc.anchor_y = visual->anchor_y;
-        desc.circle = visual->circle;
-        desc.image = visual->image;
-        desc.tag = visual->tag != NULL ? visual->tag : "";
-        desc.layer = visual->layer;
-        desc.fields |= GRAPHICS_TAG | GRAPHICS_LAYER;
-        color_from_text(visual->color, desc.color);
-        place_error = visual->kind == GRAPHICS_PART_MESH
-            ? graphics_view_mesh(view, &desc)
-            : graphics_view_sprite(view, &desc);
-        if (place_error != NULL) {
-            error = g_strdup(place_error);
-            break;
-        }
-        g_ptr_array_add(added, (gpointer) visual->id);
+        if (loaded.camera.fields & GRAPHICS_CAMERA_SIZE) camera.size = loaded.camera.camera.size;
+        if (loaded.camera.fields & GRAPHICS_CAMERA_ORTHOGRAPHIC) camera.projection = loaded.camera.camera.projection;
+        world_error = graphics_world_set_camera(attempt, &camera);
+        if (world_error != NULL) error = g_strdup(world_error);
     }
     if (error != NULL) {
-        for (index = 0; index < added->len; index++) {
-            graphics_view_remove(view, g_ptr_array_index(added, index));
-        }
-    } else {
-        view->scene_loaded = TRUE;
+        graphics_world_free(attempt);
+        graphics_loaded_scene_clear(&loaded);
+        return error;
     }
-    g_ptr_array_free(added, TRUE);
-    if (visuals != NULL) g_ptr_array_free(visuals, TRUE);
-    graphics_world_free(world);
+    previous = view->world;
+    view->world = attempt;
+    graphics_loaded_apply_environment(&loaded, attempt, TRUE);
+    world_error = graphics_world_drain(attempt, view->script_invoke, view->script_data);
+    if (world_error != NULL) {
+        graphics_loaded_scene_clear(&loaded);
+        return restore_previous_world(view, previous, attempt, world_error);
+    }
+    world_error = graphics_view_sync(view);
+    if (world_error != NULL) {
+        graphics_loaded_scene_clear(&loaded);
+        return restore_previous_world(view, previous, attempt, world_error);
+    }
+    graphics_world_free(previous);
+    view->scene_loaded = TRUE;
     graphics_loaded_scene_clear(&loaded);
-    return error;
+    return NULL;
 }
 
 const char *graphics_view_describe(GraphicsView *view, const char *id, GraphicsNodeInfo *info)
@@ -1663,10 +2658,65 @@ void graphics_view_set_handlers(GraphicsView *view,
     view->handler_destroy = destroy;
 }
 
+void graphics_view_replace_handlers(GraphicsView *view,
+                                    GraphicsFrameHandler frame,
+                                    GraphicsPointerHandler pointer,
+                                    GraphicsReportHandler report,
+                                    gpointer data,
+                                    GDestroyNotify destroy)
+{
+    if (view == NULL) return;
+    view->frame = frame;
+    view->pointer = pointer;
+    view->report = report;
+    view->handler_data = data;
+    view->handler_destroy = destroy;
+}
+
+void graphics_view_get_handlers(const GraphicsView *view, GraphicsViewHandlers *handlers)
+{
+    if (handlers == NULL) return;
+    memset(handlers, 0, sizeof *handlers);
+    if (view == NULL) return;
+    handlers->frame = view->frame;
+    handlers->pointer = view->pointer;
+    handlers->report = view->report;
+    handlers->data = view->handler_data;
+    handlers->destroy = view->handler_destroy;
+}
+
+void graphics_view_restore_handlers(GraphicsView *view, const GraphicsViewHandlers *handlers)
+{
+    if (view == NULL || handlers == NULL) return;
+    view->frame = handlers->frame;
+    view->pointer = handlers->pointer;
+    view->report = handlers->report;
+    view->handler_data = handlers->data;
+    view->handler_destroy = handlers->destroy;
+}
+
 void graphics_view_set_animating(GraphicsView *view, gboolean animating)
 {
     view->animating = animating;
     if (animating) invalidate(view);
+}
+
+GraphicsWorld *graphics_view_world(GraphicsView *view)
+{
+    return view == NULL ? NULL : view->world;
+}
+
+void graphics_view_set_script_invoke(GraphicsView *view, GraphicsWorldInvoke invoke, gpointer data)
+{
+    if (view == NULL) return;
+    view->script_invoke = invoke;
+    view->script_data = data;
+}
+
+const char *graphics_view_drain(GraphicsView *view)
+{
+    if (view == NULL || view->world == NULL) return "Graphics is unavailable.";
+    return graphics_world_drain(view->world, view->script_invoke, view->script_data);
 }
 
 GtkWidget *graphics_view_new(const char *id, const char *background)
@@ -1677,12 +2727,15 @@ GtkWidget *graphics_view_new(const char *id, const char *background)
     GtkEventController *motion = gtk_event_controller_motion_new();
     view->area = area;
     view->id = g_strdup(id);
-    view->nodes = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, free_node);
+    view->nodes = g_hash_table_new(g_str_hash, g_str_equal);
     view->images = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, free_sprite_image);
-    view->order = g_ptr_array_new();
+    view->order = g_ptr_array_new_with_free_func(free_node);
     view->camera_y = 1.2;
     view->camera_z = 3.4;
     view->fov = 45.0;
+    view->projection = 0;
+    view->camera_size = 5.0;
+    view->world = new_live_world(id);
     parse_background(background, view->clear_color);
     gtk_gl_area_set_required_version(GTK_GL_AREA(area), 3, 3);
     gtk_gl_area_set_has_depth_buffer(GTK_GL_AREA(area), TRUE);

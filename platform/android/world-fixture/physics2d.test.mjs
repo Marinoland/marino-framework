@@ -80,19 +80,17 @@ test("circle collider defaults to sprite dimensions", () => {
   assert.deepEqual(result.calls, ["move2d:player:3.5:0:false"]);
 });
 
-test("unsupported dynamic bodies fail instead of remaining inert", () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "marino-android-physics-"));
-  const fixture = path.join(dir, "test.json");
-  try {
-    writeFileSync(fixture, JSON.stringify({
-      files: { "ui/test.scene": { objects: [
-        { id: "body", components: [{ type: "body2d" }, { type: "circle2d" }] },
-      ] } }, scene: "ui/test.scene",
-    }));
-    const result = spawnSync(native, [fixture], { encoding: "utf8" });
-    assert.notEqual(result.status, 0);
-    assert.equal(result.stderr.trim(), "Dynamic body2d is not yet supported on Android.");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test("dynamic circle falls onto a static box and matches web", () => {
+  const result = run([
+    { id: "floor", x: 0, y: 100, components: [
+      { type: "body2d", motion: "static" },
+      { type: "box2d", width: 200, height: 20 },
+    ] },
+    { id: "ball", x: 0, y: 0, components: [
+      { type: "body2d", motion: "dynamic" },
+      { type: "circle2d", radius: 10 },
+    ] },
+  ], Array.from({ length: 40 }, () => ({ op: "frame", dt: 0.02 })));
+  const ball = result.nodes.find((item) => item.id === "ball");
+  assert.ok(Math.abs(ball.y - 80) < 0.5, `expected ball.y near 80, got ${ball.y}`);
 });

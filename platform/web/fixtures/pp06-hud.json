@@ -1,0 +1,132 @@
+{
+  "files": {
+    "test.scene": {
+      "objects": [
+        {
+          "id": "hud",
+          "components": [
+            {
+              "type": "canvas",
+              "mode": "overlay",
+              "size": {
+                "width": 200,
+                "height": 100
+              }
+            }
+          ],
+          "children": [
+            {
+              "id": "panel",
+              "components": [
+                {
+                  "type": "rect",
+                  "anchorMin": {
+                    "x": 0,
+                    "y": 0
+                  },
+                  "anchorMax": {
+                    "x": 1,
+                    "y": 1
+                  }
+                },
+                {
+                  "type": "sprite",
+                  "width": 8,
+                  "height": 8
+                }
+              ]
+            },
+            {
+              "id": "front",
+              "components": [
+                {
+                  "type": "rect",
+                  "anchorMin": {
+                    "x": 0,
+                    "y": 0
+                  },
+                  "anchorMax": {
+                    "x": 0,
+                    "y": 0
+                  },
+                  "width": 80,
+                  "height": 40,
+                  "pivot": {
+                    "x": 0,
+                    "y": 0
+                  }
+                },
+                {
+                  "type": "button",
+                  "click": {
+                    "function": "front.click()"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "test.scene",
+  "steps": [
+    {
+      "op": "viewport",
+      "width": 200,
+      "height": 100
+    },
+    {
+      "op": "layout",
+      "id": "panel"
+    },
+    {
+      "op": "layout",
+      "id": "front"
+    },
+    {
+      "op": "pointer",
+      "type": "down",
+      "x": 10,
+      "y": 10,
+      "pointerId": 1
+    },
+    {
+      "op": "pointer",
+      "type": "up",
+      "x": 10,
+      "y": 10,
+      "pointerId": 1
+    }
+  ],
+  "expect": {
+    "calls": [
+      "layout:panel:0:0:200:100",
+      "layout:front:0:0:80:40",
+      "click:front:0"
+    ],
+    "nodes": [
+      {
+        "id": "hud",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "panel",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": "hud"
+      },
+      {
+        "id": "front",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": "hud"
+      }
+    ]
+  }
+}

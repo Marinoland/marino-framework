@@ -214,10 +214,18 @@ Because files are evaluated independently, keep top-level code to definitions
 ignored.
 
 The application entry file decides which native components are built.
-`components` is an array of names: `accelerometer`, `ads`, `crypto`, `file`,
-`graphics`, `http`, `oauth`, `sound`, and `workspace`. Each listed name is compiled into that platform's application, and
+`components` is an array of names: `accelerometer`, `ads`, `audio-core`, `crypto`, `file`,
+`file-picker`, `graphics`, `graphics-assets`, `graphics-audio`, `graphics-fx`, `graphics-motion`, `graphics-physics2d`, `graphics-physics3d`, `graphics-snapshot`, `graphics-tilemap`, `graphics-ui`, `http`, `oauth`, `sound`, `workspace`,
+`workspace-core`, `workspace-editor`, and `workspace-transport`. Each listed name is compiled into that platform's application, and
 the host installs the matching object on `api`. A name that is left out is not
-linked or copied, and the script does not see that object. `api.encrypt` and
+linked or copied, and the script does not see that object. `graphics` includes
+`graphics-ui`, `graphics-assets`, `graphics-audio`, `graphics-fx`, `graphics-motion`, `graphics-physics2d`, `graphics-physics3d`, `graphics-snapshot`, and `graphics-tilemap`. `sound` and `graphics-audio` include
+`audio-core`, the shared mixer and PCM WAV decoder. `workspace` includes `workspace-core`, `workspace-editor`, and `workspace-transport`. `file` does not include `file-picker`. Listing `graphics` keeps the scene graph, both physics solvers, tilemaps, effects, motion, cooked meshes, pools, and snapshots,
+builds the graphics control, and builds scene audio on that mixer.
+A name may start with `-` to drop a capability another name would include. `["graphics", "-graphics-physics2d", "-graphics-physics3d"]` keeps the scene graph and leaves out both physics solvers. `["graphics", "-graphics-tilemap", "-graphics-fx", "-graphics-motion"]` keeps sprites and leaves out tilemaps, effects, and motion. `["graphics", "-graphics-assets", "-graphics-snapshot"]` keeps sprites and leaves out cooked meshes, materials, pools, and snapshots. `["file"]` reads and writes storage and leaves out pickers and workspace. `["workspace", "-workspace-editor", "-workspace-transport"]` keeps project documents and leaves out the editor and the host bridge.
+Listing only `graphics-ui`
+builds that control and leaves out world simulation, physics, tilemaps,
+particles, mesh renderers, and the mixer. `graphics-ui`, `graphics-assets`, `graphics-audio`, `graphics-fx`, `graphics-motion`, `graphics-physics2d`, `graphics-physics3d`, `graphics-snapshot`, `graphics-tilemap`, `audio-core`, `file-picker`, `workspace-core`, `workspace-editor`, and `workspace-transport` do not add an `api` object. `sound` adds `api.sound`. A build with neither `sound` nor `graphics-audio` does not compile the mixer. `api.encrypt` and
 `api.decrypt` are installed with `crypto`. `accelerometer` and `ads` are built
 for Android and web. Linux and Windows accept those names and leave
 `api.accelerometer` and `api.ads` unset. Included JSON
@@ -229,6 +237,35 @@ through the application.
 ```json
 "components": ["http", "sound"]
 ```
+
+`tools/component_matrix.py` checks the units below against the Linux, Windows, and Android recipes. A child in **Depends on** is compiled on those hosts only when the parent is selected too. The web build still copies a child module when the parent is left out.
+
+| Component | Depends on | Units |
+| --- | --- | --- |
+| `accelerometer` |  | linux: none; windows: none; android: `AccelerometerApi.kt`; web: `accelerometer-api.js` |
+| `ads` |  | linux: none; windows: none; android: `AdsApi.kt`; web: `ads-api.js` |
+| `audio-core` |  | linux: `sound_mixer.c`; windows: `AudioEngine.cs`, `SoundMixer.cs`, `SoundOutput.cs`; android: `AudioCore.kt`; web: `sound-mixer.js` |
+| `crypto` |  | linux: `crypto_client.c`; windows: `CryptoApi.cs`; android: `CryptoApi.kt`; web: `crypto-api.js` |
+| `file` |  | linux: `file_client.c`; windows: `FileApi.cs`; android: `FileApi.kt`; web: `file-api.js`, `file-hooks.js` |
+| `file-picker` | file | linux: guarded in `file_client.c` (`MARINO_CAP_FILE_PICKER`); windows: `FilePicker.cs`; android: `FilePicker.kt`; web: `file-picker.js` |
+| `graphics` |  | linux: `graphics_api.c`, `graphics_scene.c`, `graphics_schema.c`, `graphics_view.c`, `graphics_world.c`; windows: `GraphicsApi.cs`, `GraphicsCanvas.cs`, `GraphicsDevice.cs`, `GraphicsMotion.cs`, `GraphicsPrimitives.cs`, `GraphicsProjection.cs`, `GraphicsReplication.cs`, `GraphicsSchema.cs`, `GraphicsText.cs`, `GraphicsWorld.cs`, `PlayRealmApi.cs`; android: `GraphicsApi.kt`, `GraphicsExtras.kt`, `GraphicsHud.kt`, `GraphicsMotion.kt`, `GraphicsParticles.kt`, `GraphicsPhysicsHooks.kt`, `GraphicsPhysicsTypes.kt`, `GraphicsProjection.kt`, `GraphicsSchema.kt`, `GraphicsSimHooks.kt`, `GraphicsWorld.kt`, `PlayRealmApi.kt`; web: `graphics-api.js`, `world-late.js`, `world-model.js`, `world-sim.js` |
+| `graphics-assets` | graphics | linux: guarded in `graphics_mesh_assets.inc` (`MARINO_CAP_GRAPHICS_ASSETS`); windows: `GraphicsMaterials.cs`, `GraphicsMeshAssets.cs`; android: `GraphicsAssets.kt`; web: `graphics-assets.js` |
+| `graphics-audio` |  | linux: scene audio in `graphics_world.c`; windows: `GraphicsAudio.cs`; android: scene audio in `GraphicsWorld.kt`; web: `graphics-audio.js` |
+| `graphics-fx` | graphics | linux: guarded in `graphics_pp8.inc` (`MARINO_CAP_GRAPHICS_FX`); windows: `GraphicsParticles.cs`, `GraphicsRibbons.cs`; android: `GraphicsFx.kt`; web: `graphics-fx.js` |
+| `graphics-motion` | graphics | linux: guarded in `graphics_motion.inc` (`MARINO_CAP_GRAPHICS_MOTION`); windows: guarded in `GraphicsMotion.cs` (`MARINO_CAP_GRAPHICS_MOTION`); android: `GraphicsMotionUnit.kt`; web: `graphics-motion.js` |
+| `graphics-physics2d` | graphics | linux: guarded in `graphics_world.c` (`MARINO_CAP_GRAPHICS_PHYSICS2D`); windows: `GraphicsDynamics2d.cs`, `GraphicsPhysics2d.cs`; android: `GraphicsPhysics2d.kt`; web: `graphics-physics2d.js` |
+| `graphics-physics3d` | graphics | linux: guarded in `graphics_world.c` (`MARINO_CAP_GRAPHICS_PHYSICS3D`); windows: `GraphicsPhysics3d.cs`; android: `GraphicsPhysics3d.kt`; web: `graphics-physics3d.js` |
+| `graphics-snapshot` | graphics | linux: guarded in `graphics_snapshot.inc` (`MARINO_CAP_GRAPHICS_SNAPSHOT`); windows: `GraphicsPool.cs`, `GraphicsSnapshot.cs`; android: `GraphicsSnapshot.kt`; web: `graphics-snapshot.js` |
+| `graphics-tilemap` | graphics | linux: guarded in `graphics_pp8.inc` (`MARINO_CAP_GRAPHICS_TILEMAP`); windows: `GraphicsNavigation.cs`, `GraphicsTilemap.cs`; android: `GraphicsTilemap.kt`; web: `graphics-tilemap.js` |
+| `graphics-ui` |  | linux: `graphics_ui_host.c`; windows: `GraphicsUiHost.cs`; android: `GraphicsUi.kt`; web: `graphics-ui.js` |
+| `http` |  | linux: `http_client.c`; windows: `HttpClientApi.cs`; android: `HttpClientApi.kt`; web: `http-client.js` |
+| `oauth` |  | linux: `oauth_client.c`; windows: `OauthApi.cs`; android: `OauthApi.kt`; web: `oauth-browser.js` |
+| `sound` |  | linux: `sound_player.c`; windows: `SoundApi.cs`; android: `SoundApi.kt`; web: `sound-api.js` |
+| `workspace` |  | linux: `workspace_client.c`; windows: `WorkspaceApi.cs`; android: `WorkspaceApi.kt`; web: `workspace-api.js`, `workspace-hooks.js` |
+| `workspace-core` | workspace | linux: guarded in `workspace_client.c` (`MARINO_CAP_WORKSPACE_CORE`); windows: `WorkspaceCore.cs`; android: `WorkspaceCore.kt`; web: `workspace-core.js` |
+| `workspace-editor` | workspace | linux: guarded in `workspace_client.c` (`MARINO_CAP_WORKSPACE_EDITOR`); windows: `WorkspaceEditor.cs`; android: `WorkspaceEditor.kt`; web: `workspace-editor.js` |
+| `workspace-transport` | workspace | linux: guarded in `workspace_client.c` (`MARINO_CAP_WORKSPACE_TRANSPORT`); windows: `WorkspaceTransport.cs`; android: `WorkspaceTransport.kt`; web: `workspace-transport.js` |
+| `net` |  | linux: `net_client.c`; windows: `NetApi.cs`; android: `NetApi.kt`; web: `net-api.js` |
 
 When the entry lists `graphics`, the host adds a `graphics` control and
 `api.graphics`. Place the control with the same `width`, `height`, and
@@ -281,8 +318,8 @@ fields match a control action and are empty. At least one lifecycle action is
 required. Awake runs before `view` returns, parents before children. Start runs
 on the first frame the node is active, then update, then lateUpdate.
 `onDestroy` runs children first. A node created during update starts on the
-following frame. One bad script reports `JavaScript action failed:` and the
-others still run.
+following frame. One bad script reports `JavaScript action failed (<id>):`
+and the message. A timer uses `timer <id>` in that place. The others still run.
 
 `stage.instantiate(description)` adds a part from a component path or an inline
 `components` array and returns its id. `id` may be omitted. `stage.remove(id)`
@@ -399,24 +436,32 @@ first, then their `onDestroy`. A persistent node from the base scene stays. A
 load that throws removes only the nodes it added. `stage.node` includes
 `scene`. An empty path throws `load requires a scene path.`,
 `loadAdditive requires a scene path.`, or `unload requires a scene path.`
-On the Linux player, `find`, `findTag`, `findLayer`, `broadcast`, `after`,
-`every`, `cancel`, `load`, `loadAdditive`, `unload`, `audio`, `mix`,
-`raycast2d`, `overlap2d`, `move2d`, `safeArea`, `tile`, `setTile`, `emit`,
-`timeline`, `path`, `navPath`, `navBlock`, `navClear`, `capture`, `apply`,
-`stats`, `pool`, `acquire`, `release`, `move3d`, `raycast3d`, `replicate`,
-`remote`, and `interest` throw
-`The Linux stage keeps one drawable per id.`
+The Linux player keeps that world for the life of the view. `addComponent`,
+`removeComponent`, `components`, `field`, `setField`, `find`, `findTag`,
+`findLayer`, `broadcast`, `after`, `every`, `cancel`, `load`, `loadAdditive`,
+`unload`, `setPause`, `setTimeScale`, `setFixedStep`, `alpha`, and `time`
+run on it. `setComponentEnabled` applies to every component index.
+`stage.set(id, { enabled: false })` hides that node and its children.
+`stage.set` with `keepWorld` keeps the world pose. On the Linux player,
+`audio`, `mix`, `tile`,
+`setTile`, `emit`, `timeline`, `path`, `navPath`, `navBlock`, `navClear`,
+`capture`, `apply`, `stats`, `pool`, `acquire`, `release`, `move3d`,
+`raycast3d`, `replicate`, `remote`, and `interest` throw
+`The Linux stage keeps one drawable per id.`. `stage.safeArea` returns
+`{ left: 0, top: 0, right: 0, bottom: 0 }` on Linux.
 
 `stage.get(id)` returns the placed part, including `kind`, world position,
 size, rotation, `circle`, `color`, and `image`. Pointer behavior stays in the
 script. A component type the host does not know throws `Unknown component type`
 and the quoted type.
 
-Studio play, on the web build, runs the open scene in a same-origin sandbox
-iframe. The realm's `api` has graphics, sound, input, and file storage, plus
-accelerometer and http when the project lists them. It has no `workspace`.
-Stop drops that realm and reloads the editor world from the document. An
-unsaved edit made before play stays in the document. A player build outside
+Studio play on the web build runs the open scene in a same-origin sandbox
+iframe. Native Studio builds start a second script context with the same `api`
+surface through `api.playRealm`: JavaScriptCore on Linux, Jint on Windows, and
+Rhino on Android. The realm's `api` has graphics, sound, input, and file
+storage, plus accelerometer and http when the project lists them. It
+has no `workspace`. Stop drops that realm and reloads the editor world from
+the document. An unsaved edit made before play stays in the document. A player build outside
 Studio still reports a script error on the status line. In Studio the console
 row is `<id>: <message>` and the hierarchy selects that node when it exists.
 
@@ -510,17 +555,16 @@ world units on a world sprite, and they shrink when they would leave no center.
 `tile` repeats the UV across the rectangle. `tile` and `slice` together throw
 `sprite does not support tile and slice together.` A slice without a texture
 size throws `sprite slice needs a texture size.` The web draw list records the
-frame UV, the flip, the nine parts, tile repeat, and the world pose. Windows
-also renders these sprite features. Linux and Android players sample UV from
-`image#name` and draw one quad per sprite node.
+frame UV, the flip, the nine parts, tile repeat, and the world pose. Linux,
+Windows, and Android players render these sprite features.
 
 A sprite may set `lit` to true. A lit world sprite multiplies its color by up
 to four point or spot lights, using the sprite's world position and that
 light's attenuation. A point light on the sprite with intensity 1 leaves the
 tint unchanged. At distance `range` the tint is half. Directional lights add
 color times intensity and do not count toward the four. Screen sprites ignore
-`lit`. Omitted `lit` stays unlit. Linux, Windows, and Android still draw the
-unlit sprite.
+`lit`. Omitted `lit` stays unlit. Linux, Windows, and Android tint lit world
+sprites with the same four-light rule as the web draw list.
 
 A camera may set `projection` to `perspective` or `orthographic`. It defaults
 to `perspective`. Orthographic `size` is the vertical half-extent in world
@@ -566,8 +610,8 @@ before `lateUpdate`. A frame contributes at most 0.1 seconds before that sample.
 
 A track path `bone:<name>.rotationX`, `rotationY`, `rotationZ`, `x`, `y`, or
 `z` writes that bone's local pose. Scale uses `scaleX`, `scaleY`, and
-`scaleZ`. The name is a node id. On platforms with skinning, the skin palette
-runs after that sample. Windows supports bone pose tracks but not mesh skinning.
+`scaleZ`. The name is a node id. The skin palette runs after that sample on all
+four hosts. Windows, Linux, and Android sample bone pose tracks.
 
 An `animator` component lists `clips`, `states`, `default`, `transitions`, and
 `parameters`. A state has `name`, `clip`, `speed`, and `loop` (default true).
@@ -576,9 +620,7 @@ An `animator` component lists `clips`, `states`, `default`, `transitions`, and
 time, and `duration` is stored on the transition. `stage.setParameter(id, index, name, value)`
 writes a number or a boolean. `stage.setTrigger(id, index, name)` sets a
 trigger. The animator clears that trigger after a transition fires.
-`stage.animator(id)` returns `{ state, time }` for the first animator. On the
-Linux player, `setParameter`, `setTrigger`, and `animator` throw
-`The Linux stage keeps one drawable per id.`
+`stage.animator(id)` returns `{ state, time }` for the first animator.
 
 A clip may include `events`. Each event has `time` and `function`. The function
 runs once when playback crosses that time, with `event.type` `clip`,
@@ -597,6 +639,7 @@ paths present in the left clip are written when blending between clips.
 
 `api.sound.play` still uses one legacy voice and still interrupts it.
 `api.sound.stop()` stops that voice. Component `audio` voices are separate.
+When `sound` and scene audio are both built, they share one mixer.
 `playOnAwake` starts the clip after awake when the node is active.
 `stage.audio(id, "play" | "stop")` starts or stops that node. `volume` and
 `spatial` are 0 through 1. `pitch` is greater than 0. `group` is `master`,
@@ -605,11 +648,11 @@ Heard volume is the voice, its group, and master. The legacy voice uses
 master only. An unknown group throws `Unknown mix group '<name>'.`
 `spatial` of 1 at distance 10 with `reference` 5 has gain 0.5. The listener
 is the first active `listener` component, or the camera when none exists.
-Windows mixes up to 32 component voices with a separate legacy voice when the
-project includes both `graphics` and `sound`. Component clips can use the built-in
-sound names or embedded 8-bit/16-bit mono/stereo PCM WAV files; referenced scene
-clips are embedded automatically. Legacy WAV playback falls back to Windows
-`PlaySound` for other formats, outside the mixer and its master gain.
+Windows, Linux, and Android mix up to 32 component voices with a separate
+legacy voice. Windows component clips can use the built-in sound names or
+embedded 8-bit/16-bit mono/stereo PCM WAV files; referenced scene clips are
+embedded automatically. Legacy WAV playback falls back to Windows `PlaySound`
+for other formats, outside the mixer and its master gain.
 
 A `body2d` is `static`, `kinematic`, or `dynamic`. It needs a `box2d` or a
 `circle2d`, or load throws `body2d '<id>' requires a box2d or circle2d.`
@@ -620,13 +663,12 @@ create contacts. `character2d` moves with `stage.move2d`. Overlap messages
 are `onCollisionEnter`, `onCollisionExit`, `onTriggerEnter`, and
 `onTriggerExit`. A trigger does not resolve. These solvers run in the web
 world and Windows. Windows also supports the queries, character movement against
-static and kinematic bodies, 2D materials, and layer matrices. Windows reports
-solid contacts observed during resolution or a fast sweep, even when the solver
-has already separated the shapes. Android supports character movement; Linux
-and Android do not step the dynamic solver yet.
-On Windows, `stage.setGravity({ x, y })`, `stage.setPhysicsMatrix(rows)`,
-`stage.setVelocity(id, vx, vy)`, and `stage.bodyState(id)` configure or inspect
-the 2D simulation. A matrix has 32 strings of 32 characters; a layer pair
+static and kinematic bodies, 2D materials, and layer matrices. Windows, Linux,
+and Android report solid contacts observed during a fast sweep, even when the
+solver has already separated the shapes. All four hosts step the 2D solver and
+expose `stage.setGravity({ x, y })`, `stage.setPhysicsMatrix(rows)`,
+`stage.setVelocity(id, vx, vy)`, `stage.bodyState(id)`, `stage.raycast2d`,
+`stage.overlap2d`, and `stage.move2d`. They configure or inspect the 2D simulation. A matrix has 32 strings of 32 characters; a layer pair
 collides only when both corresponding characters are `1`.
 
 `body3d` uses the same `static`, `kinematic`, and `dynamic` motions. It needs
@@ -643,22 +685,27 @@ the closest hit `{ id, x, y, z, nx, ny, nz, distance }` or null.
 `gravity` true adds the 3D gravity each fixed step. The capsule does not
 rotate the node and pushes no dynamic body. Windows supports 3D box, sphere,
 and vertical capsule bodies, collision and trigger events, character gravity,
-`move3d`, and primitive `raycast3d`. Windows also exposes
-`setVelocity3d(id, vx, vy, vz)` and `bodyState3d(id)`. Its primitive colliders
-are axis-aligned and its dynamic simulation is discrete and does not rotate
+`move3d`, and primitive `raycast3d`, plus `mesh3d` and terrain static
+colliders. Linux and Android support 3D bodies, sphere and box contacts,
+capsule movement bounds, static `mesh3d` and terrain colliders, character
+gravity, `move3d`, `raycast3d`, `setVelocity3d(id, vx, vy, vz)`, and
+`bodyState3d(id)`. All four expose those stage methods. Primitive colliders
+are axis-aligned and the dynamic simulation is discrete and does not rotate
 bodies. Characters can step onto low collider bounds, but slope limits and
-precise curved-surface character collision are not yet implemented. Windows
-does not yet support `mesh3d` or terrain colliders. Linux and Android do not
-step the 3D solver; on Linux, `move3d` and `raycast3d` throw the flat-stage
-sentence.
+precise curved-surface character collision are not yet implemented. Linux and
+Android do not yet raise 3D collision or trigger events.
 
 An `ik2` component names `upper`, `lower`, and `end` node ids, and a `target`
 id or `{ x, y, z }`. After animation, the solver writes local positions so
 `end` reaches an in-reach target. Outside reach the arm points at the target
 and stays straight. The bend prefers the current elbow direction.
-Windows solves in world space with rotated and nonuniformly scaled parents.
-A point target is an offset in world axes from `upper`; an id refers to the
-target node's world position. The nodes must form `upper` -> `lower` -> `end`.
+Linux and Android match Web: the solver uses each bone's local position for
+its length and hint, and an id target subtracts the `upper` world position
+from the target node world position. Solved elbow and end offsets are written
+to local positions. Windows solves in world space with rotated and
+nonuniformly scaled parents. A point target is an offset in world axes from
+`upper`; an id refers to the target node's world position. The nodes must form
+`upper` -> `lower` -> `end`.
 The solver changes positions, not bone rotations, and skips missing or
 zero-length chains.
 
@@ -670,34 +717,38 @@ up and ignores `safe`. `canvas.safe` insets overlay and camera canvases by
 pointer down. The front widget wins. `blocks` defaults to true and consumes
 that pointer.
 
-Windows supports canvas and rect layout for sprite draws, including nested
-canvases, viewport resizing, component inspection, and snapshots. Button,
-slider, and toggle pointer actions are supported; nonblocking widgets also
-track drag and release while forwarding pointer events. Widgets without an
-enabled sprite draw default visuals; a button displays its label when its
-`font` names a cooked font. An enabled sprite suppresses default widget visuals
-so authored appearances remain unchanged. World canvases render sprites, text,
-and default widgets as transformed planes using the active camera; pointer
-input intersects the same plane. Child rectangles inherit their parents' 3D
-rotation, scale, and depth within the canvas. World-canvas visuals depth-test
-against meshes without writing depth;
-widget hits use the same rendered primitive or imported triangles for mesh occlusion.
-Material alpha cutouts also affect widget occlusion.
-Captured slider drags continue through occlusion. Camera-mode layout does not
-select a camera.
+Windows, Linux, and Android support canvas and rect layout for sprite draws,
+including nested canvases, viewport resizing, component inspection, and
+snapshots. Button, slider, and toggle pointer actions are supported; nonblocking
+widgets also track drag and release while forwarding pointer events. Widgets
+without an enabled sprite draw default visuals; a button displays its label when
+its `font` names a cooked font. An enabled sprite suppresses default widget
+visuals so authored appearances remain unchanged. World canvases render
+sprites, text, and default widgets as transformed planes using the active camera
+on Windows; Linux and Android place them at the laid-out screen coordinates.
+Pointer input intersects the same plane, and child rectangles inherit their
+parents' 3D rotation, scale, and depth within the canvas on Windows.
+World-canvas visuals depth-test against meshes without writing depth; widget
+hits use the same rendered primitive or imported triangles for mesh occlusion.
+Material alpha cutouts also affect widget occlusion. Captured slider drags
+continue through occlusion. Camera-mode layout does not select a camera.
+On Android, system bar and cutout insets feed `stage.safeArea()` so a `canvas`
+with `safe` true moves inside the bars.
 
 A `text` component draws glyphs from a cooked font. `font` is that file's
 path. An empty path draws nothing. `size` is in pixels. Omitted `size` uses
 the font's cooked size. `align` is `left`, `center`, or `right`. `space` is
 `screen` or `world`. Omitted `anchorX` and `anchorY` follow the align.
 `stage.set(id, { text })` writes the string. A value that is not a string
-throws `text must be a string.` The web and Windows draw lists record one
-sprite per glyph. Windows applies cooked glyph offsets, positions world text
-lines downward, inherits node scale and rotation, and aligns screen text
-inside its canvas rect.
+throws `text must be a string.` The web, Windows, Linux, and Android draw lists
+record one sprite per glyph. Windows applies cooked glyph offsets, positions
+world text lines downward, inherits node scale and rotation, and aligns screen
+text inside its canvas rect. Linux and Android place each glyph at the
+`layoutText` position from the node pose and draw the cooked font image.
 For a font imported from `assets/ui.ttf`, Windows accepts `assets/ui.ttf`,
 `imported/assets/ui.ttf.json`, or `imported/assets/ui.ttf.png` as `font`.
-Linux and Android do not yet render text components.
+Linux and Android load the cooked font JSON and PNG from embedded resources
+when a text or button component names it.
 
 A camera component adds `near`, `far`, `rect`, `clear`, `mask`, and `depth`.
 `near` must be greater than 0 and less than `far`. Cameras draw in increasing
@@ -730,14 +781,16 @@ discards fragments below that alpha, including for world-canvas input.
 A `lod` component lists `levels` of `{ mesh, distance }`, sorted by increasing
 distance. The draw uses the first level whose distance is greater than the
 camera distance. The last level draws past the last distance. The web draw
-list records that mesh. The players still draw the node's own mesh.
+list records that mesh, and all four players draw that chosen mesh.
 
 A `skin` component names a cooked mesh, a material, and `bones` as node ids.
 The cooker writes bone names, inverse bind matrices, and four joint weights
 that sum to 1. More than 64 bones throws `Skin '<path>' exceeds 64 bones.`
 A glTF morph or an extension still throws
-`Mesh import supports static glTF meshes.` The web palette test moves a
-weighted vertex. The players still draw the unskinned mesh.
+`Mesh import supports static glTF meshes.` All four hosts compute the palette
+from bone node world poses times inverse bind matrices, apply it to the cooked
+mesh vertices after clip sampling, and draw the deformed mesh. A missing bone
+skips its weight.
 
 A `light` is `directional`, `point`, or `spot`. Intensity defaults to 1,
 range to 10, and spot `angle` to 30. A scene with no light keeps
@@ -745,13 +798,17 @@ range to 10, and spot `angle` to 30. A scene with no light keeps
 Extra lights past 4 are dropped and one log says `Light limit is 4.`
 `light.shadow` asks for one 1024 depth pass before the color pass.
 `application.quality.shadows` defaults to true. False skips that pass. A
-non-boolean throws. The web pass planner records the passes. The players
-still draw with the historical light.
+non-boolean throws. All four pass planners record the depth and color passes.
+Lit world sprites are tinted on the CPU on all four hosts. Mesh shaders keep
+the historical light `normalize(0.4, 0.8, 0.5)`.
 
 Scene `fog` is `{ color, mode, start, end }` or `mode` `exp` with `density`.
 Linear fog at the midpoint of `start` and `end` is 0.5. Omitted fog leaves
 meshes unchanged. Scene `sky` is `#RRGGBB` or six face paths. The graphics
-control background remains the fallback when `sky` is omitted.
+control background remains the fallback when `sky` is omitted. Web, Linux,
+Windows, and Android mix mesh colors toward fog by camera distance and clear
+with the sky color when one is set. The color pass plan marks `samples: true`
+after a depth pass; the GL players do not yet sample a shadow map.
 
 Consecutive sprites that share an image, filter, wrap, and shader batch.
 A sliced sprite stays in its own run. Batching does not change draw order.
@@ -769,9 +826,9 @@ sprites keep their existing priority over meshes. Transparent
 mesh texels with zero alpha pass world-canvas pointer input through; nonzero
 alpha blocks it. Linux and Android draw each mesh in node order.
 Opaque unskinned meshes that share a mesh and a material
-group into one instanced call. A different mesh, material, or an alpha blend
-starts another group. Ten identical boxes are one call on the web. The
-players submit one draw per node.
+group into one instanced call on all four players. A different mesh, material,
+or an alpha blend starts another group. Alpha blend stays its own draw,
+farther first. Ten identical boxes are one call on every player.
 
 A `.tileset.json` file lists frames and which ids are solid. A `tilemap`
 stores `cell`, `columns`, `rows`, and row-major `data`. Empty cells are 0.
@@ -800,8 +857,8 @@ component plays `source` when `playOnAwake` is true. Crossing a track time
 enters that animator state, plays a sound, or loads a scene. A missing
 handler logs `Timeline track '<kind>' is unavailable.`
 `stage.timeline(id, "play" | "pause" | "stop")` controls the clock. `stop`
-sets the clock to 0. Windows loads timeline JSON from embedded resources and
-supports animator, sound, and scene-load tracks. Sound tracks require the
+sets the clock to 0. Web, Windows, Linux, and Android step timelines and
+support animator, sound, and scene-load tracks. Sound tracks require the
 `sound` capability and use the existing single voice; WAV files must be listed
 in the project's `resources`.
 
@@ -809,19 +866,21 @@ in the project's `resources`.
 `anchorX` and `anchorY` on the first body. `lower` and `upper` are optional
 degree limits. A missing other node throws
 `Joint '<id>' is missing '<other>'.` Joints, tile boxes, particles, trails,
-and timelines step in the web world. Windows also steps 2D joints, tile boxes,
-particles, trails, and timelines; Android steps particles. Windows interpolates particle
-size and color toward `sizeEnd` and `colorEnd`. Android does not step trails,
-tile boxes, or timelines. Linux leaves the other
-component types in
-`graphics-components.json` unread when they are not a sprite, mesh, camera,
-script, stick, touch button, or animator. The rest of the scene still loads.
-A type outside that list throws `Unknown component type` and the quoted type.
+lines, timelines, parallax, and follow step in the web world. Linux, Windows,
+and Android also step particles, trails, lines, timelines, parallax, and
+follow. Windows, Linux, and Android interpolate particle size and color toward
+`sizeEnd` and `colorEnd`. Web, Linux, and Android draw camera-facing ribbon
+records with depth testing. Tile boxes still step only on web and Windows.
+Linux, Windows, and Android store every type and field in
+`graphics-components.json`. A type a host does not step yet keeps its fields.
+A type outside that schema throws `Unknown component type` and the quoted type.
 
 `stage.path` runs A* on a tilemap. Cardinal steps cost 1. A diagonal costs
 1.414 when both adjacent cardinals are open. Solid tiles block. The result
 includes the start and the goal, or null. The search stops after
-`columns * rows` expansions. Grid pathfinding runs in the web world and Windows.
+`columns * rows` expansions. Grid pathfinding runs in the web world, Windows,
+Linux, and Android. Linux and Android worlds also load cooked `.nav` documents
+from resources on first use.
 
 A mesh import may set `nav` to `{ walkable, cell, height, radius, slope, step }`.
 `walkable` true writes `imported/<path>.nav` as polygons of indices,
@@ -830,20 +889,20 @@ A point farther than `2 * cell` from the nearest polygon center returns null.
 Windows loads cooked `.nav` files from embedded resources on first use and
 supports `stage.navPath`, `stage.navBlock`, and `stage.navClear`. Obstacles
 block centers inside the given radius until cleared; a missing navmesh returns
-null for a path and makes block/clear no-ops. Both Windows and web return the
+null for a path and makes block/clear no-ops. Windows, Linux, Android, and web return the
 center path without funnel smoothing because the cooked format does not store
-polygon boundaries. Linux rejects these calls, and Android keeps them off this
-build.
+polygon boundaries.
 
 `stage.capture()` returns JSON for living nodes: pose and component fields.
 Mesh buffers, particle state, trail samples, and timer ids are omitted. `stage.apply(json)`
 writes those onto matching ids. An unknown id is skipped. A bad script field
 throws and changes nothing. The game stores the string with `api.file`.
-On Windows, capture and apply support the component types implemented by that
-player, with local poses and indexed components. Apply accepts a JSON string or
-an object and validates the whole snapshot before committing. Current physics
-velocities, particles, trail samples, timeline clocks, and animation playback are not saved
-by Windows capture and remain live when omitted from an applied snapshot.
+On Windows, Linux, and Android, capture and apply support the component types
+implemented by that player, with local poses and indexed components. Apply
+accepts a JSON string or an object and validates the whole snapshot before
+committing. Current physics velocities, particles, trail samples, timeline
+clocks, and animation playback are not saved by native capture and remain live
+when omitted from an applied snapshot.
 Edited tile data is saved even when it came from a `dataFile`.
 Cross-platform snapshots require matching component indices and supported
 fields; Windows accepts web's default camera and mesh settings but rejects
@@ -874,14 +933,15 @@ the list. When it is absent, every `.scene` is embedded. In a player,
 project. An empty path still throws `load requires a scene path.`
 
 `quality.msaa` is 1, 2, or 4. Anything else throws `msaa must be 1, 2, or 4.`
-The default is 1. WebGL2, D3D11, and GLES request that count. If the device
-refuses, the renderer uses 1 and logs `MSAA <n> is unavailable.`
+The default is 1. WebGL2, OpenGL, D3D11, and GLES request that count. If the
+device refuses, the renderer uses 1 and logs `MSAA <n> is unavailable.`
 
 `quality.grade` true enables a color matrix. `player.grade` is
 `{ contrast, brightness, saturate }`. Contrast and saturate are positive.
 Brightness is -1 through 1. Contrast 1, brightness 0, and saturate 1 leave a
-color unchanged. Brightness 1 pushes a mid-gray channel to 1. The web math
-covers that matrix. The full-control pass is not running on a device.
+color unchanged. Brightness 1 pushes a mid-gray channel to 1. When grade is
+on, all four players draw the scene to an offscreen frame and run a full-screen
+color pass with that matrix before present.
 
 A `follow` component moves its node toward `target` after lateUpdate.
 `smooth` defaults to 0.15 seconds. `deadX`, `deadY`, and `deadZ` default to
@@ -912,8 +972,10 @@ body. `stage.release` or `remove` on the host sends `{ kind: "remove", id }`.
 the owner of that node. Other callers are dropped. The host may call any
 replicated node. `stage.interest(id, radius)` sets a sphere. Peers whose owned
 node is outside it do not receive state for that id. Spawn and remove still go
-to every peer. Radius 0 means everyone. On Linux those calls throw the
-flat-stage sentence.
+to every peer. Radius 0 means everyone. All four hosts validate these calls.
+This build has no native peer transport, so native hosts record the replicated
+paths and interest spheres, and `stage.remote` returns false for an unknown
+id.
 
 A heightmap import reads a PNG. `size` is the world width, `height` is the
 world height of a white pixel, and `columns` is an integer from 2 through
@@ -930,7 +992,7 @@ A prefab instance may list `removed` child ids. The web loader skips those
 children, as do the native scene loaders. Apply copies an overridden field
 onto the prefab and clears it on the instance.
 
-Scenes, sprites, meshes, cameras, and scripts are the game surface, and `framework/game_engine.md` is the plan for the rest of that surface.
+Scenes, sprites, meshes, cameras, and scripts are the game surface.
 
 Scripts also have global `dom` and `api` objects. `dom` is access to UI
 elements: `getText`/`setText`, `getValue`/`setValue`, `getChecked`/`setChecked`,
@@ -984,17 +1046,16 @@ call returns a thenable. The options object is optional and accepts `headers`,
 `body`, and `timeout` (milliseconds, default 30000). A resolved response is
 `{ ok, status, statusText, headers, body, url }`. HTTP error statuses resolve;
 transport and validation failures reject with a string. Only absolute `http`
-and `https` URLs are accepted. When the entry lists `file`, `api.file` provides cross-platform file access.
-Interactive methods show native file pickers: `api.file.open(options)` resolves to
-`{ ok, canceled, name, content, path, handle }`, while `api.file.save(options)`
-and `api.file.saveAs(options)` resolve to `{ ok, canceled, name, path, handle }`.
-On the web, `api.file` uses the File System Access API with progressive fallback
-to file upload and download elements. `api.file.storage` (also aliased on
-`api.file`) provides sandboxed storage without user dialogs: `read(path)`,
-`write(path, content)`, `delete(path)`, `exists(path)`, and `list(path)`.
+and `https` URLs are accepted. When the entry lists `file`, `api.file` provides sandboxed storage without user dialogs: `read(path)`,
+`write(path, content)`, `delete(path)`, `exists(path)`, and `list(path)`, also available on `api.file.storage`.
 Storage is scoped to application data on native platforms and to the Origin
-Private File System (OPFS) with localStorage fallback on the web. When the entry
-lists `workspace`, `api.workspace` reads and writes projects. Every call returns
+Private File System (OPFS) with localStorage fallback on the web. Listing `file` does not include file pickers.
+When the entry also lists `file-picker`, `api.file.open(options)` resolves to
+`{ ok, canceled, name, content, path, handle }`, and `api.file.save(options)`
+and `api.file.saveAs(options)` resolve to `{ ok, canceled, name, path, handle }`.
+On the web, the picker uses the File System Access API with progressive fallback
+to file upload and download elements. Without `file-picker`, those three methods reject with `File pickers are not in this build.`
+When the entry lists `workspace`, `api.workspace` reads and writes projects. `workspace-core` is the document methods, `workspace-editor` is import, build, run, stop, and preview, and `workspace-transport` is the host bridge those editor commands use. A missing unit rejects with `Workspace documents are not in this build.`, `Workspace editor is not in this build.`, or `Workspace transport is not in this build.` Every call returns
 a thenable. `projects()` resolves to sorted absolute project-directory paths.
 On desktop and web, projects can be opened from any directory; the entry file
 is named after its directory, for example

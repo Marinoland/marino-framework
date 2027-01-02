@@ -1,0 +1,380 @@
+{
+  "files": {
+    "test.scene": {
+      "objects": [
+        {
+          "id": "ball",
+          "y": 4,
+          "components": [
+            {
+              "type": "body2d",
+              "motion": "dynamic",
+              "mass": 1
+            },
+            {
+              "type": "circle2d",
+              "radius": 0.5
+            },
+            {
+              "type": "material2d",
+              "friction": 0.2,
+              "bounce": 0
+            }
+          ]
+        },
+        {
+          "id": "floor",
+          "y": -0.5,
+          "components": [
+            {
+              "type": "body2d",
+              "motion": "static"
+            },
+            {
+              "type": "box2d",
+              "width": 4,
+              "height": 1
+            }
+          ]
+        },
+        {
+          "id": "dot",
+          "x": 5,
+          "components": [
+            {
+              "type": "body2d",
+              "motion": "static"
+            },
+            {
+              "type": "circle2d",
+              "radius": 1
+            }
+          ]
+        },
+        {
+          "id": "hero",
+          "x": 0,
+          "y": 0.5,
+          "components": [
+            {
+              "type": "character2d",
+              "radius": 0.5,
+              "height": 1,
+              "step": 0.4,
+              "slope": 50
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "test.scene",
+  "steps": [
+    {
+      "op": "setGravity",
+      "x": 0,
+      "y": -10
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "frame",
+      "dt": 0.02
+    },
+    {
+      "op": "bodyState",
+      "id": "ball"
+    },
+    {
+      "op": "raycast2d",
+      "x": 0,
+      "y": 0,
+      "dx": 1,
+      "dy": 0
+    },
+    {
+      "op": "overlap2d",
+      "x": 5,
+      "y": 0,
+      "radius": 0.2
+    },
+    {
+      "op": "move2d",
+      "id": "hero",
+      "dx": 2,
+      "dy": 0
+    }
+  ],
+  "expect": {
+    "calls": [
+      "bodyState:ball:{\"x\":0,\"y\":0.5,\"vx\":0,\"vy\":0,\"rotation\":0}",
+      "raycast2d:{\"x\":0,\"y\":0,\"nx\":0,\"ny\":-1,\"distance\":0,\"id\":\"ball\"}",
+      "overlap2d:[\"dot\"]",
+      "move2d:hero:2:0.5:true"
+    ],
+    "nodes": [
+      {
+        "id": "ball",
+        "x": 0,
+        "y": 0.5,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "floor",
+        "x": 0,
+        "y": -0.5,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "dot",
+        "x": 5,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "hero",
+        "x": 2,
+        "y": 0.5,
+        "z": 0,
+        "parent": ""
+      }
+    ]
+  }
+}

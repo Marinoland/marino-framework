@@ -90,12 +90,43 @@ def same_number(left: object, right: object) -> bool:
     return left == right
 
 
+def split_call(text: str) -> tuple[str, object] | None:
+    for index, character in enumerate(text):
+        if character not in "{[":
+            continue
+        try:
+            return text[:index], json.loads(text[index:])
+        except json.JSONDecodeError:
+            continue
+    return None
+
+
+def differ_calls(expected: list, got: list) -> str:
+    if not isinstance(got, list):
+        return "calls must be an array"
+    if len(got) != len(expected):
+        return f"calls {got!r} != {expected!r}"
+    for index, (want, have) in enumerate(zip(expected, got)):
+        if want == have:
+            continue
+        wanted = split_call(want) if isinstance(want, str) else None
+        actual = split_call(have) if isinstance(have, str) else None
+        if wanted is not None and actual is not None and wanted[0] == actual[0]:
+            difference = differ_value(wanted[1], actual[1], f"calls[{index}]")
+            if not difference:
+                continue
+            return difference
+        return f"calls[{index}] {have!r} != {want!r}"
+    return ""
+
+
 def differ(oracle: dict, actual: dict) -> str:
     for key in ("calls", "nodes"):
         if key not in actual:
             return f"missing {key}"
-    if actual["calls"] != oracle["calls"]:
-        return f"calls {actual['calls']!r} != {oracle['calls']!r}"
+    difference = differ_calls(oracle["calls"], actual["calls"])
+    if difference:
+        return difference
     left = oracle["nodes"]
     right = actual["nodes"]
     if not isinstance(left, list) or not isinstance(right, list):

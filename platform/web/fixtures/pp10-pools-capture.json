@@ -1,0 +1,120 @@
+{
+  "files": {
+    "ui/test.scene": {
+      "objects": []
+    },
+    "ui/shot.component": {
+      "components": [
+        {
+          "type": "script",
+          "awake": {
+            "function": "pawn.awake()"
+          },
+          "onEnable": {
+            "function": "pawn.enable()"
+          },
+          "onDisable": {
+            "function": "pawn.disable()"
+          }
+        }
+      ],
+      "children": [
+        {
+          "id": "child",
+          "x": 2,
+          "components": [
+            {
+              "type": "script",
+              "awake": {
+                "function": "child.awake()"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "ui/test.scene",
+  "steps": [
+    {
+      "op": "pool",
+      "path": "ui/shot.component",
+      "count": 1
+    },
+    {
+      "op": "acquire",
+      "pool": "pool-1",
+      "x": 10,
+      "y": 20,
+      "z": 0
+    },
+    {
+      "op": "acquire",
+      "pool": "pool-1",
+      "x": 30,
+      "y": 40,
+      "z": 0
+    },
+    {
+      "op": "release",
+      "id": "node-1"
+    },
+    {
+      "op": "acquire",
+      "pool": "pool-1",
+      "x": 50,
+      "y": 60,
+      "z": 0
+    },
+    {
+      "op": "stats"
+    }
+  ],
+  "expect": {
+    "calls": [
+      "awake:node-1:0",
+      "awake:node-2:0",
+      "pool:pool-1",
+      "onEnable:node-1:0",
+      "acquire:node-1",
+      "awake:node-3:0",
+      "awake:node-4:0",
+      "onEnable:node-3:0",
+      "acquire:node-3",
+      "onDisable:node-1:0",
+      "onEnable:node-1:0",
+      "acquire:node-1",
+      "stats:{\"frameMs\":0,\"scriptMs\":0,\"fixedSteps\":0,\"nodes\":4,\"drawCalls\":0,\"batches\":0}"
+    ],
+    "nodes": [
+      {
+        "id": "node-1",
+        "x": 50,
+        "y": 60,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "node-2",
+        "x": 52,
+        "y": 60,
+        "z": 0,
+        "parent": "node-1"
+      },
+      {
+        "id": "node-3",
+        "x": 30,
+        "y": 40,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "node-4",
+        "x": 32,
+        "y": 40,
+        "z": 0,
+        "parent": "node-3"
+      }
+    ]
+  }
+}

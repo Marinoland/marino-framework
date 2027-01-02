@@ -1,4 +1,5 @@
 import { controlFace, effectiveColors } from "./colors.js";
+import { mountGraphicsControl } from "./graphics-ui-hook.js";
 import { assignDragSource, contextItems } from "./host-model.js";
 import { mountJavascriptEditor } from "./javascript-highlight.js";
 import { buttonIconNames, resolveControlVisibility, resolveLayoutType } from "./ui-config.js";
@@ -951,18 +952,8 @@ function renderControlContent(controlId, controls, status, actionRuntime, dom, t
       canvas.className = "wireframe-surface";
       return canvas;
     }
-    case "graphics": {
-      const canvas = document.createElement("canvas");
-      canvas.className = "graphics-surface";
-      canvas.dataset.graphicsId = controlId;
-      if (typeof control.backgroundColor === "string") {
-        canvas.dataset.graphicsBackground = control.backgroundColor;
-      }
-      if (typeof control.scene === "string" && control.scene !== "") {
-        canvas.dataset.graphicsScene = control.scene;
-      }
-      return canvas;
-    }
+    case "graphics":
+      return mountGraphicsControl(controlId, control);
     case "scrollPanel": {
       const panel = document.createElement("section");
       panel.className = "scroll-panel";

@@ -1,19 +1,5 @@
 namespace Marino.Windows;
 
-sealed class Particle2d
-{
-    internal double X;
-    internal double Y;
-    internal double Z;
-    internal double Vx;
-    internal double Vy;
-    internal double Age;
-    internal double Life;
-    internal double Size;
-
-    internal Particle2d Clone() => (Particle2d)MemberwiseClone();
-}
-
 sealed partial class GraphicsWorld
 {
     static string ParticleColor(string start, string end, double progress)
@@ -34,7 +20,19 @@ sealed partial class GraphicsWorld
             "color", "colorEnd", "max", "space", "sortingLayer", "order", "enabled",
         }, "particles");
         var result = new GfxComponent { Type = "particles", Space = "world" };
-        if (source.Has("image")) result.Image = ReadImage(source.Get("image"));
+        if (source.Has("image"))
+        {
+            string text = ReadTextValue(source.Get("image"), "image");
+            if (text.Length == 0) result.Image = "";
+            else
+            {
+                try { result.Image = SpriteImages.Load(text); }
+                catch (Exception)
+                {
+                    result.Image = text;
+                }
+            }
+        }
         if (source.Has("frame")) result.Frame = ReadTextValue(source.Get("frame"), "frame");
         if (source.Has("rate")) result.ParticleRate = Finite(source.Get("rate"), "rate");
         if (source.Has("life")) result.ParticleLife = Positive(Finite(source.Get("life"), "life"), "life");

@@ -8,7 +8,7 @@ import test from "node:test";
 import { encodeMesh } from "../../web/world-sim.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const native = path.join(here, "bin", "world-fixture.dll");
+const native = process.env.MARINO_WORLD_FIXTURE || path.join(here, "bin", "world-fixture.dll");
 const tools = path.resolve(here, "..", "..", "..", "tools");
 const asset = "imported/assets/triangle.gltf.mesh";
 

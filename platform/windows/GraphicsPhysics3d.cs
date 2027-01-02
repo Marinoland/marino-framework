@@ -20,6 +20,7 @@ sealed partial class GraphicsWorld
         internal Point3 Position, Velocity;
         internal double Width, Height, Depth, Radius, Friction, Bounce;
         internal bool Trigger;
+        internal float[]? Mesh;
         internal double InvMass => Motion == "dynamic" ? 1 / Component.PhysicsMass : 0;
         internal double HalfSegment => Shape == "capsule" ? Math.Max(0, Height / 2 - Radius) : 0;
     }
@@ -33,6 +34,15 @@ sealed partial class GraphicsWorld
     }
     readonly record struct ContactKey3d(string A, string B, bool Trigger);
     List<ContactKey3d> contacts3d = new();
+
+    static GfxComponent NormalizeMesh3d(RawObject source, string type)
+    {
+        RejectUnknown(source, new[] { "mesh", "enabled" }, type);
+        var stored = new GfxComponent { Type = type, Enabled = true };
+        if (source.Has("mesh")) stored.MeshPath = ReadTextValue(source.Get("mesh"), "mesh");
+        if (source.Has("enabled")) stored.Enabled = ReadBool(source.Get("enabled"), "enabled");
+        return stored;
+    }
 
     static GfxComponent NormalizePhysics3d(RawObject source, string type)
     {
@@ -95,14 +105,22 @@ sealed partial class GraphicsWorld
             GfxComponent? box = node.Components.FirstOrDefault(part => part.Type == "box3d" && part.Enabled);
             GfxComponent? sphere = node.Components.FirstOrDefault(part => part.Type == "sphere3d" && part.Enabled);
             GfxComponent? capsule = node.Components.FirstOrDefault(part => part.Type == "capsule3d" && part.Enabled);
-            if (box == null && sphere == null && capsule == null) continue;
+            GfxComponent? mesh3 = node.Components.FirstOrDefault(part => part.Type == "mesh3d" && part.Enabled);
+            GfxComponent? terrain = node.Components.FirstOrDefault(part => part.Type == "terrain" && part.Enabled);
+            if (box == null && sphere == null && capsule == null && mesh3 == null && terrain == null) continue;
             GfxComponent? material = node.Components.FirstOrDefault(part => part.Type == "material3d" && part.Enabled);
             Pose pose = WorldPose(node);
             double radius = sphere?.PhysicsRadius ?? capsule?.PhysicsRadius ?? 0;
+            float[]? mesh = null;
+            if (mesh3 != null || terrain != null)
+            {
+                string meshPath = (mesh3 ?? terrain)!.MeshPath;
+                mesh = MeshAsset(meshPath).Vertices;
+            }
             result.Add(new Body3d
             {
                 Node = node, Component = body, Motion = body.PhysicsMotion,
-                Shape = sphere != null ? "sphere" : box != null ? "box" : "capsule",
+                Shape = sphere != null ? "sphere" : box != null ? "box" : capsule != null ? "capsule" : "mesh",
                 Position = new Point3(pose.X, pose.Y, pose.Z),
                 Velocity = new Point3(body.PhysicsVx, body.PhysicsVy, body.PhysicsVz),
                 Radius = radius,
@@ -111,6 +129,7 @@ sealed partial class GraphicsWorld
                 Depth = box?.PhysicsDepth ?? radius * 2,
                 Trigger = box?.PhysicsTrigger == true || sphere?.PhysicsTrigger == true || capsule?.PhysicsTrigger == true,
                 Friction = material?.PhysicsFriction ?? 0.2, Bounce = material?.PhysicsBounce ?? 0,
+                Mesh = mesh,
             });
         }
         return result;
@@ -118,9 +137,56 @@ sealed partial class GraphicsWorld
 
     static Bounds3d BoundsOf3d(Body3d body)
     {
+        if (body.Shape == "mesh" && body.Mesh is { Length: >= 3 } mesh)
+        {
+            double minX = mesh[0], maxX = mesh[0], minY = mesh[1], maxY = mesh[1], minZ = mesh[2], maxZ = mesh[2];
+            for (int i = 3; i + 2 < mesh.Length; i += 6)
+            {
+                minX = Math.Min(minX, mesh[i]); maxX = Math.Max(maxX, mesh[i]);
+                minY = Math.Min(minY, mesh[i + 1]); maxY = Math.Max(maxY, mesh[i + 1]);
+                minZ = Math.Min(minZ, mesh[i + 2]); maxZ = Math.Max(maxZ, mesh[i + 2]);
+            }
+            return new Bounds3d(minX, maxX, minY, maxY, minZ, maxZ);
+        }
         Point3 p = body.Position;
         return new Bounds3d(p.X - body.Width / 2, p.X + body.Width / 2, p.Y - body.Height / 2, p.Y + body.Height / 2,
             p.Z - body.Depth / 2, p.Z + body.Depth / 2);
+    }
+
+    static (double Distance, Point3 Normal)? RayTriangle3d(Point3 origin, Point3 dir, Point3 a, Point3 b, Point3 c)
+    {
+        Point3 ab = b - a, ac = c - a;
+        Point3 p = new(dir.Y * ac.Z - dir.Z * ac.Y, dir.Z * ac.X - dir.X * ac.Z, dir.X * ac.Y - dir.Y * ac.X);
+        double det = ab.Dot(p);
+        if (Math.Abs(det) < 1e-8) return null;
+        double inv = 1 / det;
+        Point3 t = origin - a;
+        double u = t.Dot(p) * inv;
+        if (u < 0 || u > 1) return null;
+        Point3 q = new(t.Y * ab.Z - t.Z * ab.Y, t.Z * ab.X - t.X * ab.Z, t.X * ab.Y - t.Y * ab.X);
+        double v = dir.Dot(q) * inv;
+        if (v < 0 || u + v > 1) return null;
+        double distance = ac.Dot(q) * inv;
+        if (distance < 0) return null;
+        Point3 normal = new(ab.Y * ac.Z - ab.Z * ac.Y, ab.Z * ac.X - ab.X * ac.Z, ab.X * ac.Y - ab.Y * ac.X);
+        double length = normal.Length;
+        if (length > 0) normal *= 1 / length;
+        return (distance, normal);
+    }
+
+    static (double Distance, Point3 Normal)? RayMesh3d(Point3 origin, Point3 dir, float[] mesh)
+    {
+        (double Distance, Point3 Normal)? best = null;
+        for (int i = 0; i + 17 < mesh.Length; i += 18)
+        {
+            var hit = RayTriangle3d(origin, dir,
+                new Point3(mesh[i], mesh[i + 1], mesh[i + 2]),
+                new Point3(mesh[i + 6], mesh[i + 7], mesh[i + 8]),
+                new Point3(mesh[i + 12], mesh[i + 13], mesh[i + 14]));
+            if (hit == null || best != null && hit.Value.Distance >= best.Value.Distance) continue;
+            best = hit;
+        }
+        return best;
     }
 
     static bool OverlapRange3d(double minA, double maxA, double minB, double maxB) => minA < maxB && maxA > minB;
@@ -328,7 +394,9 @@ sealed partial class GraphicsWorld
         {
             if ((mask & (1u << body.Node.Layer)) == 0) continue;
             var hit = body.Shape == "sphere" ? RaySphere3d(origin, dir, body.Position, body.Radius)
-                : body.Shape == "capsule" ? RayCapsule3d(origin, dir, body) : RayBounds3d(origin, dir, BoundsOf3d(body));
+                : body.Shape == "capsule" ? RayCapsule3d(origin, dir, body)
+                : body.Shape == "mesh" ? (body.Mesh != null ? RayMesh3d(origin, dir, body.Mesh) : null)
+                : RayBounds3d(origin, dir, BoundsOf3d(body));
             if (hit == null || best != null && hit.Value.Distance >= best.Value.Distance) continue;
             Point3 point = origin + dir * hit.Value.Distance, normal = hit.Value.Normal;
             best = new RayHit3d(body.Node.Id, point.X, point.Y, point.Z, normal.X, normal.Y, normal.Z, hit.Value.Distance);

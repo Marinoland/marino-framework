@@ -14,7 +14,8 @@ enum {
     GRAPHICS_PART_SCRIPT = 3,
     GRAPHICS_PART_STICK = 4,
     GRAPHICS_PART_TOUCH = 5,
-    GRAPHICS_PART_ANIMATOR = 6
+    GRAPHICS_PART_ANIMATOR = 6,
+    GRAPHICS_PART_RECORD = 7
 };
 
 enum {
@@ -116,6 +117,13 @@ typedef struct {
     gboolean anim_playing;
     int projection;
     double camera_size;
+    double physics_vx;
+    double physics_vy;
+    double physics_vz;
+    double physics_fall;
+    double physics_angular_velocity;
+    gpointer record; /* JsonObject, owned. Authoring snapshot for components(). */
+    gpointer pp8;
 } GraphicsPart;
 
 typedef struct {
@@ -259,6 +267,25 @@ typedef struct {
 } GraphicsChanges;
 
 typedef struct {
+    double *positions;
+    guint position_count;
+    guint16 *indices;
+    guint index_count;
+    double min_x, max_x, min_y, max_y, min_z, max_z;
+    float *render_vertices;
+    float *render_uvs;
+    guint render_vertex_count;
+} GraphicsMesh3d;
+
+typedef struct {
+    char *shader;
+    char *color;
+    char *albedo;
+    char *blend;
+    double cutoff;
+} GraphicsMaterial;
+
+typedef struct {
     char *id;
     int kind;
     double x, y, z;
@@ -271,6 +298,20 @@ typedef struct {
     char *shape;
     char *tag;
     int layer;
+    double u0, v0, u1, v1;
+    gboolean has_uv;
+    char *space_name;
+    gboolean tile;
+    gboolean flip_x;
+    gboolean flip_y;
+    gboolean sliced;
+    int part;
+    char *mesh_path;
+    char *material_path;
+    const GraphicsMesh3d *mesh;
+    const GraphicsMaterial *material;
+    gboolean skinned;
+    GArray *skin_vertices;
 } GraphicsVisual;
 
 typedef struct {
@@ -334,9 +375,11 @@ typedef void (*GraphicsWorldInvoke)(gpointer data,
                                     double time,
                                     double dt,
                                     const char *fields_json,
-                                    const char *extra_json);
+                                    const char *extra_json,
+                                    int timer_id);
 
 GraphicsWorld *graphics_world_new(const char *view_id);
+void graphics_world_use_shared_mixer(GraphicsWorld *world);
 void graphics_world_free(GraphicsWorld *world);
 
 GraphicsPose graphics_pose_identity(void);
@@ -348,6 +391,7 @@ void graphics_field_free(gpointer data);
 GraphicsField *graphics_field_copy(const GraphicsField *field);
 GPtrArray *graphics_fields_copy(GPtrArray *fields);
 char *graphics_fields_json(GPtrArray *fields);
+char *graphics_field_canonical(const GraphicsField *field);
 char *graphics_color_normalize(const char *text, const char **error);
 
 char *graphics_world_unique_id(GraphicsWorld *world);
@@ -363,13 +407,51 @@ const char *graphics_world_remove_component(GraphicsWorld *world, const char *id
 /* Copies of one type. indexes holds each copy's place in the node. */
 const char *graphics_world_components(GraphicsWorld *world, const char *id, const char *type,
                                       GPtrArray **parts, GArray **indexes);
+/* encoded is a new canonical JSON value, or NULL when the member is absent. */
+const char *graphics_world_component_field(GraphicsWorld *world, const char *id,
+                                          const char *type, const char *name,
+                                          char **encoded);
 const char *graphics_world_set_field(GraphicsWorld *world, const char *id, int index,
                                      const char *name, const GraphicsField *value);
+/* Copies the live field. The caller frees it. */
+const char *graphics_world_field(GraphicsWorld *world, const char *id, int index,
+                                 const char *name, GraphicsField **out);
+/* Copies the first animator state. The caller frees *state. */
+const char *graphics_world_animator(GraphicsWorld *world, const char *id,
+                                   char **state, double *time);
 const char *graphics_world_remove(GraphicsWorld *world, const char *id);
+/* Pools own pooled template instances. ids are copied by the caller. */
+const char *graphics_world_pool(GraphicsWorld *world, const char *path, int count, char **id_out);
+const char *graphics_world_acquire(GraphicsWorld *world, const char *pool_id, double x, double y, double z,
+                                   char **id_out);
+const char *graphics_world_release(GraphicsWorld *world, const char *id);
+typedef char *(*GraphicsWorldRead)(const char *path, gpointer user_data, char **error);
+void graphics_world_set_pool_reader(GraphicsWorld *world, GraphicsWorldRead reader, gpointer user_data);
+/* Applies a capture JSON document. Checks every node before it writes. */
+const char *graphics_world_apply_capture(GraphicsWorld *world, const char *json);
+/* Returns the live scene as a JSON text. The caller frees it. */
+char *graphics_world_capture_json(GraphicsWorld *world);
 const char *graphics_world_node(GraphicsWorld *world, const char *id, GraphicsNodeDetail **detail);
 void graphics_node_detail_free(GraphicsNodeDetail *detail);
 const char *graphics_world_visual(GraphicsWorld *world, const char *id, GraphicsVisual **visual);
 GPtrArray *graphics_world_visuals(GraphicsWorld *world);
+void graphics_world_set_fog(GraphicsWorld *world, gboolean present, const char *color,
+                            const char *mode, double start, double end, double density);
+void graphics_world_set_sky(GraphicsWorld *world, gboolean present, const char *color,
+                            const char *const faces[6]);
+void graphics_world_set_quality(GraphicsWorld *world, gboolean shadows);
+void graphics_world_player_quality(int *msaa, gboolean *grade, float *contrast,
+                                     float *brightness, float *saturate);
+
+gboolean graphics_world_shadows(const GraphicsWorld *world);
+gboolean graphics_world_has_fog(const GraphicsWorld *world);
+gboolean graphics_world_has_sky(const GraphicsWorld *world);
+char *graphics_world_shadow_passes_json(GraphicsWorld *world);
+double graphics_world_fog_factor(GraphicsWorld *world, double distance);
+char *graphics_world_render_info_json(GraphicsWorld *world);
+char *graphics_world_logs_json(GraphicsWorld *world);
+gboolean graphics_world_fog_rgb(GraphicsWorld *world, float rgb[3]);
+gboolean graphics_world_sky_rgb(GraphicsWorld *world, float rgb[3]);
 void graphics_visual_free(gpointer data);
 
 void graphics_world_set_pause(GraphicsWorld *world, gboolean paused);
@@ -398,6 +480,9 @@ const char *graphics_world_broadcast(GraphicsWorld *world, const char *name,
 const char *graphics_world_after(GraphicsWorld *world, double seconds, const char *source, int *id_out);
 const char *graphics_world_every(GraphicsWorld *world, double seconds, const char *source, int *id_out);
 void graphics_world_cancel(GraphicsWorld *world, int id);
+/* "Scene '<path>' is not in the build." when the project lists scenes and
+ * path is absent. NULL when the path is listed or the project has no list. */
+const char *graphics_world_listed_scene(const char *path);
 const char *graphics_world_load_scene(GraphicsWorld *world, GPtrArray *placements,
                                      const GraphicsSceneCamera *camera, const char *path,
                                      GraphicsWorldInvoke invoke, gpointer data);
@@ -407,6 +492,12 @@ const char *graphics_world_unload(GraphicsWorld *world, const char *path);
 
 const char *graphics_world_define_sprite(GraphicsWorld *world, const char *key,
                                         const GraphicsSpriteRect *rect);
+/* Records a decoded texture size. An existing UV window is left in place. */
+void graphics_world_note_texture_size(GraphicsWorld *world, const char *key,
+                                     double width, double height);
+void graphics_world_visit_sprite_images(GraphicsWorld *world,
+                                       void (*visit)(const char *image, gpointer user),
+                                       gpointer user);
 const char *graphics_world_define_clip(GraphicsWorld *world, const char *path, GraphicsClip *clip);
 const char *graphics_world_apply_clip(GraphicsWorld *world, const char *id,
                                      const GraphicsClip *clip, double time);
@@ -416,15 +507,128 @@ const char *graphics_world_set_parameter(GraphicsWorld *world, const char *id, i
 const char *graphics_world_set_trigger(GraphicsWorld *world, const char *id, int index,
                                       const char *name);
 const char *graphics_world_sample_animation(GraphicsWorld *world);
-void graphics_world_offer_pointer(GraphicsWorld *world, const char *type,
-                                 double x, double y, int pointer_id);
+gboolean graphics_world_offer_pointer(GraphicsWorld *world, const char *type,
+                                      double x, double y, int pointer_id);
+typedef struct {
+    double left, top, right, bottom;
+} GraphicsSafeArea;
+
+typedef struct {
+    double x, y, width, height;
+} GraphicsLayoutRect;
+
+void graphics_world_set_viewport(GraphicsWorld *world, double width, double height);
+void graphics_world_set_safe_insets(GraphicsWorld *world, double left, double top,
+                                    double right, double bottom);
+GraphicsSafeArea graphics_world_safe_area(const GraphicsWorld *world);
+gboolean graphics_world_layout(GraphicsWorld *world, const char *id, GraphicsLayoutRect *out);
+const char *graphics_world_define_font(GraphicsWorld *world, const char *path, const char *json_text);
+
+const char *graphics_world_define_audio(GraphicsWorld *world, const char *clip,
+                                        const float *samples, int frames, int channels,
+                                        int rate);
+const char *graphics_world_decode_audio_wav(GraphicsWorld *world, const char *clip,
+                                            const guint8 *data, gsize length);
+const char *graphics_world_audio(GraphicsWorld *world, const char *id, const char *action);
+const char *graphics_world_mix(GraphicsWorld *world, const char *group, double volume);
+const char *graphics_world_update_audio(GraphicsWorld *world);
+const char *graphics_world_play_legacy(GraphicsWorld *world, const char *clip);
+void graphics_world_stop_legacy(GraphicsWorld *world);
+
+/* PP-8: particles, ribbons, timelines, parallax, and follow. */
+typedef void (*GraphicsTimelineNotify)(const char *message, gpointer data);
+const char *graphics_world_define_timeline(GraphicsWorld *world, const char *path,
+                                           const char *json_text);
+void graphics_world_set_timeline_callbacks(GraphicsWorld *world, GraphicsTimelineNotify log_fn,
+                                           GraphicsTimelineNotify audio_fn,
+                                           GraphicsTimelineNotify scene_fn, gpointer data);
+const char *graphics_world_timeline(GraphicsWorld *world, const char *id, const char *action);
+const char *graphics_world_finish_frame(GraphicsWorld *world);
+const char *graphics_world_trail_samples(GraphicsWorld *world, const char *id, char **json);
+const char *graphics_world_ribbon(GraphicsWorld *world, const char *id, char **json);
+const char *graphics_world_emit_particles(GraphicsWorld *world, const char *id, double count);
+GPtrArray *graphics_world_ribbon_ids(GraphicsWorld *world);
+const char *graphics_world_define_nav(GraphicsWorld *world, const char *path, const char *json_text);
+const char *graphics_world_define_tileset(GraphicsWorld *world, const char *path, const char *json_text);
+char *graphics_world_stats_json(GraphicsWorld *world);
+typedef char *(*GraphicsTileReader)(const char *path, gpointer user_data);
+void graphics_world_set_tile_reader(GraphicsWorld *world, GraphicsTileReader reader, gpointer user_data);
+const char *graphics_world_tile(GraphicsWorld *world, const char *id, double column, double row, double *out);
+const char *graphics_world_set_tile(GraphicsWorld *world, const char *id, double column, double row, double tile);
+const char *graphics_world_tile_path(GraphicsWorld *world, const char *id, double fc, double fr, double tc, double tr, char **json);
+const char *graphics_world_define_mesh3d_bytes(GraphicsWorld *world, const char *path,
+                                               const guint8 *bytes, gsize length);
+const char *graphics_world_define_mesh_meta(GraphicsWorld *world, const char *path,
+                                           const char *json);
+const char *graphics_world_define_material(GraphicsWorld *world, const char *path,
+                                           const char *json);
+char *graphics_world_mesh_calls_json(GraphicsWorld *world);
+const GraphicsMaterial *graphics_world_material(GraphicsWorld *world, const char *path);
+const GraphicsMesh3d *graphics_world_mesh(GraphicsWorld *world, const char *path);
+const char *graphics_world_move3d(GraphicsWorld *world, const char *id, double dx, double dy, double dz,
+                                  gboolean *grounded);
+typedef struct {
+    gboolean hit;
+    char *id;
+    double x, y, z, nx, ny, nz, distance;
+} GraphicsRaycastHit3d;
+const char *graphics_world_raycast3d(GraphicsWorld *world, double ox, double oy, double oz,
+                                     double dx, double dy, double dz, guint32 mask,
+                                     GraphicsRaycastHit3d *out);
+const char *graphics_world_set_velocity3d(GraphicsWorld *world, const char *id, double vx, double vy, double vz);
+typedef struct {
+    double x, y, z, vx, vy, vz;
+} GraphicsBodyState3d;
+const char *graphics_world_body_state3d(GraphicsWorld *world, const char *id, GraphicsBodyState3d *out);
+const char *graphics_world_nav_path(GraphicsWorld *world, const char *path, double fx, double fz,
+                                    double tx, double tz, char **json);
+void graphics_world_nav_block(GraphicsWorld *world, const char *path, double x, double z, double radius);
+void graphics_world_nav_clear(GraphicsWorld *world, const char *path);
+void graphics_pp8_part_free(GraphicsPart *part);
+void graphics_pp8_part_copy(const GraphicsPart *from, GraphicsPart *to);
+void graphics_pp8_world_free(GraphicsWorld *world);
+const char *graphics_pp8_step_particles(GraphicsWorld *world, double dt);
+const char *graphics_pp8_after_sample(GraphicsWorld *world);
+void graphics_pp8_append_visuals(GraphicsWorld *world, GPtrArray *visuals);
+gint16 *graphics_world_render_audio(GraphicsWorld *world, int frames, gboolean *active);
+/* Cooked PNG path for a font path. The caller frees it. */
+char *graphics_world_font_image(const char *path);
 const char *graphics_world_check_sprites(GraphicsWorld *world);
 GPtrArray *graphics_world_action_names(GraphicsWorld *world);
 gboolean graphics_world_action_reading(GraphicsWorld *world, const char *name,
                                       GraphicsActionReading *out);
 
+typedef struct {
+    double x, y, vx, vy, rotation;
+} GraphicsBodyState2d;
+
+typedef struct {
+    char *id;
+    double x, y, nx, ny, distance;
+} GraphicsRaycastHit2d;
+
+typedef struct {
+    double x, y;
+    gboolean grounded;
+} GraphicsMoveResult2d;
+
+const char *graphics_world_set_gravity(GraphicsWorld *world, double x, double y);
+const char *graphics_world_set_physics_matrix(GraphicsWorld *world, const char *const rows[32]);
+const char *graphics_world_set_velocity(GraphicsWorld *world, const char *id, double vx, double vy);
+const char *graphics_world_body_state(GraphicsWorld *world, const char *id, GraphicsBodyState2d *out);
+const char *graphics_world_raycast2d(GraphicsWorld *world, double x, double y,
+                                     double dx, double dy, guint32 mask,
+                                     gboolean *hit_out, GraphicsRaycastHit2d *out);
+const char *graphics_world_overlap2d(GraphicsWorld *world, double x, double y,
+                                     double radius, guint32 mask, GPtrArray **ids_out);
+const char *graphics_world_move2d(GraphicsWorld *world, const char *id,
+                                  double dx, double dy, GraphicsMoveResult2d *out);
+
 GHashTable *graphics_world_id_set(const GraphicsWorld *world);
 GPtrArray *graphics_world_live_order(const GraphicsWorld *world);
+void graphics_world_replicate(GraphicsWorld *world, const char *path);
+void graphics_world_interest(GraphicsWorld *world, const char *id, double radius);
+gboolean graphics_world_remote(GraphicsWorld *world, const char *id, const char *name);
 void graphics_world_discard_added(GraphicsWorld *world, GHashTable *before);
 
 #endif

@@ -10,30 +10,45 @@
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <OutputPath>bin/</OutputPath>
     <UseAppHost>true</UseAppHost>
+    <MarinoPhysics2d Condition="'$(MarinoPhysics2d)' == ''">true</MarinoPhysics2d>
+    <MarinoPhysics3d Condition="'$(MarinoPhysics3d)' == ''">true</MarinoPhysics3d>
+    <MarinoTilemap Condition="'$(MarinoTilemap)' == ''">true</MarinoTilemap>
+    <MarinoFx Condition="'$(MarinoFx)' == ''">true</MarinoFx>
+    <MarinoMotion Condition="'$(MarinoMotion)' == ''">true</MarinoMotion>
+    <MarinoAssets Condition="'$(MarinoAssets)' == ''">true</MarinoAssets>
+    <MarinoSnapshot Condition="'$(MarinoSnapshot)' == ''">true</MarinoSnapshot>
+    <DefineConstants Condition="'$(MarinoPhysics2d)' == 'true'">$(DefineConstants);MARINO_CAP_GRAPHICS_PHYSICS2D</DefineConstants>
+    <DefineConstants Condition="'$(MarinoPhysics3d)' == 'true'">$(DefineConstants);MARINO_CAP_GRAPHICS_PHYSICS3D</DefineConstants>
+    <DefineConstants Condition="'$(MarinoTilemap)' == 'true'">$(DefineConstants);MARINO_CAP_GRAPHICS_TILEMAP</DefineConstants>
+    <DefineConstants Condition="'$(MarinoFx)' == 'true'">$(DefineConstants);MARINO_CAP_GRAPHICS_FX</DefineConstants>
+    <DefineConstants Condition="'$(MarinoMotion)' == 'true'">$(DefineConstants);MARINO_CAP_GRAPHICS_MOTION</DefineConstants>
+    <DefineConstants Condition="'$(MarinoAssets)' == 'true'">$(DefineConstants);MARINO_CAP_GRAPHICS_ASSETS</DefineConstants>
+    <DefineConstants Condition="'$(MarinoSnapshot)' == 'true'">$(DefineConstants);MARINO_CAP_GRAPHICS_SNAPSHOT</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Jint" Version="4.2.0" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\GraphicsWorld.cs" />
+    <Compile Include="..\GraphicsSchema.cs" />
     <Compile Include="..\GraphicsMotion.cs" />
-    <Compile Include="..\GraphicsPhysics2d.cs" />
-    <Compile Include="..\GraphicsDynamics2d.cs" />
-    <Compile Include="..\GraphicsPhysics3d.cs" />
-    <Compile Include="..\GraphicsPool.cs" />
-    <Compile Include="..\GraphicsParticles.cs" />
-    <Compile Include="..\GraphicsRibbons.cs" />
-    <Compile Include="..\GraphicsTilemap.cs" />
-    <Compile Include="..\GraphicsNavigation.cs" />
+    <Compile Include="..\GraphicsPhysics2d.cs" Condition="'$(MarinoPhysics2d)' == 'true'" />
+    <Compile Include="..\GraphicsDynamics2d.cs" Condition="'$(MarinoPhysics2d)' == 'true'" />
+    <Compile Include="..\GraphicsPhysics3d.cs" Condition="'$(MarinoPhysics3d)' == 'true'" />
+    <Compile Include="..\GraphicsPool.cs" Condition="'$(MarinoSnapshot)' == 'true'" />
+    <Compile Include="..\GraphicsParticles.cs" Condition="'$(MarinoFx)' == 'true'" />
+    <Compile Include="..\GraphicsRibbons.cs" Condition="'$(MarinoFx)' == 'true'" />
+    <Compile Include="..\GraphicsTilemap.cs" Condition="'$(MarinoTilemap)' == 'true'" />
+    <Compile Include="..\GraphicsNavigation.cs" Condition="'$(MarinoTilemap)' == 'true'" />
     <Compile Include="..\GraphicsAudio.cs" />
     <Compile Include="..\GraphicsCanvas.cs" />
     <Compile Include="..\GraphicsText.cs" />
     <Compile Include="..\SoundMixer.cs" />
-    <Compile Include="..\GraphicsSnapshot.cs" />
+    <Compile Include="..\GraphicsSnapshot.cs" Condition="'$(MarinoSnapshot)' == 'true'" />
     <Compile Include="..\GraphicsProjection.cs" />
     <Compile Include="..\GraphicsPrimitives.cs" />
-    <Compile Include="..\GraphicsMeshAssets.cs" />
-    <Compile Include="..\GraphicsMaterials.cs" />
+    <Compile Include="..\GraphicsMeshAssets.cs" Condition="'$(MarinoAssets)' == 'true'" />
+    <Compile Include="..\GraphicsMaterials.cs" Condition="'$(MarinoAssets)' == 'true'" />
     <Compile Include="..\EmbeddedResources.cs" />
   </ItemGroup>
   <Target Name="CopyFixtureHost" AfterTargets="Build">

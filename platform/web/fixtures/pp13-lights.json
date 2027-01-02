@@ -1,0 +1,141 @@
+{
+  "files": {
+    "test.scene": {
+      "fog": {
+        "color": "#101418",
+        "mode": "linear",
+        "start": 10,
+        "end": 40
+      },
+      "sky": "#112233",
+      "objects": [
+        {
+          "id": "mark",
+          "components": [
+            {
+              "type": "sprite",
+              "lit": true,
+              "space": "world",
+              "color": "#ffffff",
+              "width": 1,
+              "height": 1
+            }
+          ]
+        },
+        {
+          "id": "far-mark",
+          "x": 10,
+          "components": [
+            {
+              "type": "sprite",
+              "lit": true,
+              "space": "world",
+              "color": "#ffffff",
+              "width": 1,
+              "height": 1
+            }
+          ]
+        },
+        {
+          "id": "lamp",
+          "x": 10,
+          "components": [
+            {
+              "type": "light",
+              "kind": "point",
+              "color": "#ffffff",
+              "intensity": 1,
+              "range": 10
+            }
+          ]
+        },
+        {
+          "id": "sun",
+          "components": [
+            {
+              "type": "light",
+              "kind": "directional",
+              "shadow": true
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "test.scene",
+  "steps": [
+    {
+      "op": "frame",
+      "dt": 0.016
+    },
+    {
+      "op": "logs"
+    },
+    {
+      "op": "shadowPasses"
+    },
+    {
+      "op": "setQuality",
+      "shadows": false
+    },
+    {
+      "op": "shadowPasses"
+    },
+    {
+      "op": "renderInfo"
+    },
+    {
+      "op": "fogFactor",
+      "distance": 25
+    },
+    {
+      "op": "fogFactor",
+      "distance": 5
+    },
+    {
+      "op": "fogFactor",
+      "distance": 50
+    }
+  ],
+  "expect": {
+    "calls": [
+      "logs:[]",
+      "shadowPasses:[{\"pass\":\"depth\",\"size\":1024,\"bias\":0.005,\"clamp\":50},{\"pass\":\"color\",\"samples\":true}]",
+      "shadowPasses:[{\"pass\":\"color\"}]",
+      "renderInfo:{\"fog\":{\"color\":\"#101418\",\"mode\":\"linear\",\"start\":10,\"end\":40,\"density\":0},\"sky\":\"#112233\",\"quality\":{\"shadows\":false}}",
+      "fogFactor:25:0.5",
+      "fogFactor:5:0",
+      "fogFactor:50:1"
+    ],
+    "nodes": [
+      {
+        "id": "mark",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "far-mark",
+        "x": 10,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "lamp",
+        "x": 10,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "sun",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      }
+    ]
+  }
+}

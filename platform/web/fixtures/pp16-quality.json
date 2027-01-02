@@ -1,0 +1,66 @@
+{
+  "files": {
+    "test.scene": {
+      "objects": [
+        {
+          "id": "sun",
+          "components": [
+            {
+              "type": "light",
+              "kind": "directional",
+              "shadow": true
+            }
+          ]
+        },
+        {
+          "id": "cube",
+          "components": [
+            {
+              "type": "mesh",
+              "shape": "box"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "scene": "test.scene",
+  "steps": [
+    {
+      "op": "shadowPasses"
+    },
+    {
+      "op": "setQuality",
+      "shadows": false
+    },
+    {
+      "op": "shadowPasses"
+    },
+    {
+      "op": "renderInfo"
+    }
+  ],
+  "expect": {
+    "calls": [
+      "shadowPasses:[{\"pass\":\"depth\",\"size\":1024,\"bias\":0.005,\"clamp\":50},{\"pass\":\"color\",\"samples\":true}]",
+      "shadowPasses:[{\"pass\":\"color\"}]",
+      "renderInfo:{\"fog\":null,\"sky\":null,\"quality\":{\"shadows\":false}}"
+    ],
+    "nodes": [
+      {
+        "id": "sun",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "cube",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      }
+    ]
+  }
+}

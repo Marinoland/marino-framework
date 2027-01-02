@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-const native = path.join(path.dirname(fileURLToPath(import.meta.url)), "bin", "world-fixture.dll");
+const native = process.env.MARINO_WORLD_FIXTURE || path.join(path.dirname(fileURLToPath(import.meta.url)), "bin", "world-fixture.dll");
 
 function run(objects, steps = []) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "marino-ribbons-"));

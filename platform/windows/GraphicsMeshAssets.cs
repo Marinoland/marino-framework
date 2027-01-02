@@ -6,7 +6,7 @@ static class GraphicsMeshAssets
 {
     internal static Func<string, byte[]>? ResourceBytes = null;
 
-    internal static (string Path, float[] Vertices, float[] Uvs) Load(string path)
+    internal static (string Path, float[] Vertices, float[] Uvs, int[] Indices) Load(string path)
     {
         string normalized = EmbeddedResources.Normalize(path);
         string cooked = normalized.EndsWith(".mesh", StringComparison.OrdinalIgnoreCase)
@@ -14,11 +14,11 @@ static class GraphicsMeshAssets
             : normalized.StartsWith("imported/", StringComparison.Ordinal)
                 ? normalized + ".mesh" : "imported/" + normalized + ".mesh";
         byte[] bytes = ResourceBytes != null ? ResourceBytes(cooked) : EmbeddedResources.ReadBytes(cooked);
-        var (vertices, uvs) = Decode(bytes, cooked);
-        return (cooked, vertices, uvs);
+        var (vertices, uvs, indices) = Decode(bytes, cooked);
+        return (cooked, vertices, uvs, indices);
     }
 
-    internal static (float[] Vertices, float[] Uvs) Decode(byte[] bytes, string path)
+    internal static (float[] Vertices, float[] Uvs, int[] Indices) Decode(byte[] bytes, string path)
     {
         InvalidDataException Invalid() => new($"Mesh '{path}' is not a Marino mesh.");
         if (bytes.Length < 20 || bytes[0] != 'M' || bytes[1] != 'M' || bytes[2] != 'S' || bytes[3] != 'H')
@@ -52,10 +52,12 @@ static class GraphicsMeshAssets
         int indexOffset = header + (int)vertices * stride;
         var result = new float[(int)count * 6];
         var uvs = new float[(int)count * 2];
+        var indices = new int[(int)count];
         for (int i = 0; i < count; i++)
         {
             int index = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(indexOffset + i * 2, 2));
             if (index >= vertices) throw Invalid();
+            indices[i] = index;
             Array.Copy(source, index * 6, result, i * 6, 6);
             Array.Copy(sourceUvs, index * 2, uvs, i * 2, 2);
         }
@@ -77,15 +79,15 @@ static class GraphicsMeshAssets
                 }
             }
         }
-        return (result, uvs);
+        return (result, uvs, indices);
     }
 }
 
 sealed partial class GraphicsWorld
 {
-    readonly Dictionary<string, (string Path, float[] Vertices, float[] Uvs)> meshAssets = new();
+    readonly Dictionary<string, (string Path, float[] Vertices, float[] Uvs, int[] Indices)> meshAssets = new();
 
-    (string Path, float[] Vertices, float[] Uvs) MeshAsset(string path)
+    (string Path, float[] Vertices, float[] Uvs, int[] Indices) MeshAsset(string path)
     {
         if (meshAssets.TryGetValue(path, out var cached)) return cached;
         try

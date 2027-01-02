@@ -79,6 +79,7 @@ const char *graphics_world_define_sprite(GraphicsWorld *world, const char *key,
     return NULL;
 }
 
+#if MARINO_CAP_GRAPHICS_MOTION
 const char *graphics_world_define_clip(GraphicsWorld *world, const char *path, GraphicsClip *clip)
 {
     if (world == NULL || path == NULL || path[0] == '\0') {
@@ -124,6 +125,25 @@ static const char *apply_sampled(GraphicsWorld *world, WorldNode *node, const ch
     const char *rest;
     int index;
     GraphicsPart *part;
+    if (g_str_has_prefix(path, "bone:")) {
+        const char *bone_path = path + 5;
+        const char *bone_dot = strrchr(bone_path, '.');
+        char *bone_id;
+        WorldNode *bone;
+        if (bone_dot == NULL || bone_dot == bone_path) {
+            return failf(world, "clip path '%s' is not a pose or component field.", path);
+        }
+        bone_id = g_strndup(bone_path, (gsize) (bone_dot - bone_path));
+        bone = lookup_node(world, bone_id);
+        g_free(bone_id);
+        if (bone == NULL || !pose_key(bone_dot + 1)) {
+            return failf(world, "clip path '%s' is not a pose or component field.", path);
+        }
+        if (value->kind != GRAPHICS_VALUE_NUMBER || !isfinite(value->number)) {
+            return failf(world, "%s must be a finite number.", bone_dot + 1);
+        }
+        return apply_pose_value(world, bone, bone_dot + 1, value->number);
+    }
     if (pose_key(path)) {
         if (value->kind != GRAPHICS_VALUE_NUMBER) return failf(world, "%s must be a finite number.", path);
         return apply_pose_value(world, node, path, value->number);
@@ -538,8 +558,57 @@ const char *graphics_world_sample_animation(GraphicsWorld *world)
             if (error != NULL) return error;
         }
     }
-    return NULL;
+    return graphics_pp8_after_sample(world);
 }
+
+#else
+const char *graphics_world_define_clip(GraphicsWorld *world, const char *path, GraphicsClip *clip)
+{
+    (void) world;
+    (void) path;
+    graphics_clip_free(clip);
+    return "Motion is not in this build.";
+}
+
+const char *graphics_world_apply_clip(GraphicsWorld *world, const char *id,
+                                     const GraphicsClip *clip, double time)
+{
+    (void) world;
+    (void) id;
+    (void) clip;
+    (void) time;
+    return "Motion is not in this build.";
+}
+
+const char *graphics_world_set_parameter(GraphicsWorld *world, const char *id, int index,
+                                        const char *name, gboolean boolean, gboolean flag,
+                                        double number)
+{
+    (void) world;
+    (void) id;
+    (void) index;
+    (void) name;
+    (void) boolean;
+    (void) flag;
+    (void) number;
+    return "Motion is not in this build.";
+}
+
+const char *graphics_world_set_trigger(GraphicsWorld *world, const char *id, int index,
+                                      const char *name)
+{
+    (void) world;
+    (void) id;
+    (void) index;
+    (void) name;
+    return "Motion is not in this build.";
+}
+
+const char *graphics_world_sample_animation(GraphicsWorld *world)
+{
+    return graphics_pp8_after_sample(world);
+}
+#endif
 
 static gboolean control_hit(GraphicsWorld *world, double x, double y, WorldNode **node_out,
                             GraphicsPart **part_out, int *index_out, GraphicsPose *pose_out)
@@ -598,10 +667,14 @@ static void drive_control(GraphicsPart *part, const GraphicsPose *pose, double x
     }
 }
 
-void graphics_world_offer_pointer(GraphicsWorld *world, const char *type, double x, double y, int pointer_id)
+gboolean graphics_world_offer_pointer(GraphicsWorld *world, const char *type, double x, double y, int pointer_id)
 {
     gpointer key;
-    if (world == NULL || type == NULL) return;
+    gboolean hud_consumed = FALSE;
+    if (world == NULL || type == NULL) return FALSE;
+    if (hud_offer_pointer(world, type, x, y, pointer_id, &hud_consumed)) {
+        if (hud_consumed) return TRUE;
+    }
     key = GINT_TO_POINTER(pointer_id + 1);
     if (g_str_equal(type, "down")) {
         WorldNode *node = NULL;
@@ -609,37 +682,38 @@ void graphics_world_offer_pointer(GraphicsWorld *world, const char *type, double
         GraphicsPose pose;
         int index = 0;
         PointerGrab *grab;
-        if (!control_hit(world, x, y, &node, &part, &index, &pose)) return;
+        if (!control_hit(world, x, y, &node, &part, &index, &pose)) return hud_consumed;
         grab = g_new0(PointerGrab, 1);
         grab->node_id = g_strdup(node->id);
         grab->index = index;
         g_hash_table_insert(world->grabs, key, grab);
         drive_control(part, &pose, x, y);
-        return;
+        return TRUE;
     }
     {
         PointerGrab *grab = g_hash_table_lookup(world->grabs, key);
         WorldNode *node;
         GraphicsPart *part;
         GraphicsPose pose;
-        if (grab == NULL) return;
+        if (grab == NULL) return hud_consumed;
         node = lookup_node(world, grab->node_id);
         part = node != NULL && node->parts != NULL && grab->index >= 0 &&
             (guint) grab->index < node->parts->len
             ? g_ptr_array_index(node->parts, grab->index) : NULL;
         if (node == NULL || part == NULL) {
             g_hash_table_remove(world->grabs, key);
-            return;
+            return TRUE;
         }
         if (g_str_equal(type, "up") || g_str_equal(type, "cancel")) {
             part->has_drive = FALSE;
             part->drive_x = 0.0;
             part->drive_y = 0.0;
             g_hash_table_remove(world->grabs, key);
-            return;
+            return TRUE;
         }
         pose = world_pose(world, node);
         drive_control(part, &pose, x, y);
+        return TRUE;
     }
 }
 

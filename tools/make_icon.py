@@ -34,7 +34,7 @@ ANDROID_FOREGROUND = (
 )
 WEB_ICON_LINK = '<link rel="icon" href="favicon.ico" type="image/x-icon">'
 WEB_ICON_MARKER = "<!-- marino-icon -->"
-DEFAULT_LINUX_APP_ID = "org.marino.starter"
+DEFAULT_LINUX_APP_ID = "com.marinoland.framework"
 
 
 def fail(message: str) -> None:
@@ -553,14 +553,14 @@ def self_test() -> None:
             fail("linux icon source was kept after the icon was removed")
         if 'marino_application_description[] = "Sample"' not in cleared:
             fail("linux application description did not fall back to application.name")
-        if "org.marino.sample" not in cleared or "org.marino.starter" in cleared:
+        if "org.marino.sample" not in cleared or "com.marinoland.framework" in cleared:
             fail("linux application id changed when the icon was removed")
         (project / "sample.mfproj").write_text(
             json.dumps({"application": {"name": "Sample"}}),
             encoding="utf-8")
         generate("linux", project, linux, None)
         unnamed = linux.read_text(encoding="utf-8")
-        if "org.marino.starter" not in unnamed:
+        if "com.marinoland.framework" not in unnamed:
             fail("linux application id did not use the shared id when none was configured")
         (project / "sample.mfproj").write_text(
             json.dumps({

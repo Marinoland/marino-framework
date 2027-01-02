@@ -1,4 +1,5 @@
 #include "graphics_scene.h"
+#include "graphics_schema.h"
 #include "embedded_resources.h"
 
 #include <json-glib/json-glib.h>
@@ -212,11 +213,14 @@ static char *read_json_object(const char *path, const char *label, JsonParser **
 static const char *sprite_names[] = {
     "width", "height", "anchorX", "anchorY", "circle", "color", "image",
     "frame", "space", "flipX", "flipY", "tile", "slice",
-    "sortingLayer", "order", "enabled"
+    "sortingLayer", "order", "camera", "lit", "enabled"
 };
-static const char *mesh_names[] = { "shape", "width", "height", "depth", "color", "enabled" };
+static const char *mesh_names[] = {
+    "shape", "width", "height", "depth", "color", "mesh", "material", "enabled"
+};
 static const char *camera_names[] = {
-    "targetX", "targetY", "targetZ", "fov", "projection", "size", "enabled"
+    "targetX", "targetY", "targetZ", "fov", "projection", "size",
+    "near", "far", "rect", "clear", "mask", "depth", "enabled"
 };
 static const char *stick_names[] = {
     "action", "radius", "space", "base", "knob", "enabled"
@@ -561,6 +565,15 @@ static char *script_hook(JsonObject *object, const char *name, char **source, gb
     *source = NULL;
     if (!json_object_has_member(object, name)) return NULL;
     node = json_object_get_member(object, name);
+    if (JSON_NODE_HOLDS_VALUE(node) && json_node_get_value_type(node) == G_TYPE_STRING) {
+        function = json_node_get_string(node);
+        if (text_blank(function)) {
+            return scene_printf("script %s.function must be a non-empty string.", name);
+        }
+        *source = g_strdup(function);
+        *found = TRUE;
+        return NULL;
+    }
     if (!JSON_NODE_HOLDS_OBJECT(node)) {
         return scene_printf("script %s must specify a function.", name);
     }
@@ -1020,54 +1033,50 @@ static char *normalize_animator(JsonObject *object, GraphicsPart **out)
     return NULL;
 }
 
-static gboolean component_left_unread(const char *type)
+static void bind_record(GraphicsPart *part, JsonObject *record)
 {
-    static const char *names[] = {
-        "audio", "listener", "body2d", "box2d", "circle2d", "material2d",
-        "character2d", "canvas", "rect", "button", "slider", "toggle",
-        "parallax", "light", "tilemap", "particles", "trail", "line",
-        "timeline", "distance2d", "hinge2d", "follow", "text", "skin",
-        "character3d", "ik2", "body3d", "box3d", "sphere3d", "capsule3d",
-        "material3d", "mesh3d", "lod", "terrain"
-    };
-    guint index;
-    for (index = 0; index < G_N_ELEMENTS(names); index++) {
-        if (g_str_equal(type, names[index])) return TRUE;
+    JsonNode *enabled;
+    part->record = record;
+    if (record == NULL || !json_object_has_member(record, "enabled")) return;
+    enabled = json_object_get_member(record, "enabled");
+    if (enabled != NULL && JSON_NODE_HOLDS_VALUE(enabled) &&
+        json_node_get_value_type(enabled) == G_TYPE_BOOLEAN) {
+        part->enabled = json_node_get_boolean(enabled);
     }
-    return FALSE;
 }
 
 static char *normalize_component(JsonNode *node, GraphicsPart **out)
 {
     JsonObject *object;
+    JsonObject *record = NULL;
     JsonNode *type_node;
     const char *type;
+    char *error;
     *out = NULL;
     if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) return g_strdup("A component must be an object.");
     object = json_node_get_object(node);
-    if (!json_object_has_member(object, "type")) {
-        return g_strdup("component.type must be a non-empty string.");
-    }
+    /* Schema storage runs first so an unknown key keeps the web sentence.
+     * Types with a stepper keep that stepper. The other schema types are
+     * stored and are not stepped. */
+    error = graphics_schema_store(object, &record);
+    if (error != NULL) return error;
     type_node = json_object_get_member(object, "type");
-    if (!JSON_NODE_HOLDS_VALUE(type_node) || json_node_get_value_type(type_node) != G_TYPE_STRING) {
-        return g_strdup("component.type must be a non-empty string.");
-    }
     type = json_node_get_string(type_node);
-    if (text_blank(type)) return g_strdup("component.type must be a non-empty string.");
-    if (g_str_equal(type, "sprite")) return normalize_sprite(object, TRUE, out);
-    if (g_str_equal(type, "mesh")) return normalize_mesh(object, TRUE, out);
-    if (g_str_equal(type, "camera")) return normalize_camera(object, out);
-    if (g_str_equal(type, "script")) return normalize_script(object, out);
-    if (g_str_equal(type, "stick")) return normalize_stick(object, FALSE, out);
-    if (g_str_equal(type, "touchButton")) return normalize_stick(object, TRUE, out);
-    if (g_str_equal(type, "animator")) return normalize_animator(object, out);
-    /* These types are in graphics-components.json. Linux leaves them unread
-     * and still loads the sprites and meshes around them. */
-    if (component_left_unread(type)) {
-        *out = NULL;
-        return NULL;
+    if (g_str_equal(type, "sprite")) error = normalize_sprite(object, TRUE, out);
+    else if (g_str_equal(type, "mesh")) error = normalize_mesh(object, TRUE, out);
+    else if (g_str_equal(type, "skin")) *out = graphics_part_new(GRAPHICS_PART_MESH);
+    else if (g_str_equal(type, "camera")) error = normalize_camera(object, out);
+    else if (g_str_equal(type, "script")) error = normalize_script(object, out);
+    else if (g_str_equal(type, "stick")) error = normalize_stick(object, FALSE, out);
+    else if (g_str_equal(type, "touchButton")) error = normalize_stick(object, TRUE, out);
+    else if (g_str_equal(type, "animator")) error = normalize_animator(object, out);
+    else *out = graphics_part_new(GRAPHICS_PART_RECORD);
+    if (error != NULL) {
+        json_object_unref(record);
+        return error;
     }
-    return scene_printf("Unknown component type '%s'.", type);
+    bind_record(*out, record);
+    return NULL;
 }
 
 char *graphics_scene_read_component(JsonObject *object, GraphicsPart **out)
@@ -1732,14 +1741,36 @@ static char *read_scene_camera(JsonObject *camera_object, GraphicsSceneCamera *c
 
 static void loaded_reset(GraphicsLoadedScene *loaded)
 {
+    int face;
     if (loaded == NULL) return;
     if (loaded->placements != NULL) g_ptr_array_free(loaded->placements, TRUE);
+    g_free(loaded->fog.color);
+    g_free(loaded->fog.mode);
+    g_free(loaded->sky.color);
+    for (face = 0; face < 6; face++) g_free(loaded->sky.face[face]);
     memset(loaded, 0, sizeof *loaded);
 }
 
 void graphics_loaded_scene_clear(GraphicsLoadedScene *loaded)
 {
     loaded_reset(loaded);
+}
+
+void graphics_loaded_apply_environment(GraphicsLoadedScene *loaded, GraphicsWorld *world, gboolean base)
+{
+    if (loaded == NULL || world == NULL) return;
+    if (base || !graphics_world_has_fog(world)) {
+        graphics_world_set_fog(world, loaded->fog.present, loaded->fog.color,
+                               loaded->fog.mode, loaded->fog.start, loaded->fog.end,
+                               loaded->fog.density);
+    }
+    if (base || !graphics_world_has_sky(world)) {
+        const char *faces[6];
+        int index;
+        for (index = 0; index < 6; index++) faces[index] = loaded->sky.face[index];
+        graphics_world_set_sky(world, loaded->sky.present, loaded->sky.color,
+                               loaded->sky.present && loaded->sky.faces ? faces : NULL);
+    }
 }
 
 char *graphics_scene_changes(JsonObject *fields, GraphicsChanges *changes)
@@ -1867,6 +1898,103 @@ char *graphics_layer_names(JsonNode *node, char *names[32])
     return NULL;
 }
 
+static char *read_scene_fog(JsonObject *object, GraphicsSceneFog *fog)
+{
+    JsonNode *node;
+    const char *mode;
+    double value;
+    gboolean finite = FALSE;
+    memset(fog, 0, sizeof *fog);
+    fog->color = g_strdup("#101418");
+    fog->mode = g_strdup("linear");
+    if (json_object_has_member(object, "mode")) {
+        node = json_object_get_member(object, "mode");
+        if (node == NULL || !JSON_NODE_HOLDS_VALUE(node) ||
+            json_node_get_value_type(node) != G_TYPE_STRING) {
+            return g_strdup("fog mode must be \"linear\" or \"exp\".");
+        }
+        mode = json_node_get_string(node);
+        if (mode == NULL || (!g_str_equal(mode, "linear") && !g_str_equal(mode, "exp"))) {
+            return g_strdup("fog mode must be \"linear\" or \"exp\".");
+        }
+        g_free(fog->mode);
+        fog->mode = g_strdup(mode);
+    }
+    if (json_object_has_member(object, "color")) {
+        const char *color_error = NULL;
+        char *color;
+        node = json_object_get_member(object, "color");
+        if (node == NULL || !JSON_NODE_HOLDS_VALUE(node) ||
+            json_node_get_value_type(node) != G_TYPE_STRING) {
+            return g_strdup("color must be #RRGGBB or #RRGGBBAA.");
+        }
+        color = graphics_color_normalize(json_node_get_string(node), &color_error);
+        if (color == NULL) return g_strdup(color_error);
+        g_free(fog->color);
+        fog->color = color;
+    }
+    if (json_object_has_member(object, "start")) {
+        node = json_object_get_member(object, "start");
+        finite = json_finite(node, &value);
+        if (!finite) return g_strdup("start must be a finite number.");
+        fog->start = value;
+    }
+    if (json_object_has_member(object, "end")) {
+        node = json_object_get_member(object, "end");
+        finite = json_finite(node, &value);
+        if (!finite) return g_strdup("end must be a finite number.");
+        fog->end = value;
+    }
+    if (json_object_has_member(object, "density")) {
+        node = json_object_get_member(object, "density");
+        finite = json_finite(node, &value);
+        if (!finite) return g_strdup("density must be a finite number.");
+        fog->density = value;
+    }
+    fog->present = TRUE;
+    return NULL;
+}
+
+static char *read_scene_sky(JsonNode *node, GraphicsSceneSky *sky)
+{
+    JsonNode *faces_node;
+    JsonArray *faces;
+    guint index;
+    memset(sky, 0, sizeof *sky);
+    if (node != NULL && JSON_NODE_HOLDS_VALUE(node) &&
+        json_node_get_value_type(node) == G_TYPE_STRING) {
+        const char *color_error = NULL;
+        char *color = graphics_color_normalize(json_node_get_string(node), &color_error);
+        if (color == NULL) return g_strdup(color_error);
+        sky->present = TRUE;
+        sky->color = color;
+        return NULL;
+    }
+    if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) {
+        return g_strdup("sky must be a color or an object.");
+    }
+    faces_node = json_object_get_member(json_node_get_object(node), "faces");
+    if (faces_node == NULL || !JSON_NODE_HOLDS_ARRAY(faces_node)) {
+        return g_strdup("sky faces need six paths.");
+    }
+    faces = json_node_get_array(faces_node);
+    if (json_array_get_length(faces) != 6) return g_strdup("sky faces need six paths.");
+    for (index = 0; index < 6; index++) {
+        JsonNode *face = json_array_get_element(faces, index);
+        const char *text;
+        if (face == NULL || !JSON_NODE_HOLDS_VALUE(face) ||
+            json_node_get_value_type(face) != G_TYPE_STRING) {
+            return g_strdup("sky faces need six paths.");
+        }
+        text = json_node_get_string(face);
+        if (text == NULL || text[0] == '\0') return g_strdup("sky faces need six paths.");
+        sky->face[index] = g_strdup(text);
+    }
+    sky->faces = TRUE;
+    sky->present = TRUE;
+    return NULL;
+}
+
 char *graphics_scene_load(JsonObject *document, const char *scene_path,
                           GraphicsSceneRead read_text, gpointer user_data,
                           GraphicsLoadedScene *loaded)
@@ -1885,6 +2013,25 @@ char *graphics_scene_load(JsonObject *document, const char *scene_path,
         JsonNode *node = json_object_get_member(document, "camera");
         if (!JSON_NODE_HOLDS_OBJECT(node)) return g_strdup("Scene camera must be an object.");
         error = read_scene_camera(json_node_get_object(node), &loaded->camera);
+        if (error != NULL) {
+            loaded_reset(loaded);
+            return error;
+        }
+    }
+    if (json_object_has_member(document, "fog")) {
+        JsonNode *node = json_object_get_member(document, "fog");
+        if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) {
+            loaded_reset(loaded);
+            return g_strdup("fog must be an object.");
+        }
+        error = read_scene_fog(json_node_get_object(node), &loaded->fog);
+        if (error != NULL) {
+            loaded_reset(loaded);
+            return error;
+        }
+    }
+    if (json_object_has_member(document, "sky")) {
+        error = read_scene_sky(json_object_get_member(document, "sky"), &loaded->sky);
         if (error != NULL) {
             loaded_reset(loaded);
             return error;

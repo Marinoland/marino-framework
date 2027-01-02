@@ -2,17 +2,6 @@ namespace Marino.Windows;
 
 sealed partial class GraphicsWorld
 {
-    sealed class PoolState
-    {
-        internal Realized Template = new();
-        internal List<string> Members = new();
-        internal int Limit;
-    }
-
-    readonly Dictionary<string, PoolState> pools = new();
-    readonly Dictionary<string, Realized> poolTemplates = new();
-    int poolSerial;
-
     internal string Pool(string path, int count)
     {
         if (count < 1 || count > 200) throw Fail("count must be from 1 through 200.");

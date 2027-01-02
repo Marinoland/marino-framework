@@ -223,7 +223,8 @@ function validateControl(control) {
     case "wireframe":
       break;
     case "graphics":
-      if (!enabledCapabilities.includes("graphics")) {
+      if (!enabledCapabilities.includes("graphics") &&
+          !enabledCapabilities.includes("graphics-ui")) {
         throw new Error("Unsupported control type: graphics");
       }
       if (control.scene !== undefined) {

@@ -100,45 +100,85 @@
     </ReadLinesFromFile>
     <PropertyGroup>
       <MarinoCapabilities>@(MarinoCapability)</MarinoCapabilities>
+      <MarinoHasAudioCore>$([System.String]::Copy(';$(MarinoCapabilities);').Contains(';audio-core;'))</MarinoHasAudioCore>
+      <MarinoHasGraphics>$([System.String]::Copy(';$(MarinoCapabilities);').Contains(';graphics;'))</MarinoHasGraphics>
+      <MarinoHasGraphicsAudio>$([System.String]::Copy(';$(MarinoCapabilities);').Contains(';graphics-audio;'))</MarinoHasGraphicsAudio>
+      <MarinoHasGraphicsUi>$([System.String]::Copy(';$(MarinoCapabilities);').Contains(';graphics-ui;'))</MarinoHasGraphicsUi>
+      <MarinoHasGraphicsPhysics2d>$([System.String]::Copy(';$(MarinoCapabilities);').Contains(';graphics-physics2d;'))</MarinoHasGraphicsPhysics2d>
+      <MarinoHasGraphicsPhysics3d>$([System.String]::Copy(';$(MarinoCapabilities);').Contains(';graphics-physics3d;'))</MarinoHasGraphicsPhysics3d>
+      <MarinoHasGraphicsTilemap>$([System.String]::Copy(';$(MarinoCapabilities);').Contains(';graphics-tilemap;'))</MarinoHasGraphicsTilemap>
+      <MarinoHasGraphicsFx>$([System.String]::Copy(';$(MarinoCapabilities);').Contains(';graphics-fx;'))</MarinoHasGraphicsFx>
+      <MarinoHasGraphicsMotion>$([System.String]::Copy(';$(MarinoCapabilities);').Contains(';graphics-motion;'))</MarinoHasGraphicsMotion>
+      <MarinoHasGraphicsAssets>$([System.String]::Copy(';$(MarinoCapabilities);').Contains(';graphics-assets;'))</MarinoHasGraphicsAssets>
+      <MarinoHasGraphicsSnapshot>$([System.String]::Copy(';$(MarinoCapabilities);').Contains(';graphics-snapshot;'))</MarinoHasGraphicsSnapshot>
+      <MarinoHasFile>$([System.String]::Copy(';$(MarinoCapabilities);').Contains(';file;'))</MarinoHasFile>
+      <MarinoHasFilePicker>$([System.String]::Copy(';$(MarinoCapabilities);').Contains(';file-picker;'))</MarinoHasFilePicker>
+      <MarinoHasWorkspace>$([System.String]::Copy(';$(MarinoCapabilities);').Contains(';workspace;'))</MarinoHasWorkspace>
+      <MarinoHasWorkspaceCore>$([System.String]::Copy(';$(MarinoCapabilities);').Contains(';workspace-core;'))</MarinoHasWorkspaceCore>
+      <MarinoHasWorkspaceEditor>$([System.String]::Copy(';$(MarinoCapabilities);').Contains(';workspace-editor;'))</MarinoHasWorkspaceEditor>
+      <MarinoHasWorkspaceTransport>$([System.String]::Copy(';$(MarinoCapabilities);').Contains(';workspace-transport;'))</MarinoHasWorkspaceTransport>
       <DefineConstants Condition="$([System.String]::Copy('$(MarinoCapabilities)').Contains('crypto'))">$(DefineConstants);MARINO_CAP_CRYPTO</DefineConstants>
-      <DefineConstants Condition="$([System.String]::Copy('$(MarinoCapabilities)').Contains('file'))">$(DefineConstants);MARINO_CAP_FILE</DefineConstants>
+      <DefineConstants Condition="'$(MarinoHasFile)' == 'true'">$(DefineConstants);MARINO_CAP_FILE</DefineConstants>
+      <DefineConstants Condition="'$(MarinoHasFile)' == 'true' And '$(MarinoHasFilePicker)' == 'true'">$(DefineConstants);MARINO_CAP_FILE_PICKER</DefineConstants>
       <DefineConstants Condition="$([System.String]::Copy('$(MarinoCapabilities)').Contains('http'))">$(DefineConstants);MARINO_CAP_HTTP</DefineConstants>
       <DefineConstants Condition="$([System.String]::Copy('$(MarinoCapabilities)').Contains('oauth'))">$(DefineConstants);MARINO_CAP_OAUTH</DefineConstants>
       <DefineConstants Condition="$([System.String]::Copy('$(MarinoCapabilities)').Contains('sound'))">$(DefineConstants);MARINO_CAP_SOUND</DefineConstants>
       <DefineConstants Condition="$([System.String]::Copy('$(MarinoCapabilities)').Contains('net'))">$(DefineConstants);MARINO_CAP_NET</DefineConstants>
-      <DefineConstants Condition="$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))">$(DefineConstants);MARINO_CAP_GRAPHICS</DefineConstants>
-      <DefineConstants Condition="$([System.String]::Copy('$(MarinoCapabilities)').Contains('workspace'))">$(DefineConstants);MARINO_CAP_WORKSPACE</DefineConstants>
+      <DefineConstants Condition="'$(MarinoHasAudioCore)' == 'true'">$(DefineConstants);MARINO_CAP_AUDIO_CORE</DefineConstants>
+      <DefineConstants Condition="'$(MarinoHasGraphics)' == 'true'">$(DefineConstants);MARINO_CAP_GRAPHICS</DefineConstants>
+      <DefineConstants Condition="'$(MarinoHasGraphicsAudio)' == 'true'">$(DefineConstants);MARINO_CAP_GRAPHICS_AUDIO</DefineConstants>
+      <DefineConstants Condition="'$(MarinoHasGraphicsUi)' == 'true'">$(DefineConstants);MARINO_CAP_GRAPHICS_UI</DefineConstants>
+      <DefineConstants Condition="'$(MarinoHasGraphicsPhysics2d)' == 'true'">$(DefineConstants);MARINO_CAP_GRAPHICS_PHYSICS2D</DefineConstants>
+      <DefineConstants Condition="'$(MarinoHasGraphicsPhysics3d)' == 'true'">$(DefineConstants);MARINO_CAP_GRAPHICS_PHYSICS3D</DefineConstants>
+      <DefineConstants Condition="'$(MarinoHasGraphicsTilemap)' == 'true'">$(DefineConstants);MARINO_CAP_GRAPHICS_TILEMAP</DefineConstants>
+      <DefineConstants Condition="'$(MarinoHasGraphicsFx)' == 'true'">$(DefineConstants);MARINO_CAP_GRAPHICS_FX</DefineConstants>
+      <DefineConstants Condition="'$(MarinoHasGraphicsMotion)' == 'true'">$(DefineConstants);MARINO_CAP_GRAPHICS_MOTION</DefineConstants>
+      <DefineConstants Condition="'$(MarinoHasGraphicsAssets)' == 'true'">$(DefineConstants);MARINO_CAP_GRAPHICS_ASSETS</DefineConstants>
+      <DefineConstants Condition="'$(MarinoHasGraphicsSnapshot)' == 'true'">$(DefineConstants);MARINO_CAP_GRAPHICS_SNAPSHOT</DefineConstants>
+      <DefineConstants Condition="'$(MarinoHasWorkspace)' == 'true'">$(DefineConstants);MARINO_CAP_WORKSPACE</DefineConstants>
+      <DefineConstants Condition="'$(MarinoHasWorkspace)' == 'true' And '$(MarinoHasWorkspaceCore)' == 'true'">$(DefineConstants);MARINO_CAP_WORKSPACE_CORE</DefineConstants>
+      <DefineConstants Condition="'$(MarinoHasWorkspace)' == 'true' And '$(MarinoHasWorkspaceEditor)' == 'true'">$(DefineConstants);MARINO_CAP_WORKSPACE_EDITOR</DefineConstants>
+      <DefineConstants Condition="'$(MarinoHasWorkspace)' == 'true' And '$(MarinoHasWorkspaceTransport)' == 'true'">$(DefineConstants);MARINO_CAP_WORKSPACE_TRANSPORT</DefineConstants>
     </PropertyGroup>
     <ItemGroup>
       <Compile Remove="CryptoApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('crypto'))" />
-      <Compile Remove="FileApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('file'))" />
+      <Compile Remove="FileApi.cs" Condition="'$(MarinoHasFile)' != 'true'" />
+      <Compile Remove="FilePicker.cs" Condition="'$(MarinoHasFile)' != 'true' Or '$(MarinoHasFilePicker)' != 'true'" />
       <Compile Remove="HttpClientApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('http'))" />
       <Compile Remove="OauthApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('oauth'))" />
-      <Compile Remove="SoundApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('sound'))" />
-      <Compile Remove="SoundMixer.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('sound')) And !$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
-      <Compile Remove="SoundOutput.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('sound'))" />
+      <Compile Remove="SoundApi.cs" Condition="!$([System.String]::Copy(';$(MarinoCapabilities);').Contains(';sound;'))" />
+      <Compile Remove="AudioEngine.cs" Condition="'$(MarinoHasAudioCore)' != 'true'" />
+      <Compile Remove="SoundMixer.cs" Condition="'$(MarinoHasAudioCore)' != 'true'" />
+      <Compile Remove="SoundOutput.cs" Condition="'$(MarinoHasAudioCore)' != 'true'" />
       <Compile Remove="NetApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('net'))" />
-      <Compile Remove="GraphicsApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
-      <Compile Remove="GraphicsDevice.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
-      <Compile Remove="GraphicsWorld.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
-      <Compile Remove="GraphicsMotion.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
-      <Compile Remove="GraphicsPhysics2d.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
-      <Compile Remove="GraphicsDynamics2d.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
-      <Compile Remove="GraphicsPhysics3d.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
-      <Compile Remove="GraphicsPool.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
-      <Compile Remove="GraphicsParticles.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
-      <Compile Remove="GraphicsRibbons.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
-      <Compile Remove="GraphicsTilemap.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
-      <Compile Remove="GraphicsNavigation.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
-      <Compile Remove="GraphicsAudio.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
-      <Compile Remove="GraphicsCanvas.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
-      <Compile Remove="GraphicsText.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
-      <Compile Remove="GraphicsSnapshot.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
-      <Compile Remove="GraphicsProjection.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
-      <Compile Remove="GraphicsPrimitives.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
-      <Compile Remove="GraphicsMeshAssets.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
-      <Compile Remove="GraphicsMaterials.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('graphics'))" />
-      <Compile Remove="WorkspaceApi.cs" Condition="!$([System.String]::Copy('$(MarinoCapabilities)').Contains('workspace'))" />
+      <Compile Remove="GraphicsApi.cs" Condition="'$(MarinoHasGraphics)' != 'true'" />
+      <Compile Remove="GraphicsDevice.cs" Condition="'$(MarinoHasGraphics)' != 'true'" />
+      <Compile Remove="GraphicsWorld.cs" Condition="'$(MarinoHasGraphics)' != 'true'" />
+      <Compile Remove="GraphicsSchema.cs" Condition="'$(MarinoHasGraphics)' != 'true'" />
+      <Compile Remove="GraphicsMotion.cs" Condition="'$(MarinoHasGraphics)' != 'true'" />
+      <Compile Remove="GraphicsPhysics2d.cs" Condition="'$(MarinoHasGraphics)' != 'true' Or '$(MarinoHasGraphicsPhysics2d)' != 'true'" />
+      <Compile Remove="GraphicsDynamics2d.cs" Condition="'$(MarinoHasGraphics)' != 'true' Or '$(MarinoHasGraphicsPhysics2d)' != 'true'" />
+      <Compile Remove="GraphicsPhysics3d.cs" Condition="'$(MarinoHasGraphics)' != 'true' Or '$(MarinoHasGraphicsPhysics3d)' != 'true'" />
+      <Compile Remove="GraphicsPool.cs" Condition="'$(MarinoHasGraphics)' != 'true' Or '$(MarinoHasGraphicsSnapshot)' != 'true'" />
+      <Compile Remove="GraphicsParticles.cs" Condition="'$(MarinoHasGraphics)' != 'true' Or '$(MarinoHasGraphicsFx)' != 'true'" />
+      <Compile Remove="GraphicsRibbons.cs" Condition="'$(MarinoHasGraphics)' != 'true' Or '$(MarinoHasGraphicsFx)' != 'true'" />
+      <Compile Remove="GraphicsTilemap.cs" Condition="'$(MarinoHasGraphics)' != 'true' Or '$(MarinoHasGraphicsTilemap)' != 'true'" />
+      <Compile Remove="GraphicsNavigation.cs" Condition="'$(MarinoHasGraphics)' != 'true' Or '$(MarinoHasGraphicsTilemap)' != 'true'" />
+      <Compile Remove="GraphicsAudio.cs" Condition="'$(MarinoHasGraphicsAudio)' != 'true'" />
+      <Compile Remove="GraphicsCanvas.cs" Condition="'$(MarinoHasGraphics)' != 'true'" />
+      <Compile Remove="GraphicsText.cs" Condition="'$(MarinoHasGraphics)' != 'true'" />
+      <Compile Remove="GraphicsSnapshot.cs" Condition="'$(MarinoHasGraphics)' != 'true' Or '$(MarinoHasGraphicsSnapshot)' != 'true'" />
+      <Compile Remove="GraphicsProjection.cs" Condition="'$(MarinoHasGraphics)' != 'true'" />
+      <Compile Remove="GraphicsPrimitives.cs" Condition="'$(MarinoHasGraphics)' != 'true'" />
+      <Compile Remove="GraphicsMeshAssets.cs" Condition="'$(MarinoHasGraphics)' != 'true' Or '$(MarinoHasGraphicsAssets)' != 'true'" />
+      <Compile Remove="GraphicsMaterials.cs" Condition="'$(MarinoHasGraphics)' != 'true' Or '$(MarinoHasGraphicsAssets)' != 'true'" />
+      <Compile Remove="GraphicsReplication.cs" Condition="'$(MarinoHasGraphics)' != 'true'" />
+      <Compile Remove="GraphicsUiHost.cs" Condition="'$(MarinoHasGraphicsUi)' != 'true'" />
+      <Compile Remove="PlayRealmApi.cs" Condition="'$(MarinoHasGraphics)' != 'true'" />
+      <Compile Remove="WorkspaceApi.cs" Condition="'$(MarinoHasWorkspace)' != 'true'" />
+      <Compile Remove="WorkspaceCore.cs" Condition="'$(MarinoHasWorkspace)' != 'true' Or '$(MarinoHasWorkspaceCore)' != 'true'" />
+      <Compile Remove="WorkspaceEditor.cs" Condition="'$(MarinoHasWorkspace)' != 'true' Or '$(MarinoHasWorkspaceEditor)' != 'true'" />
+      <Compile Remove="WorkspaceTransport.cs" Condition="'$(MarinoHasWorkspace)' != 'true' Or '$(MarinoHasWorkspaceTransport)' != 'true'" />
     </ItemGroup>
   </Target>
   <Target Name="RemoveLooseMarinoFiles" AfterTargets="Build">

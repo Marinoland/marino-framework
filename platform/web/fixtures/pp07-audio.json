@@ -1,0 +1,107 @@
+{
+  "files": {
+    "test.scene": {
+      "objects": [
+        {
+          "id": "radio",
+          "components": [
+            {
+              "type": "audio",
+              "clip": "tone",
+              "loop": true,
+              "playOnAwake": true,
+              "group": "music"
+            }
+          ]
+        },
+        {
+          "id": "director",
+          "components": [
+            {
+              "type": "timeline",
+              "source": "cut.timeline.json",
+              "playOnAwake": false
+            }
+          ]
+        }
+      ]
+    },
+    "cut.timeline.json": {
+      "length": 1,
+      "tracks": [
+        {
+          "kind": "audio",
+          "path": "tap",
+          "time": 0.1
+        },
+        {
+          "kind": "load",
+          "scene": "next.scene",
+          "time": 0.1
+        }
+      ]
+    }
+  },
+  "scene": "test.scene",
+  "steps": [
+    {
+      "op": "frame",
+      "dt": 0.05
+    },
+    {
+      "op": "timeline",
+      "id": "director",
+      "action": "play"
+    },
+    {
+      "op": "frame",
+      "dt": 0.05
+    },
+    {
+      "op": "frame",
+      "dt": 0.05
+    },
+    {
+      "op": "timeline",
+      "id": "director",
+      "action": "stop"
+    },
+    {
+      "op": "timeline",
+      "id": "director",
+      "action": "play"
+    },
+    {
+      "op": "frame",
+      "dt": 0.05
+    },
+    {
+      "op": "frame",
+      "dt": 0.05
+    }
+  ],
+  "expect": {
+    "calls": [
+      "timelineAudio:tap",
+      "timelineLoad:next.scene",
+      "timelineAudio:tap",
+      "timelineLoad:next.scene"
+    ],
+    "nodes": [
+      {
+        "id": "radio",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      },
+      {
+        "id": "director",
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "parent": ""
+      }
+    ]
+  }
+}

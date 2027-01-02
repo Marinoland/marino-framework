@@ -11,8 +11,6 @@ sealed class TilesetAsset
 
 sealed partial class GraphicsWorld
 {
-    readonly record struct TileBox(string Id, WorldNode Node, double X, double Y, double Width, double Height);
-    internal readonly record struct TilePoint(int Column, int Row);
     readonly Dictionary<string, TilesetAsset> tilesets = new();
 
     static List<double> ReadTileData(RawValue value)
